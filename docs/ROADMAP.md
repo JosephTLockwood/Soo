@@ -8,11 +8,12 @@ Status as of 2026-10-21. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ✅ Independent safety review; all 10 findings fixed
 - ✅ Desktop app (FastAPI + React/three.js), light (Blueprint) / dark (Graphite) themes, Soo branding
 - ✅ User guide, API contract, questions list
-- 🔄 Robot simulation: reach, joint limits, wrist singularity, configuration flips, cell and as-built collisions, animated robot
-- ⬜ Wire the robot UI to the real back end, regenerate final screenshots
-- ⬜ Rebuild `Soo.exe`; **you** open it once to check the window, file dialogs and "Show in Explorer"
-- ⬜ First commit and push to the private GitHub repo `JosephTLockwood/Soo`
-- ⬜ GitHub Actions: run all tests and build `Soo.exe` on every push (Windows runner)
+- ✅ Robot simulation: reach, joint limits, wrist singularity, configuration flips, cell and as-built collisions, animated robot (nominal model from CAD, NOT VERIFIED)
+- ✅ Robot UI on the real back end; end-to-end test (`scripts/e2e_smoke.mjs`) passes
+- ✅ `Soo.exe` builds and opens as a desktop window
+- ⬜ **You**: try the file dialogs and "Show in Explorer" in the desktop window (not testable headless)
+- ✅ Pushed to the private GitHub repo `JosephTLockwood/Soo`
+- ✅ GitHub Actions: all tests + `Soo.exe` build + smoke test on every push (download the exe from the run's artifacts)
 - ⬜ Bead preview: draw welds as tubes of the configured bead size, not lines
 - ⬜ Smoother beads: optional path approximation inside a bead, so the robot doesn't stop at every corner (needs a KUKA check of trigger timing, see ARCHITECTURE.md)
 - ⬜ Simulator hand-off: package the export so it drops straight into iiQWorks.Sim (needs the import format from 4.)
