@@ -1,0 +1,93 @@
+# Soo (ARC3D)
+
+Offline converter from Siemens NX G-code to KUKA KRL for the LSSU ARC3D wire-arc additive
+(WAAM) cell: KUKA KR 6 R1840-2 arc HW on a KR C5, Fronius TPS 400i. See `BRIEF.md` for the
+project and its hard constraints, and `docs/USER_GUIDE.md` for how to use the app.
+
+**Every output is OFFLINE-GENERATED, UNVERIFIED KRL.** Today only *mock / preview* output
+exists. Production export is always blocked; the app and the report say why.
+
+## Run the app
+
+Built app: double-click `dist\Soo.exe` (no Python or Node needed; Windows 10/11
+with the built-in WebView2 runtime).
+
+From source (Windows, Python 3.11+, Node 20+):
+
+```powershell
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e ".[dev,app]"
+cd frontend; npm ci; npm run build; cd ..
+python -m arc3d_krl.app              # desktop window
+python -m arc3d_krl.app --browser    # same, in your default browser
+```
+
+Front-end development: `python -m arc3d_krl.app --dev` (API on 127.0.0.1:8765, token `dev`)
+plus `npm run dev` in `frontend/`. See `frontend/README.md`.
+
+Build the single-file app: `powershell -ExecutionPolicy Bypass -File scripts\build_app.ps1`
+(installs, builds the front end, runs all tests, then PyInstaller → `dist\Soo.exe`).
+
+## Command line
+
+```powershell
+arc3d-krl convert examples\square.gcode --config config\mock_cell.toml --out out
+python -m pytest                     # all tests (converter, API)
+```
+
+Output in `out\A3D_SQUARE\`: `.src` + `.dat` (more modules for large programs),
+`_report.md` / `_report.json` (checks, diagnostics, production blockers, KRL→G-code trace)
+and `_config_used.toml`. Exit codes: `0` ok, `1` conversion/config errors (nothing
+written), `2` production blocked.
+
+## Layout
+
+```
+src/arc3d_krl/      converter: gcode → toolpath → plan → robot check → krl → export, analysis
+src/arc3d_krl/app/  FastAPI back end + desktop shell (pywebview)
+frontend/           React + three.js UI (Soo)
+config/             mock_cell.toml (example values), cell.template.toml (real cell, all unknown)
+docs/               USER_GUIDE, ARCHITECTURE, API contract, QUESTIONS for the team, cell CAD findings
+branding/           app icon and concepts
+examples/           sample G-code
+tests/              pytest suite; golden/ holds the reviewed expected KRL
+tools/              step_inventory.py (reads the cell STEP without loading it whole)
+packaging/, scripts/  PyInstaller spec and build script
+```
+
+## Supported G-code (for now)
+
+`G0 G1 G2 G3 G4 G17 G20 G21 G90 G94`, `M2 M30`, words `X Y Z I J F P N`, plus the
+configured deposition markers (`M100`/`M101` while testing). Everything else is an error
+with a line number and a reason, including `G18`/`G19`, `G91`, `A/B/C`, `E`, `S` and
+spindle codes.
+
+- **Arcs** `G2`/`G3`: XY plane only (`G17` must come first), centre given by `I`/`J`
+  relative to the start point. `I`/`J` alone (no end point) is a full circle; a `Z` change
+  makes a helix. Arcs are linearised into LIN pieces within `[gcode] arc_chord_tolerance_mm`
+  (default 0.05 mm), each traced to the arc's line. `R` arcs (ambiguous), `K`, missing
+  `I`/`J`, a start/end radius mismatch over max(0.01 mm, 1e-6·r) and arcs without a feed
+  are errors. Welding along an arc is allowed; rapids are always `G0`.
+- **Dwell** `G4 P…`: alone on its line. The P units depend on the NX post, so
+  `[gcode] dwell_p_units` must be `"s"` or `"ms"` (default `"unknown"` makes every `G4` an
+  error). A dwell while deposition is on is an error. It becomes `WAIT SEC` in the KRL.
+- **Layers**: beads are grouped by the Z of their first deposit point (planar v1; a bead
+  whose Z varies by more than 0.01 mm gets a warning).
+- **Large programs**: above `[krl] max_motions_per_module` LIN motions the KRL is split into
+  a main module (init, HALT, BCO, calls) and part modules `<NAME>_P01…`, cut only where
+  deposition is off (layer boundaries preferred, never inside a bead). Names are capped at
+  20 characters so the part suffix fits in 24.
+
+- **Strictness worth knowing:** markers must be non-standard integer M-codes (e.g. `M100`);
+  `arc_chord_tolerance_mm` must be 0.001–5; an arc ending within 0.001 mm of (but not on)
+  its start is ambiguous; after a `G20`/`G21` change, `F` must be restated before the next
+  feed move; `M2`/`M30` must be alone on their line; lines end only at CR/LF, and any other
+  control character in a line is an error.
+
+`examples/` has `square.gcode` (the brief), `two_layer_arcs.gcode` (two layers with
+arcs) and `errors.gcode` (deliberate mistakes, one per marked line).
+
+Changing the golden KRL: run `$env:UPDATE_GOLDEN=1; python -m pytest -k golden` (then
+`Remove-Item Env:UPDATE_GOLDEN`), and read the
+diff of `tests/golden/A3D_SQUARE.src` before committing.

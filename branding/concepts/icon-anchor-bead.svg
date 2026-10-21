@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Concept 1 "Anchor": anchor whose shank is a stack of weld layers; the arc point
+       (orange) sits where the crown bead ends. -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="#00568F"/>
+  <g fill="none" stroke="#FFC526" stroke-linecap="round">
+    <circle cx="128" cy="58" r="13" stroke-width="10"/>
+    <path d="M94 86 H162" stroke-width="12"/>
+    <path d="M66 150 Q128 222 190 150" stroke-width="14"/>
+  </g>
+  <g fill="#FFC526">
+    <rect x="115" y="100" width="26" height="14" rx="7"/>
+    <rect x="115" y="118" width="26" height="14" rx="7"/>
+    <rect x="115" y="136" width="26" height="14" rx="7"/>
+    <rect x="115" y="154" width="26" height="14" rx="7"/>
+    <rect x="115" y="172" width="26" height="14" rx="7"/>
+    <path d="M52 158 L64 128 L82 152 Z"/>
+  </g>
+  <circle cx="190" cy="150" r="11" fill="#FF5A1F"/>
+</svg>

@@ -1,0 +1,50 @@
+&ACCESS RVP
+&REL 1
+DEF A3D_SQUARE( )
+;====================================================================
+; MOCK / PREVIEW - OFFLINE-GENERATED, UNVERIFIED KRL
+; NOT ROBOT-READY. Do not run on the real cell or with the arc enabled.
+; Config sections with MOCK example values: base, cell, limits, markers, orientation, process, robot, speeds, tool, weld, work_frame
+; Config sections UNKNOWN (not used):       home, load
+; Reachability / singularities: NOT CHECKED
+; Collisions:                   NOT CHECKED
+; Weld on/off: MOCK flag ARC3D_MOCK_ARC via TRIGGER, no I/O is switched
+;--------------------------------------------------------------------
+; Source : square.gcode
+;          sha256 c8bb5d1183bc9d8180951e643424651bb70d07546336d1f4164574beb6c62cc8
+; Config : mock_cell.toml
+;          sha256 3a5bca2e88ae3e709beb441581f06f6387577df43232c430590f235ff34601cd
+; By     : arc3d-krl 0.2.0 at 2000-01-01T00:00:00+00:00
+; Beads 1, moves 7, weld 160.0 mm, travel 8.0 mm (travel excludes the unplanned approach)
+; Trailing ';Lnn' on each LIN = source line in the G-code file.
+;====================================================================
+;--- INIT ---------------------------------------------------------
+BAS(#INITMOV,0)
+; MOCK output: stop here so nobody runs this on the real cell by accident.
+HALT
+$BASE={X 874.800,Y -863.600,Z 419.100,A 0.000,B 0.000,C 0.000} ; MOCK: example base, NOT calibrated
+$TOOL={X 400.000,Y 0.000,Z 0.000,A 0.000,B 0.000,C 0.000} ; MOCK: example TCP, NOT measured
+; $LOAD is NOT set: tool load data must come from a verified measurement.
+$IPO_MODE=#BASE
+ARC3D_MOCK_ARC=FALSE
+; BCO run at the current pose (no motion). The path from here to the first
+; point is NOT planned: in production this must be a verified approach.
+PTP $AXIS_ACT
+;--- PATH ---------------------------------------------------------
+$VEL.CP=0.050000 ; m/s <- travel (config)
+LIN {X 10.000,Y 10.000,Z 5.000,A 0.000,B 90.000,C 0.000} ; L3 G0 X10 Y10 Z5 | rapid
+$VEL.CP=0.010000 ; m/s <- F600 mm/min
+LIN {X 10.000,Y 10.000,Z 1.000,A 0.000,B 90.000,C 0.000} ; L4 G1 Z1 F600 | travel
+; L5 M100 -> bead 1 START: MOCK arc-on flag at the START point of the next LIN (no I/O)
+TRIGGER WHEN DISTANCE=0 DELAY=0 DO ARC3D_MOCK_ARC=TRUE
+LIN {X 50.000,Y 10.000,Z 1.000,A 0.000,B 90.000,C 0.000} ; L6 G1 X50 Y10 F600 | weld b1
+LIN {X 50.000,Y 50.000,Z 1.000,A 0.000,B 90.000,C 0.000} ; L7 G1 X50 Y50 | weld b1
+LIN {X 10.000,Y 50.000,Z 1.000,A 0.000,B 90.000,C 0.000} ; L8 G1 X10 Y50 | weld b1
+; L10 M101 -> bead 1 END: MOCK arc-off flag at the END point of the next LIN (no I/O)
+TRIGGER WHEN DISTANCE=1 DELAY=0 DO ARC3D_MOCK_ARC=FALSE
+LIN {X 10.000,Y 10.000,Z 1.000,A 0.000,B 90.000,C 0.000} ; L9 G1 X10 Y10 | weld b1
+$VEL.CP=0.050000 ; m/s <- travel (config)
+LIN {X 10.000,Y 10.000,Z 5.000,A 0.000,B 90.000,C 0.000} ; L11 G0 Z5 | rapid
+;--- END ----------------------------------------------------------
+ARC3D_MOCK_ARC=FALSE
+END

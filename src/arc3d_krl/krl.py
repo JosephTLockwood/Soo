@@ -1,0 +1,452 @@
+"""KRL text generation (mock / preview only for now).
+
+Design notes (KRL-specific, see docs/ARCHITECTURE.md):
+- Every motion is a LIN with a full {X,Y,Z,A,B,C} in BASE coordinates. No PTP to
+  Cartesian points, so no Status/Turn bits are needed or invented.
+- Every LIN carries a trailing comment with its G-code source line. G2/G3 arcs
+  arrive already linearised, so each piece is a LIN tagged "arc k/n" (native
+  CIRC is a later option).
+- Weld on/off is switched with path TRIGGERs, not with statements placed next
+  to a LIN (the advance run would fire those early). Bead start/end points are
+  exact-stop (no approximation), so DISTANCE=0 / DISTANCE=1 fire exactly at the
+  programmed start / end point.
+- In mock mode the trigger only sets a BOOL in the module's .dat. No $OUT,
+  no ArcTech call, no Fronius job: nothing physical is switched.
+- G4 dwell becomes WAIT SEC, which stops the advance run. Dwells only happen
+  with deposition OFF, at an exact stop, so that is harmless.
+- A program over [krl] max_motions_per_module becomes a main module (INIT,
+  HALT, BCO, then calls) plus part modules <NAME>_P01.. that each hold whole
+  beads (plan.split_parts). The arc is off at every split.
+- Free text (file names, G-code lines, who verified what) only ever lands in a
+  comment, and always through krl_comment(), so a CR/LF in it can never start
+  a live KRL line. As a last line of defence every finished module is checked
+  line by line against the statement forms this module writes (_check_lines).
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .config import CellConfig, Status
+from .frames import Frame
+from .plan import Plan, PlannedMove
+from .toolpath import DepositEvent, DwellEvent, EventKind, Item, Move, MoveKind, Toolpath
+
+MOCK_FLAG = "ARC3D_MOCK_ARC"
+OUTPUT_CLASS = "OFFLINE-GENERATED, UNVERIFIED KRL"
+_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,23}$")
+MAX_SPLIT_NAME = 20  # leaves room for the "_Pnn" part suffix within 24 characters
+COMMENT_TEXT_MAX = 100
+
+# Control characters (incl. CR, LF, VT, FF, NEL) and Unicode line/paragraph separators.
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+# Every non-comment line a module may contain. Anything else means text escaped
+# from a comment, or a bug: the module is refused rather than written.
+_N = r"-?\d+\.\d+"
+_FRAME = rf"\{{X {_N},Y {_N},Z {_N},A {_N},B {_N},C {_N}\}}"
+_NAME = r"[A-Za-z_][A-Za-z0-9_]{0,23}"
+_STATEMENTS = re.compile(
+    "|".join(
+        [
+            r"&ACCESS RVP",
+            r"&REL 1",
+            rf"DEF {_NAME}\( \)",
+            rf"DEFDAT {_NAME}",
+            r"ENDDAT",
+            r"END",
+            r"BAS\(#INITMOV,0\)",
+            r"HALT",
+            rf"\$(BASE|TOOL)={_FRAME}",
+            r"\$IPO_MODE=#BASE",
+            rf"{MOCK_FLAG}=FALSE",
+            rf"DECL BOOL {MOCK_FLAG}=FALSE",
+            r"PTP \$AXIS_ACT",
+            rf"\$VEL\.CP={_N}",
+            rf"TRIGGER WHEN DISTANCE=0 DELAY=0 DO {MOCK_FLAG}=TRUE",
+            rf"TRIGGER WHEN DISTANCE=1 DELAY=0 DO {MOCK_FLAG}=FALSE",
+            rf"LIN {_FRAME}",
+            rf"WAIT SEC {_N}",
+            rf"{_NAME}_P\d\d\( \)",
+        ]
+    )
+)
+_LINE = re.compile(rf"(?:{_STATEMENTS.pattern})(?: ;.*)?", re.ASCII)
+
+
+class KrlGuardError(RuntimeError):
+    """A generated line is not one of the statement forms this module writes."""
+
+
+def krl_comment(text: object, limit: int = COMMENT_TEXT_MAX) -> str:
+    """Make free text safe to put after ';' in KRL: control characters and line
+    separators become spaces, and the length is capped."""
+    clean = _CONTROL.sub(" ", str(text)).strip()
+    return clean if len(clean) <= limit else clean[: limit - 3] + "..."
+
+
+def _check_lines(module: str, lines: list[str]) -> None:
+    for i, line in enumerate(lines, start=1):
+        if _CONTROL.search(line) or not (line.startswith(";") or _LINE.fullmatch(line)):
+            raise KrlGuardError(f"{module} line {i} is not a statement form ARC3D generates: {line[:80]!r}")
+
+
+@dataclass(frozen=True)
+class HeaderInfo:
+    tool_version: str
+    generated_at: str
+    source_name: str
+    source_sha256: str
+    config_name: str
+    config_sha256: str
+
+
+@dataclass(frozen=True)
+class KrlModule:
+    name: str
+    src: str
+    dat: str
+    role: str  # "main" (selected and started) or "part" (called by main)
+
+
+@dataclass
+class KrlOutput:
+    name: str  # main module name
+    modules: list[KrlModule]
+    # .src line -> G-code line, across all modules: {module, krl_line, gcode_line, what, ...}
+    trace: list[dict] = field(default_factory=list)
+
+    @property
+    def main(self) -> KrlModule:
+        return self.modules[0]
+
+
+def validate_name(name: str) -> str:
+    if not _NAME_RE.match(name):
+        raise ValueError(
+            f"'{name}' is not a valid KRL module name (letter/underscore first, then letters, digits, "
+            "underscores; max 24 characters)"
+        )
+    return name
+
+
+def default_name(stem: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_]", "_", stem).upper()
+    return validate_name(("A3D_" + cleaned)[:MAX_SPLIT_NAME])
+
+
+def part_name(name: str, index: int) -> str:
+    """Name of part module `index` (1-based)."""
+    if len(name) > MAX_SPLIT_NAME:
+        raise ValueError(
+            f"'{name}' is too long for a split program: part modules are named {name}_P01.., "
+            f"so the name may have at most {MAX_SPLIT_NAME} characters"
+        )
+    return validate_name(f"{name}_P{index:02d}")
+
+
+def _num(v: float) -> str:
+    s = f"{v:.3f}"
+    return "0.000" if s == "-0.000" else s
+
+
+def frame_aggregate(f: Frame) -> str:
+    return (
+        f"{{X {_num(f.x)},Y {_num(f.y)},Z {_num(f.z)},"
+        f"A {_num(f.a)},B {_num(f.b)},C {_num(f.c)}}}"
+    )
+
+
+def _gcode_text(text: str) -> str:
+    return krl_comment(text.split(";")[0])
+
+
+def _section(title: str) -> str:
+    return f";--- {title} ".ljust(67, "-")
+
+
+class _Writer:
+    def __init__(self, module: str) -> None:
+        self.module = module
+        self.lines: list[str] = []
+        self.trace: list[dict] = []
+
+    def add(self, line: str = "") -> int:
+        self.lines.append(line)
+        return len(self.lines)  # 1-based line number in the .src
+
+    def traced(self, line: str, gcode_line: int, what: str, **extra) -> int:
+        ln = self.add(line)
+        self.trace.append({"module": self.module, "krl_line": ln, "gcode_line": gcode_line, "what": what, **extra})
+        return ln
+
+    def text(self) -> str:
+        _check_lines(self.module, self.lines)
+        return "\r\n".join(self.lines) + "\r\n"  # KRC files are CRLF
+
+
+class _PathContext:
+    """Facts about the whole program that the per-module path writer needs."""
+
+    def __init__(self, toolpath: Toolpath, plan: Plan):
+        self.planned: dict[int, PlannedMove] = {id(p.move): p for p in plan.moves}
+        self.first_of_bead: dict[int, int] = {}  # bead -> id(move)
+        self.last_of_bead: dict[int, int] = {}
+        self.arc_piece: dict[int, tuple[int, int]] = {}  # id(move) -> (k, n) within its G2/G3
+        moves = [p.move for p in plan.moves]
+        for m in moves:
+            if m.deposit and m.bead is not None:
+                self.first_of_bead.setdefault(m.bead, id(m))
+                self.last_of_bead[m.bead] = id(m)
+        run: list[Move] = []
+        for m in moves + [None]:  # type: ignore[list-item]
+            if run and (m is None or m.kind is not MoveKind.ARC or m.source is not run[0].source):
+                for k, a in enumerate(run, start=1):
+                    self.arc_piece[id(a)] = (k, len(run))
+                run = []
+            if m is not None and m.kind is MoveKind.ARC:
+                run.append(m)
+        self.on_events = {
+            e.bead: e for e in toolpath.items if isinstance(e, DepositEvent) and e.kind is EventKind.DEPOSIT_ON
+        }
+        self.off_events = {
+            e.bead: e for e in toolpath.items if isinstance(e, DepositEvent) and e.kind is EventKind.DEPOSIT_OFF
+        }
+
+
+def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: HeaderInfo) -> KrlOutput:
+    validate_name(name)
+    mock_sections = sorted(n for n, s in cfg.sections.items() if s.status is Status.MOCK)
+    unknown_sections = sorted(n for n, s in cfg.sections.items() if s.status is Status.UNKNOWN)
+    ctx = _PathContext(toolpath, plan)
+
+    def header(extra: list[str]) -> list[str]:
+        return _header_lines("MOCK / PREVIEW", mock_sections, unknown_sections, toolpath, info, extra)
+
+    parts = plan.parts or [(0, len(plan.moves))]
+    if len(parts) == 1:
+        w = _Writer(name)
+        _begin(w, name, header([]))
+        _init(w, cfg, with_flag=True)
+        w.add(_section("PATH"))
+        _path(w, toolpath.items, ctx)
+        _end(w, with_flag=True)
+        modules = [KrlModule(name, w.text(), _dat(name, with_flag=True), "main")]
+        return KrlOutput(name, modules, w.trace)
+
+    names = [part_name(name, i) for i in range(1, len(parts) + 1)]
+    groups = _items_by_part(toolpath.items, parts)
+
+    main = _Writer(name)
+    _begin(
+        main,
+        name,
+        header(
+            [
+                "; Split program: this main module does INIT / HALT / BCO, then calls the",
+                f";   {len(parts)} part modules below in order. Every split is where deposition",
+                ";   is OFF (between beads; layer boundaries preferred).",
+            ]
+        ),
+    )
+    _init(main, cfg, with_flag=False)
+    main.add(_section("PARTS"))
+    for part, items in zip(names, groups):
+        main.add(f"{part}( ) ; {_part_summary(items)}")
+    main.add(_section("END"))
+    main.add("END")
+    modules = [
+        KrlModule(
+            name,
+            main.text(),
+            _dat(name, with_flag=False, note=f"; Main module: each part module declares its own {MOCK_FLAG}."),
+            "main",
+        )
+    ]
+    trace: list[dict] = []
+    for i, (part, items) in enumerate(zip(names, groups), start=1):
+        w = _Writer(part)
+        _begin(
+            w,
+            part,
+            header(
+                [
+                    f"; Part {i} of {len(parts)}, called from {name} after its INIT / HALT / BCO.",
+                    f";   Do not select this module on its own. {_part_summary(items)}.",
+                ]
+            ),
+        )
+        w.add(_section("PART START"))
+        w.add("; The arc is OFF at every split point.")
+        w.add(f"{MOCK_FLAG}=FALSE")
+        w.add(_section("PATH"))
+        _path(w, items, ctx)
+        _end(w, with_flag=True)
+        modules.append(KrlModule(part, w.text(), _dat(part, with_flag=True), "part"))
+        trace.extend(w.trace)
+    return KrlOutput(name, modules, trace)
+
+
+def _items_by_part(items: list[Item], parts: list[tuple[int, int]]) -> list[list[Item]]:
+    """Events go with the next move (so a bead's start lands with its first LIN);
+    events after the last move go to the last part."""
+    part_of_move = [i for i, (a, b) in enumerate(parts) for _ in range(a, b)]
+    groups: list[list[Item]] = [[] for _ in parts]
+    pending: list[Item] = []
+    move_idx = 0
+    for item in items:
+        if isinstance(item, Move):
+            groups[part_of_move[move_idx]].extend(pending + [item])
+            pending = []
+            move_idx += 1
+        else:
+            pending.append(item)
+    groups[-1].extend(pending)
+    return groups
+
+
+def _part_summary(items: list[Item]) -> str:
+    moves = [i for i in items if isinstance(i, Move)]
+    layers = sorted({m.layer for m in moves if m.layer is not None})
+    text = f"G-code L{items[0].source.line}-L{items[-1].source.line}, {len(moves)} motions"
+    if layers:
+        text += f", layer {layers[0]}" if len(layers) == 1 else f", layers {layers[0]}-{layers[-1]}"
+    return text
+
+
+def _begin(w: _Writer, name: str, header: list[str]) -> None:
+    w.add("&ACCESS RVP")
+    w.add("&REL 1")
+    w.add(f"DEF {name}( )")
+    for line in header:
+        w.add(line)
+
+
+def _init(w: _Writer, cfg: CellConfig, with_flag: bool) -> None:
+    w.add(_section("INIT"))
+    w.add("BAS(#INITMOV,0)")
+    w.add("; MOCK output: stop here so nobody runs this on the real cell by accident.")
+    w.add("HALT")
+    base_tag = _value_tag(cfg, "base", "example base, NOT calibrated")
+    tool_tag = _value_tag(cfg, "tool", "example TCP, NOT measured")
+    w.add(f"$BASE={frame_aggregate(cfg.frame('base'))} ; {base_tag}")
+    w.add(f"$TOOL={frame_aggregate(cfg.frame('tool'))} ; {tool_tag}")
+    w.add("; $LOAD is NOT set: tool load data must come from a verified measurement.")
+    w.add("$IPO_MODE=#BASE")
+    if with_flag:
+        w.add(f"{MOCK_FLAG}=FALSE")
+    w.add("; BCO run at the current pose (no motion). The path from here to the first")
+    w.add("; point is NOT planned: in production this must be a verified approach.")
+    w.add("PTP $AXIS_ACT")
+
+
+def _path(w: _Writer, items: list[Item], ctx: _PathContext) -> None:
+    current_vel: float | None = None
+    for item in items:
+        if isinstance(item, DwellEvent):
+            w.traced(
+                f"WAIT SEC {item.seconds:.3f} ; L{item.source.line} {_gcode_text(item.source.text)} | dwell",
+                item.source.line,
+                "WAIT",
+            )
+            continue
+        if isinstance(item, DepositEvent):
+            if item.kind is EventKind.DEPOSIT_ON:
+                w.add(
+                    f"; L{item.source.line} {_gcode_text(item.source.text)} -> bead {item.bead} START: "
+                    f"MOCK arc-on flag at the START point of the next LIN (no I/O)"
+                )
+            # The OFF trigger is written just before the last welded LIN (below),
+            # because a TRIGGER belongs to the motion that follows it.
+            continue
+
+        m = item
+        p = ctx.planned[id(m)]
+        if p.vel_m_s != current_vel:
+            unit = "travel (config)" if m.kind is MoveKind.RAPID else f"F{m.feed_mm_min:g} mm/min"
+            w.add(f"$VEL.CP={p.vel_m_s:.6f} ; m/s <- {unit}")
+            current_vel = p.vel_m_s
+        if m.deposit and ctx.first_of_bead.get(m.bead) == id(m):  # type: ignore[arg-type]
+            on = ctx.on_events[m.bead]  # type: ignore[index]
+            w.traced(f"TRIGGER WHEN DISTANCE=0 DELAY=0 DO {MOCK_FLAG}=TRUE", on.source.line, "trigger_on")
+        if m.deposit and ctx.last_of_bead.get(m.bead) == id(m):  # type: ignore[arg-type]
+            off = ctx.off_events[m.bead]  # type: ignore[index]
+            w.add(
+                f"; L{off.source.line} {_gcode_text(off.source.text)} -> bead {m.bead} END: "
+                f"MOCK arc-off flag at the END point of the next LIN (no I/O)"
+            )
+            w.traced(f"TRIGGER WHEN DISTANCE=1 DELAY=0 DO {MOCK_FLAG}=FALSE", off.source.line, "trigger_off")
+
+        tag = f"weld b{m.bead}" if m.deposit else ("rapid" if m.kind is MoveKind.RAPID else "travel")
+        if id(m) in ctx.arc_piece:
+            k, n = ctx.arc_piece[id(m)]
+            tag += f" arc {k}/{n}"
+        w.traced(
+            f"LIN {frame_aggregate(p.pose)} ; L{m.source.line} {_gcode_text(m.source.text)} | {tag}",
+            m.source.line,
+            "LIN",
+            deposit=m.deposit,
+        )
+
+
+def _end(w: _Writer, with_flag: bool) -> None:
+    w.add(_section("END"))
+    if with_flag:
+        w.add(f"{MOCK_FLAG}=FALSE")
+    w.add("END")
+
+
+def _dat(name: str, with_flag: bool, note: str = "") -> str:
+    dat = _Writer(name)
+    dat.add("&ACCESS RVP")
+    dat.add("&REL 1")
+    dat.add(f"DEFDAT {name}")
+    dat.add(f"; MOCK / PREVIEW - {OUTPUT_CLASS}. See {name}.src header.")
+    if note:
+        dat.add(note)
+    if with_flag:
+        dat.add(f"; {MOCK_FLAG} stands in for the arc-on signal. It switches nothing.")
+        dat.add(f"DECL BOOL {MOCK_FLAG}=FALSE")
+    dat.add("ENDDAT")
+    return dat.text()
+
+
+def _value_tag(cfg: CellConfig, section: str, mock_text: str) -> str:
+    s = cfg.section(section)
+    if s.status is Status.VERIFIED:
+        return krl_comment(f"verified by {s.verified_by} on {s.verified_on}")
+    return f"MOCK: {mock_text}"
+
+
+def _header_lines(
+    mode: str,
+    mock_sections: list[str],
+    unknown_sections: list[str],
+    toolpath: Toolpath,
+    info: HeaderInfo,
+    extra: list[str],
+) -> list[str]:
+    bar = ";" + "=" * 68
+    return [
+        bar,
+        f"; {mode} - {OUTPUT_CLASS}",
+        "; NOT ROBOT-READY. Do not run on the real cell or with the arc enabled.",
+        f"; Config sections with MOCK example values: {', '.join(mock_sections) or 'none'}",
+        f"; Config sections UNKNOWN (not used):       {', '.join(unknown_sections) or 'none'}",
+        "; Reachability / singularities: NOT CHECKED",
+        "; Collisions:                   NOT CHECKED",
+        f"; Weld on/off: MOCK flag {MOCK_FLAG} via TRIGGER, no I/O is switched",
+        ";" + "-" * 68,
+        f"; Source : {krl_comment(info.source_name)}",
+        f";          sha256 {krl_comment(info.source_sha256)}",
+        f"; Config : {krl_comment(info.config_name)}",
+        f";          sha256 {krl_comment(info.config_sha256)}",
+        f"; By     : {krl_comment(f'arc3d-krl {info.tool_version} at {info.generated_at}')}",
+        f"; Beads {toolpath.bead_count}, moves {len(toolpath.moves)}, "
+        f"weld {toolpath.weld_length_mm:.1f} mm, travel {toolpath.travel_length_mm:.1f} mm "
+        "(travel excludes the unplanned approach)",
+        "; Trailing ';Lnn' on each LIN = source line in the G-code file.",
+        *extra,
+        bar,
+    ]

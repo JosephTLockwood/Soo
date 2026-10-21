@@ -1,0 +1,208 @@
+"""Place the toolpath in the robot BASE frame and check it against config limits.
+
+v1 scope: planar, constant torch orientation. The orientation is given in the
+work frame (G-code frame) and composed with work_frame -> BASE, so a rotated
+work frame keeps the torch pointing the same way relative to the part.
+Reachability, singularities and collisions are NOT checked here.
+
+It also decides how the motions are split into KRL modules when there are more
+than [krl] max_motions_per_module (see split_parts).
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+
+from .config import CellConfig
+from .diagnostics import Diagnostic, Diagnostics
+from .frames import AXIS_VECTORS, Frame, matvec
+from .toolpath import Move, MoveKind, Toolpath
+
+# Sections mock export needs values for (mock or verified). Load and home are
+# intentionally absent: mock output never sets $LOAD and never moves to a home.
+MOCK_REQUIRED = ("markers", "tool", "base", "work_frame", "orientation", "speeds", "limits", "weld")
+
+MM_PER_MIN_PER_M_PER_S = 60_000.0
+TORCH_TILT_WARN_DEG = 45.0
+MAX_PARTS = 99  # part modules are named <NAME>_P01 .. <NAME>_P99
+MIN_VEL_M_S = 0.0001  # $VEL.CP is written with 6 decimals; slower is a mistake, not a speed
+
+
+@dataclass(frozen=True)
+class PlannedMove:
+    move: Move
+    pose: Frame  # TCP pose in BASE coordinates (mm, deg)
+    vel_m_s: float  # value for $VEL.CP
+
+
+@dataclass
+class Plan:
+    moves: list[PlannedMove]
+    torch_tilt_deg: float  # angle between torch axis and work-frame -Z
+    diagnostics: list[Diagnostic]
+    # [start, end) indices into moves, one per KRL module. A single entry means
+    # one module; more means a main module calling one part module per entry.
+    parts: list[tuple[int, int]] = field(default_factory=list)
+
+
+def torch_tilt_deg(orientation: Frame, torch_axis: str) -> float:
+    v = matvec(orientation.rotation, AXIS_VECTORS[torch_axis])
+    cos = max(-1.0, min(1.0, -v[2]))
+    return math.degrees(math.acos(cos))
+
+
+def check_mock_config(cfg: CellConfig) -> None:
+    """Raises ConversionError(stage='config') if a section mock output needs is unknown."""
+    d = Diagnostics()
+    for name in MOCK_REQUIRED:
+        if not cfg.section(name).usable:
+            d.error("PLAN_CONFIG_UNKNOWN", f"config [{name}] is 'unknown'; even mock output needs example values")
+    d.raise_if_errors("config")
+
+
+def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
+    """Raises ConversionError(stage='plan') on any error."""
+    check_mock_config(cfg)
+    d = Diagnostics()
+    work = cfg.frame("work_frame")
+    orient = cfg.orientation()
+    speeds = cfg.speeds()
+    limits = cfg.limits()
+
+    tilt = torch_tilt_deg(orient, cfg.torch_axis())
+    if tilt > TORCH_TILT_WARN_DEG:
+        d.warning(
+            "PLAN_TORCH_TILT",
+            f"torch axis ({cfg.torch_axis()} of TOOL) is {tilt:.1f} deg from straight down in the work frame; "
+            "check [orientation] and [tool] torch_axis",
+        )
+
+    # Constant orientation (v1): the pose rotation is the same for every point.
+    pose_abc = work.compose(Frame(0.0, 0.0, 0.0, orient.a, orient.b, orient.c))
+    planned: list[PlannedMove] = []
+    for m in toolpath.moves:
+        for i, axis in enumerate("XYZ"):
+            if not (limits.min_xyz[i] <= m.end[i] <= limits.max_xyz[i]):
+                d.error(
+                    "PLAN_OUT_OF_VOLUME",
+                    f"{axis}={m.end[i]:.3f} mm is outside the allowed work volume "
+                    f"[{limits.min_xyz[i]:g}, {limits.max_xyz[i]:g}]",
+                    m.source,
+                )
+
+        if m.kind is MoveKind.RAPID:
+            vel = speeds.travel_m_s
+        else:
+            vel = m.feed_mm_min / MM_PER_MIN_PER_M_PER_S  # type: ignore[operator]
+            if m.deposit:
+                if not (speeds.weld_min_m_s <= vel <= speeds.weld_max_m_s):
+                    d.error(
+                        "PLAN_WELD_SPEED",
+                        f"weld speed F{m.feed_mm_min:g} mm/min = {vel:.4f} m/s is outside "
+                        f"[{speeds.weld_min_m_s:g}, {speeds.weld_max_m_s:g}] m/s",
+                        m.source,
+                    )
+            elif vel > speeds.travel_max_m_s:
+                d.error(
+                    "PLAN_TRAVEL_SPEED",
+                    f"travel speed F{m.feed_mm_min:g} mm/min = {vel:.4f} m/s exceeds "
+                    f"travel_max_m_s {speeds.travel_max_m_s:g}",
+                    m.source,
+                )
+
+        if vel < MIN_VEL_M_S:
+            d.error(
+                "PLAN_SPEED_TOO_LOW",
+                f"$VEL.CP would be {vel:.3g} m/s, below {MIN_VEL_M_S:g} m/s"
+                + (f" (F{m.feed_mm_min:g} mm/min)" if m.feed_mm_min is not None else " ([speeds] travel_m_s)"),
+                m.source,
+            )
+
+        pose = Frame(*work.apply(m.end), pose_abc.a, pose_abc.b, pose_abc.c)
+        planned.append(PlannedMove(m, pose, vel))
+
+    parts = split_parts(toolpath.moves, cfg.max_motions_per_module, d)
+
+    d.raise_if_errors("plan")
+    return Plan(planned, tilt, list(d.items), parts)
+
+
+def split_parts(moves: list[Move], limit: int, d: Diagnostics) -> list[tuple[int, int]]:
+    """Cut the motions into modules of at most `limit` motions each.
+
+    A cut is only made where deposition is OFF (never inside a bead, so the arc
+    is always off when one module returns and the next is called). Layer
+    boundaries are preferred, then any bead boundary. Within each, a cut before
+    a travel move is preferred, so a part module does not start with a bead's
+    arc-on TRIGGER (that only happens when two beads touch with no travel
+    between them). Within that, the latest cut that fits, so modules are as full
+    as possible. A bead longer than the limit is an error.
+    """
+    n = len(moves)
+    if n <= limit:
+        return [(0, n)]
+
+    def can_cut(k: int) -> bool:  # between moves[k - 1] and moves[k]
+        a, b = moves[k - 1], moves[k]
+        return not (a.deposit and b.deposit and a.bead == b.bead)
+
+    # Index of the last deposit move before k, and the layers either side of k.
+    last_deposit: list[int] = [-1] * (n + 1)
+    for k in range(1, n + 1):
+        last_deposit[k] = k - 1 if moves[k - 1].deposit else last_deposit[k - 1]
+    after: list[int | None] = [None] * (n + 1)
+    for k in range(n - 1, -1, -1):
+        after[k] = moves[k].layer if moves[k].deposit else after[k + 1]
+
+    def layer_cut(k: int) -> bool:
+        # Only a boundary if the module [s, k) deposits some of the layer it closes.
+        if not can_cut(k) or last_deposit[k] < s or after[k] is None:
+            return False
+        return moves[last_deposit[k]].layer != after[k]
+
+    def travel_next(k: int) -> bool:
+        return not moves[k].deposit
+
+    preferences = (
+        lambda k: layer_cut(k) and travel_next(k),
+        layer_cut,
+        lambda k: can_cut(k) and travel_next(k),
+        can_cut,
+    )
+    parts: list[tuple[int, int]] = []
+    s = 0
+    while n - s > limit:
+        window = range(s + limit, s, -1)
+        cut = next((k for ok in preferences for k in window if ok(k)), None)
+        if cut is None:
+            # Every move in the window continues one bead.
+            bead = moves[s].bead
+            bead_moves = [m for m in moves if m.deposit and m.bead == bead]
+            d.error(
+                "PLAN_BEAD_TOO_LONG",
+                f"bead {bead} has {len(bead_moves)} motions, more than [krl] max_motions_per_module={limit}; "
+                "KRL modules are never split inside a bead (raise the limit or shorten the bead)",
+                bead_moves[0].source,
+            )
+            return [(0, n)]
+        parts.append((s, cut))
+        s = cut
+    parts.append((s, n))
+    if len(parts) > MAX_PARTS:
+        d.error(
+            "PLAN_TOO_MANY_PARTS",
+            f"{n} motions need {len(parts)} part modules at [krl] max_motions_per_module={limit}; "
+            f"at most {MAX_PARTS} are supported",
+        )
+    return parts
+
+
+def estimate_time_s(toolpath: Toolpath, planned: Plan) -> float:
+    """Rough cycle time: sum of length / $VEL.CP per motion, plus dwells.
+
+    Ignores acceleration, exact stops at every point and controller overrides,
+    and leaves out the first move (it starts from the unknown robot pose).
+    """
+    motion = sum(p.move.length / 1000.0 / p.vel_m_s for p in planned.moves)
+    return motion + toolpath.dwell_s

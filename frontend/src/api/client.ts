@@ -1,0 +1,150 @@
+import type {
+  DialogKind,
+  Diagnostic,
+  ExportRequest,
+  ExportResult,
+  Health,
+  SectionUpdate,
+  SessionView,
+  SettingsUpdate,
+} from "./types";
+
+export const TOKEN_HEADER = "X-Arc3d-Token";
+export const DEV_TOKEN = "dev";
+
+/** Token from `?t=` in the page URL; the desktop shell always passes one. Dev falls back to "dev". */
+export function readToken(search: string): string {
+  const t = new URLSearchParams(search).get("t");
+  return t && t.trim() ? t.trim() : DEV_TOKEN;
+}
+
+/** Mock mode: build-time VITE_MOCK=1, or `?mock=1` (any value except "0"). */
+export function isMockMode(search: string, envFlag: string | undefined): boolean {
+  const q = new URLSearchParams(search).get("mock");
+  if (q !== null) return q !== "0";
+  return envFlag === "1" || envFlag === "true";
+}
+
+/** Every HTTP error from the back end, with the contract's optional payloads pulled out. */
+export class ApiError extends Error {
+  readonly status: number;
+  readonly detail: string;
+  readonly diagnostics: Diagnostic[];
+  readonly reasons: string[];
+  readonly body: unknown;
+
+  constructor(status: number, detail: string, opts: { diagnostics?: Diagnostic[]; reasons?: string[]; body?: unknown } = {}) {
+    super(detail);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+    this.diagnostics = opts.diagnostics ?? [];
+    this.reasons = opts.reasons ?? [];
+    this.body = opts.body;
+  }
+
+  get isNotDesktop(): boolean {
+    return this.status === 501;
+  }
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function asDiagnostics(v: unknown): Diagnostic[] | undefined {
+  return Array.isArray(v) ? (v.filter(isRecord) as unknown as Diagnostic[]) : undefined;
+}
+
+function asStrings(v: unknown): string[] | undefined {
+  return Array.isArray(v) ? v.map((x) => String(x)) : undefined;
+}
+
+/**
+ * Normalise an error body. The contract says `{detail, diagnostics?}` / `{status:"blocked", reasons}`
+ * / `{status:"errors", diagnostics}`; FastAPI's HTTPException nests a dict detail under `detail`,
+ * and its own request validation returns `detail: [{loc, msg}]`. Accept all of them.
+ */
+export function parseErrorBody(status: number, body: unknown): ApiError {
+  let detail = `HTTP ${status}`;
+  let diagnostics: Diagnostic[] | undefined;
+  let reasons: string[] | undefined;
+  const layers: Record<string, unknown>[] = [];
+  if (isRecord(body)) {
+    layers.push(body);
+    if (isRecord(body.detail)) layers.push(body.detail);
+  }
+  for (const l of layers) {
+    diagnostics ??= asDiagnostics(l.diagnostics);
+    reasons ??= asStrings(l.reasons);
+    if (typeof l.detail === "string") detail = l.detail;
+    else if (typeof l.message === "string" && detail.startsWith("HTTP")) detail = l.message;
+  }
+  if (isRecord(body) && Array.isArray(body.detail)) {
+    // FastAPI request-validation errors
+    const msgs = body.detail
+      .filter(isRecord)
+      .map((d) => `${Array.isArray(d.loc) ? d.loc.join(".") + ": " : ""}${String(d.msg ?? "")}`);
+    if (msgs.length) detail = msgs.join("; ");
+  } else if (typeof body === "string" && body.trim()) {
+    detail = body.trim().slice(0, 300);
+  }
+  if (detail.startsWith("HTTP")) {
+    if (status === 409 && reasons?.length) detail = "Production export blocked";
+    else if (status === 422 && diagnostics?.length) detail = diagnostics[0].message;
+    else if (status === 401) detail = "The back end rejected this session token";
+    else if (status === 501) detail = "Not available outside the desktop app";
+  }
+  return new ApiError(status, detail, { diagnostics, reasons, body });
+}
+
+export interface Transport {
+  request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T>;
+}
+
+export function createHttpTransport(token: string, fetchImpl: typeof fetch = (...a) => fetch(...a)): Transport {
+  return {
+    async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (path !== "/api/health") headers[TOKEN_HEADER] = token;
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      let res: Response;
+      try {
+        res = await fetchImpl(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+      } catch (e) {
+        throw new ApiError(0, "Cannot reach the ARC3D back end", { body: String(e) });
+      }
+      const raw = await res.text();
+      let parsed: unknown = raw;
+      if (raw) {
+        try {
+          parsed = JSON.parse(raw);
+        } catch {
+          /* keep text */
+        }
+      }
+      if (!res.ok) throw parseErrorBody(res.status, parsed);
+      return (raw ? parsed : {}) as T;
+    },
+  };
+}
+
+export function createApi(t: Transport) {
+  return {
+    health: () => t.request<Health>("GET", "/api/health"),
+    session: () => t.request<SessionView>("GET", "/api/session"),
+    openConfig: (path: string) => t.request<SessionView>("POST", "/api/config/open", { path }),
+    putSection: (name: string, update: SectionUpdate) =>
+      t.request<SessionView>("PUT", `/api/config/sections/${encodeURIComponent(name)}`, update),
+    putSettings: (update: SettingsUpdate) => t.request<SessionView>("PUT", "/api/config/settings", update),
+    saveConfig: (path?: string) => t.request<SessionView>("POST", "/api/config/save", path ? { path } : {}),
+    configToml: () => t.request<{ text: string }>("GET", "/api/config/toml"),
+    openProgram: (path: string) => t.request<SessionView>("POST", "/api/program/open", { path }),
+    programText: (name: string, text: string) => t.request<SessionView>("POST", "/api/program/text", { name, text }),
+    exportKrl: (req: ExportRequest) => t.request<ExportResult>("POST", "/api/export", req),
+    dialog: (kind: DialogKind) => t.request<{ path: string | null }>("POST", "/api/dialog", { kind }),
+    reveal: (path: string) => t.request<Record<string, never>>("POST", "/api/reveal", { path }),
+  };
+}
+
+export type Api = ReturnType<typeof createApi>;

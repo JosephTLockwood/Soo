@@ -1,0 +1,131 @@
+# ARC3D MOCK cell config: EXAMPLE VALUES ONLY.
+#
+# Nothing in this file was measured on the real cell. It exists so the converter
+# can produce clearly-labelled MOCK / PREVIEW KRL for simulation and review.
+# Do not copy these numbers into the real controller. For the real cell, start
+# from cell.template.toml and fill in verified values.
+#
+# status: unknown | mock | verified   (verified also needs verified_by + verified_on)
+
+[config]
+schema_version = 1
+description = "Mock values for preview/simulation of the ARC3D converter"
+
+[gcode]
+# false = a file without G20/G21 is an error (recommended)
+assume_mm_if_no_units = false
+# G2/G3 are linearised into LIN pieces; no chord strays further than this from the true arc (mm, > 0)
+arc_chord_tolerance_mm = 0.05
+# G4 P units depend on the NX post: "s", "ms", or "unknown" (then every G4 is an error).
+# Left "unknown" until we have a real NX sample.
+dwell_p_units = "unknown"
+
+[krl]
+# Above this many LIN motions the program is split into a main module + part modules,
+# only where deposition is off (layer boundaries preferred, never inside a bead).
+max_motions_per_module = 5000
+
+[markers]
+status = "mock"
+note = "Temporary test markers from the brief; real NX convention not decided"
+deposit_on = "M100"
+deposit_off = "M101"
+
+[tool]
+status = "mock"
+note = """Placeholder TCP: a straight torch 400 mm out of the flange face. The real TCP must be measured
+on the robot (not derived from catalogue 209 mm / 45 deg); the real torch has a 45 deg neck."""
+# KUKA convention: tool +X is the working direction (along the wire), here also the flange +X.
+torch_axis = "+X"
+frame = { x = 400.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }
+
+[load]
+status = "unknown"
+note = "Torch + CrashBox + hosepack load data not determined. Mock output never sets $LOAD."
+
+[base]
+status = "mock"
+note = """NOMINAL FROM CAD, NOT CALIBRATED (docs/cell_cad_findings.md): weld-table top corner nearest
+the robot's -Y side, in the CAD robot frame, which is assumed (not proven) to equal $ROBROOT/$WORLD.
+Consistent with the [cell] "Weld table (top + legs)" box: its top is at z 419.1 and its -X/-Y
+corner at (874.8, -863.6), so work Z = 0 is the table surface.
+The real BASE comes from a 3-point base calibration on the table."""
+frame = { x = 874.8, y = -863.6, z = 419.1, a = 0.0, b = 0.0, c = 0.0 }
+
+[work_frame]
+status = "mock"
+note = "G-code origin expressed in BASE. Placeholder: identity."
+frame = { x = 0.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }
+
+[orientation]
+status = "mock"
+note = "Torch orientation in the work frame, KUKA A/B/C (deg). B=90 turns tool +X to point straight down."
+a = 0.0
+b = 90.0
+c = 0.0
+
+[home]
+status = "unknown"
+note = "HOME axis values not known. Mock output does not move to a home position."
+
+[speeds]
+status = "mock"
+note = "Example limits, not qualified weld parameters. All in m/s ($VEL.CP units)."
+weld_min_m_s = 0.002     # 120 mm/min
+weld_max_m_s = 0.020     # 1200 mm/min
+travel_m_s = 0.050       # used for G0 rapids
+travel_max_m_s = 0.250   # upper limit for G1 non-weld moves
+
+[limits]
+status = "mock"
+note = "Allowed volume, G-code (work frame) mm. XY = CAD nominal table top 609.6 x 914.4; Z max is an example."
+work_volume_min = [0.0, 0.0, 0.0]
+work_volume_max = [609.6, 914.4, 400.0]
+
+[weld]
+status = "mock"
+note = "Only the mock interface exists: a BOOL flag, no I/O."
+interface = "mock"
+
+[robot]
+status = "mock"
+note = """NOMINAL FROM CAD, NOT VERIFIED (docs/cell_cad_findings.md section 8): joint axes measured on
+the robot model in Cell_ASM.step (home pose). Not checked against the KUKA datasheet or the
+controller's machine data. Joint limits from a public listing, not the controller's software limits."""
+name = "KR 6 R1840-2 arc HW"
+source = "Measured from Cell_ASM.step robot model (home pose); reach cross-check 1842.9 vs KUKA 1843 mm; joint limits from public listing; NOT VERIFIED against KUKA datasheet or controller machine data"
+# mm. a3 = A4 axis 210 above the A3 axis at home. Home: A3 axis (170, 0, 1235), wrist centre
+# (1007, 0, 1445), flange face centre (1087, 0, 1445) with normal +X.
+dims = { d1 = 425.0, a1 = 170.0, a2 = 810.0, a3 = 210.0, d4 = 837.0, d6 = 80.0 }
+joint_limits_deg = [[-170, 170], [-195, 40], [-115, 150], [-185, 185], [-120, 120], [-350, 350]]
+# The CAD model's pose. The check starts from the configuration nearest this, with A5 = 45
+# instead of 0 (A5 = 0 is the wrist singularity, where the wrist configuration is undefined).
+home_joints = [0, -90, 90, 0, 0, 0]
+# max_speed_deg_s = [?, ?, ?, ?, ?, ?]   # unknown: the joint speed check does not run
+wrist_singularity_deg = 1.0    # |A5| below this is an error
+wrist_warning_deg = 5.0        # |A5| below this is a warning
+# Collision capsule radii about each link axis: envelope radii from the CAD (p95), deliberately
+# conservative (upper arm: arm offset to one side; forearm: includes the A3 housing ~210 mm
+# below A4), NOT VERIFIED. No torch radius: the 45 deg neck isn't modelled, so the torch is
+# checked as its centre line (flange -> TCP) plus collision_margin_mm.
+link_radius_mm = { base = 236.0, upper_arm = 221.0, forearm = 275.0, wrist = 56.0 }
+collision_margin_mm = 10.0
+
+[cell]
+status = "mock"
+note = """NOMINAL FROM CAD, NOT VERIFIED: simplified boxes in ROBROOT (= WORLD, assumed) mm.
+Known gaps: the guarding walls are not modelled; the part being printed is checked separately
+(as-built check, [process])."""
+boxes = [
+  { name = "Weld table (top + legs)", min = [874.8, -863.6, -473.1], max = [1484.4, 50.8, 419.1] },
+  { name = "Pedestal", min = [-306.3, -304.8, -469.9], max = [303.3, 304.8, 0.0] },
+  { name = "Reamer (Robacta)", min = [-114.2, -1140.3, -469.9], max = [155.8, -854.2, 555.1] },
+  { name = "Pallet / floor", min = [-409.5, -1219.2, -596.9], max = [1600.3, 406.4, -469.9] },
+]
+
+[process]
+status = "mock"
+note = "EXAMPLE VALUES, not qualified weld parameters: bead cross-section for the as-built collision check."
+bead_width_mm = 6.0
+bead_height_mm = 2.0
+clearance_mm = 2.0    # travel moves and the torch must stay this far from deposited beads

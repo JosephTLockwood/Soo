@@ -1,0 +1,167 @@
+# ARC3D converter: architecture
+
+## Decision: standalone converter + a minimal NX post change
+
+**Recommended:** a standalone Windows tool (this repo) owns parsing, validation, the
+work frame, KRL output and reports. The NX postprocessor is changed only to emit a clean,
+documented G-code dialect: absolute mm, G0/G1 (later G2/G3), and explicit deposition
+markers on operation/bead start and end. It does **not** write KRL itself.
+
+Why not a full custom NX post that writes KRL:
+- Post logic (Tcl event handlers in Post Builder / Post Configurator) is hard to unit-test,
+  needs an NX licence on every dev machine, and ties the safety rules (fail loudly, mock vs
+  production gate, traceability, reports) to one NX version.
+- A post can't easily give the preview/report/config workflow v1 requires.
+- But the post **is** the right place to emit weld markers, because it knows where the
+  deposition operations start and end. A small, reviewable post edit is all we need from NX.
+
+Existing tools checked (not adopted as the generator, but worth knowing):
+
+| Tool | Fit | Notes |
+|---|---|---|
+| RoboDK | Closest off-the-shelf match: G-code/APT → robot path, KUKA post, simulation, reach and collision checks | Education licences exist. Forum posts mention line limits on some licence tiers (verify with RoboDK). Weld on/off still needs custom post work. **Good candidate for validating our KRL** if KUKA.Sim isn't available. |
+| KUKA\|prc | Rhino/Grasshopper; G-code import needs Association for Robots in Architecture membership (~450 €/yr for education) | Adds a Rhino toolchain beside NX. Only worth it if the school already has it. |
+| KUKA.CNC | Paid KR C5 option that runs G-code directly on the controller | Skips conversion, but still needs weld integration and doesn't fit the "check offline first" flow. Ask whether it's installed. |
+| NX CAM robotics | Siemens sells robot programming inside NX CAM | If the university's NX licence includes it, ask: it could simulate the KR 6 and post KRL. |
+| ORNL Slicer 2 | Open-source slicer with MIG/wire processes | An alternative to NX for slicing, not a converter. |
+
+## Stack
+
+- **Python 3.11+**, pure standard library for the core (TOML config via `tomllib`). Easy for
+  students to read and extend; numpy/scipy are available later for kinematics checks.
+- **pytest** for tests. A golden-file test pins the exact KRL output.
+- **CLI now**. **App:** local desktop app, web front end + Python back end (decided
+  2026-10-21). React + TypeScript + Vite + three.js front end; FastAPI back end on
+  127.0.0.1 only (random port, per-launch token); a pywebview window (WebView2 on
+  Windows); everything in one PyInstaller `.exe`. The converter library stays UI-free.
+
+## Pipeline and data model
+
+```
+G-code text
+  └─ gcode.py      lexer: text → blocks of words (strict; bad syntax is an error)
+  └─ toolpath.py   modal interpreter → Toolpath IR (moves incl. linearised arc pieces,
+                   explicit DepositEvents / DwellEvents, layers; every item carries its
+                   source line). Work-frame coordinates, mm. partial=True for the preview.
+  └─ plan.py       place in BASE (work_frame ∘ orientation), check speeds and work volume,
+                   decide the module split, rough time estimate
+  └─ robot.py      KR 6 R1840-2 arc HW kinematics (FK + analytic IK, 8 branches) and the
+                   robot check of the planned path: reach, joint limits, wrist singularity,
+                   configuration change, joint speed, capsule-vs-box collisions ([robot], [cell])
+  └─ krl.py        emit .src/.dat per module (mock only today), with a trace map
+                   (module, KRL line) → G-code line
+  └─ export.py     mode gate (mock / production), report.json + report.md + config copy
+  └─ analysis.py   app entry point: never raises; runs every stage it can and returns the
+                   ProgramView JSON (docs/API.md) with stage-tagged diagnostics
+```
+
+- The **Toolpath IR** is the single source of truth for the preview, the report and every
+  output format. Variable orientation is added later as an optional per-move orientation;
+  non-planar paths need no IR change.
+- **Config** (`config/*.toml`) holds every machine value with a status of
+  `unknown | mock | verified`. `verified` needs `verified_by` and `verified_on`.
+- **Production** is blocked while any required section isn't verified (including `[robot]`
+  and `[cell]`, which the reach/collision check runs on) **and** while features listed in
+  `export.NOT_IMPLEMENTED_BLOCKERS` (weld interface output, approach planning, real NX
+  sample) don't exist.
+
+## Robot check (v1.1)
+
+- Pose chain: ROBROOT (**assumed = WORLD**) → `$BASE` → planned point pose (in BASE) →
+  flange = pose ∘ inv(`$TOOL`). Kinematics: standard KUKA offset arm + spherical wrist with
+  `[robot] dims` d1, a1, a2, a3, d4, d6; geometry and conventions in `robot.py`'s docstring.
+- Every LIN is sampled at ≤ 5 mm; the first move (from the unknown start pose) only at its
+  end. One configuration branch is used for the **whole** program, chosen at the first point
+  as the one nearest `[robot] home_joints` (or 0,-90,90,0,45,0): a KUKA LIN cannot change
+  configuration, and ARC3D writes only LINs. A point only another branch can reach is a
+  `config_change` error. A4/A6 (and A1/A2) are unwrapped along the path within their limits.
+- Errors: unreachable, joint limit, |A5| < `wrist_singularity_deg`, joint flip > 90° between
+  samples (shoulder singularity), configuration change, collision. Warnings: |A5| <
+  `wrist_warning_deg`, joint speed above `max_speed_deg_s` (only when given; estimated from
+  sample spacing and `$VEL.CP`, ignoring acceleration).
+- Collisions: capsules base (A1 column), upper arm, forearm, wrist and torch (flange → TCP,
+  the last 40 mm excluded) against `[cell]` boxes, with `collision_margin_mm`. The base is
+  never checked against a box that holds ROBROOT (the pedestal). Link radii come from
+  `[robot] link_radius_mm`; links without one are checked as centre lines plus the margin.
+- **As-built check** (`[process]` bead_width_mm, bead_height_mm, clearance_mm): at each
+  sample, every bead segment deposited earlier in the program is an obstacle, a rounded slab
+  bead_width wide and bead_height tall with its top on the programmed path (work Z = build
+  direction). (A plain capsule of radius width/2 can't have its top on the path *and* the
+  given height, so the slab is the capsule generalised; width = height gives a capsule.)
+  The forearm, wrist and torch (minus its last 15 mm) must keep clearance_mm from it, and so
+  must the TCP of travel moves, except 10 mm next to a bead start/end; welding moves are not
+  checked (contact is expected). Only link points low enough to reach the top of the
+  material are generated, and they're looked up in a uniform 3D grid, so the cost stays
+  small (100k moves, 50 layers: about 5 s for the whole analysis). Points are spaced 2 mm
+  (TCP 1 mm), and half that spacing is added to the clearance so no contact is missed.
+  `[process]` unknown: "as-built collision: NOT CHECKED".
+- Known gaps, listed in every report: guarding walls not modelled; fixtures, clamps and
+  the substrate are not modelled (the part only through the as-built check).
+- Errors block export (`stage_failed: "robot"`) only when `[robot]` is mock or verified.
+  With `[robot]` unknown the check reports NOT CHECKED and blocks nothing. KRL output is
+  unchanged by the check (no joint values, no S/T).
+
+## KRL choices (v1)
+
+- All path motion is `LIN` with full `{X,Y,Z,A,B,C}` in BASE. No Cartesian `PTP`, so no
+  S/T bits are needed or invented. The only PTP is `PTP $AXIS_ACT` for the BCO run.
+- `$VEL.CP` is set in m/s from F (mm/min ÷ 60000). Rapids use `[speeds] travel_m_s`.
+  Out-of-range speeds are errors, never clamped.
+- Weld on/off uses path `TRIGGER WHEN DISTANCE=0/1`, so the advance run can't fire it early.
+  In mock mode the trigger only sets a BOOL in the `.dat`. **No I/O is switched.**
+- No approximation (`C_DIS`) yet, so bead start/end are exact stops and the triggers fire
+  exactly there.
+- Mock programs start with `HALT`, never set `$LOAD`, and say MOCK on every machine value.
+- Arcs: G2/G3 are **linearised** in the IR within `[gcode] arc_chord_tolerance_mm`
+  (predictable speed and orientation); each piece is a LIN traced to the arc's line.
+  Native `CIRC` is a later option.
+- G4 dwell becomes `WAIT SEC`, only with deposition off (it stops the advance run, which is
+  harmless at an exact stop).
+- Large programs: over `[krl] max_motions_per_module` the program becomes a main module
+  (INIT, HALT, BCO, then calls) plus part modules `<NAME>_P01…`, each with its own `.dat`
+  and mock flag. Cuts are only where deposition is off: layer boundaries first, then bead
+  boundaries, preferring a cut before a travel move. A bead longer than the limit is an error.
+
+## Robot-specific points to double-check (KRL expert / KUKA docs / controller)
+
+1. `TRIGGER WHEN DISTANCE=… DO <dat BOOL>=TRUE` compiles on our KSS version with a module
+   `.dat` variable (some trigger restrictions apply to variables).
+2. `PTP $AXIS_ACT` as the BCO move, and `BAS(#INITMOV,0)` from the standard template, both
+   exist and behave as expected on our KSS.
+3. **Tool axis convention:** the mock assumes tool **+X** along the wire (KUKA's usual
+   convention), so `B=90` points the torch straight down. This depends entirely on how the
+   TCP is measured. `B=±90` is also where A and C trade off, so the controller may show
+   different but equivalent A/C values.
+4. **Exact stop at every vertex** will over-deposit at corners on a real bead. Production
+   needs approximation inside beads, and then the trigger timing must be re-checked.
+5. **Arc ignition:** a real start usually waits for "arc established" before moving, which
+   a path trigger can't do. With ArcTech this is `ARC_ON`/`ARC_OFF`; without ArcTech it is
+   likely a stationary start with `WAIT FOR $IN[...]` plus timeout handling. Decide once
+   the interface is known.
+6. Production should reference `TOOL_DATA[n]` / `BASE_DATA[n]` / `LOAD_DATA[n]` on the
+   controller rather than inline frames, so the calibration lives in one place.
+7. Wrist singularity (A5 ≈ 0) with a vertical 45° torch is possible. It is now checked
+   against the `[robot]` model, but only as well as that model and the TCP are known.
+8. The first LIN starts from wherever the robot is. Production needs a verified approach
+   from HOME.
+9. **Split programs:** calling a part module by name (`A3D_X_P01( )`) from the main module,
+   each part's `.dat` declaring its own non-PUBLIC `ARC3D_MOCK_ARC`, `$BASE`/`$TOOL`/
+   `$IPO_MODE` set in the main persisting into the parts, and the advance run continuing
+   across the calls. When two beads touch with no travel between them, a part can start
+   with `TRIGGER WHEN DISTANCE=0` as its first motion statement (start point = end of the
+   previous module's last LIN): check that this is accepted.
+10. `WAIT SEC <s>` for G4 (standard KRL, written with 3 decimals).
+11. **Touching beads:** when bead N ends exactly where bead N+1 starts (no travel between),
+    bead N's `TRIGGER WHEN DISTANCE=1 … =FALSE` and bead N+1's `TRIGGER WHEN DISTANCE=0 …
+    =TRUE` fire at the same exact-stop point. Confirm on the controller that they fire in
+    program order (OFF, then ON); a real arc interface may need a deliberate gap there.
+12. **A1/A4/A6 sign conventions vs the smartPAD readout.** `robot.JOINT_SIGN` assumes A1
+    positive = clockwise seen from above (negative about +Z), and A4/A6 inverted the same
+    way. Jog each axis + and compare. Their limits are symmetric (±170, ±185, ±350), so a
+    sign error cannot hide a limit violation, but it would mirror the reported joint values.
+13. **Flange frame at HOME:** the model has flange +X out of the face and the flange frame
+    equal to ROBROOT's axes at (0,-90,90,0,0,0), i.e. `$POS_ACT` A0 B0 C0 with
+    `$TOOL` = NULLFRAME. Check the readout. Also check the sign of a3 (A4 axis above/below A3).
+14. **ROBROOT = WORLD** is assumed (`$ROBROOT` may be offset on the controller).
+15. **Branch naming** (front/back, elbow up/down, wrist ±) is descriptive only; it is not
+    mapped to KUKA Status bits, and no S/T is written.

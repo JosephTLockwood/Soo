@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Concept 3 "Wall": side view of a printed WAAM wall, beads stacked layer on layer
+       above the lake line; the newest bead (orange) is on top. -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="#00568F"/>
+  <path d="M52 200 H204" stroke="#7FB2D6" stroke-width="6" stroke-linecap="round"/>
+  <g stroke="#00568F" stroke-width="5">
+    <ellipse cx="128" cy="174" rx="52" ry="17" fill="#FFC526"/>
+    <ellipse cx="128" cy="148" rx="52" ry="17" fill="#FFC526"/>
+    <ellipse cx="128" cy="122" rx="52" ry="17" fill="#FFC526"/>
+    <ellipse cx="128" cy="96" rx="52" ry="17" fill="#FFC526"/>
+    <ellipse cx="128" cy="70" rx="52" ry="17" fill="#FF5A1F"/>
+  </g>
+</svg>

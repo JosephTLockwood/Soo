@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- Concept 2 "Layered A": the A of ARC3D built from weld layers; the crossbar is the
+       bead being deposited (orange). -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="#00568F"/>
+  <g fill="#FFC526">
+    <rect x="52" y="172" width="38" height="20" rx="10"/>
+    <rect x="70" y="144" width="38" height="20" rx="10"/>
+    <rect x="88" y="116" width="38" height="20" rx="10"/>
+    <rect x="166" y="172" width="38" height="20" rx="10"/>
+    <rect x="148" y="144" width="38" height="20" rx="10"/>
+    <rect x="130" y="116" width="38" height="20" rx="10"/>
+    <rect x="102" y="88" width="52" height="20" rx="10"/>
+    <rect x="114" y="60" width="28" height="20" rx="10"/>
+  </g>
+  <rect x="113" y="144" width="30" height="20" rx="10" fill="#FF5A1F"/>
+</svg>

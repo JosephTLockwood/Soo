@@ -1,0 +1,197 @@
+"""FastAPI back end for the ARC3D desktop app. Contract: docs/API.md.
+
+Binds to 127.0.0.1 only. Every /api route except /api/health needs the
+per-launch token in X-Arc3d-Token, so other local software or web pages
+can't drive the converter.
+"""
+
+from __future__ import annotations
+
+import hmac
+from pathlib import Path
+from typing import Any, Protocol
+
+from fastapi import Body, FastAPI, Request
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from .. import __version__
+from ..diagnostics import ConversionError
+from ..export import ExportBlocked, Mode, convert_text
+from .session import Session, SessionError
+
+TOKEN_HEADER = "X-Arc3d-Token"
+
+
+class Desktop(Protocol):
+    """Native services only the desktop shell can provide."""
+
+    def dialog(self, kind: str, start_dir: str | None) -> str | None: ...
+
+    def reveal(self, path: Path) -> None: ...
+
+
+def _diag_list(diags) -> list[dict]:
+    return [d.to_dict() for d in diags]
+
+
+def create_app(session: Session, token: str, desktop: Desktop | None = None, static_dir: Path | None = None) -> FastAPI:
+    app = FastAPI(title="ARC3D", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+
+    @app.middleware("http")
+    async def require_token(request: Request, call_next):
+        path = request.url.path
+        if path.startswith("/api/") and path != "/api/health":
+            sent = request.headers.get(TOKEN_HEADER, "")
+            if not hmac.compare_digest(sent.encode(), token.encode()):
+                return JSONResponse({"detail": "missing or wrong token"}, status_code=401)
+        return await call_next(request)
+
+    @app.exception_handler(SessionError)
+    async def session_error(_: Request, exc: SessionError):
+        body: dict[str, Any] = {"detail": exc.detail}
+        if exc.diagnostics:
+            body["status"] = "errors"
+            body["diagnostics"] = _diag_list(exc.diagnostics)
+        return JSONResponse(body, status_code=exc.status)
+
+    def _need(body: dict, key: str) -> Any:
+        if not isinstance(body, dict) or not body.get(key):
+            raise SessionError(422, f"'{key}' is required")
+        return body[key]
+
+    @app.get("/api/health")
+    def health():
+        return {"app": "arc3d-krl", "version": __version__, "desktop": desktop is not None}
+
+    @app.get("/api/session")
+    def get_session():
+        return session.view()
+
+    @app.post("/api/config/open")
+    def config_open(body: dict = Body(...)):
+        session.open_config(_need(body, "path"))
+        return session.view()
+
+    @app.put("/api/config/sections/{name}")
+    def config_section(name: str, body: dict = Body(...)):
+        session.update_section(name, body)
+        return session.view()
+
+    @app.put("/api/config/settings")
+    def config_settings(body: dict = Body(...)):
+        session.update_settings(body)
+        return session.view()
+
+    @app.post("/api/config/save")
+    def config_save(body: dict = Body(default={})):
+        session.save_config((body or {}).get("path"))
+        return session.view()
+
+    @app.get("/api/config/toml")
+    def config_toml():
+        return {"text": session.cfg.raw_text}
+
+    @app.post("/api/program/open")
+    def program_open(body: dict = Body(...)):
+        session.open_program(_need(body, "path"))
+        return session.view()
+
+    @app.post("/api/program/text")
+    def program_text(body: dict = Body(...)):
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str):
+            raise SessionError(422, "'text' is required")
+        session.set_program(str(body.get("name") or "untitled.gcode"), text)
+        return session.view()
+
+    @app.post("/api/export")
+    def export(body: dict = Body(...)):
+        try:
+            mode = Mode(body.get("mode", "mock"))
+        except ValueError:
+            raise SessionError(422, "mode must be 'mock' or 'production'")
+        out_dir = Path(_need(body, "out_dir"))
+        with session.lock:
+            if session.program is None:
+                raise SessionError(422, "no G-code loaded")
+            try:
+                result = convert_text(
+                    session.program.text,
+                    session.program.name,
+                    session.cfg,
+                    out_dir,
+                    mode=mode,
+                    name=body.get("name") or None,
+                )
+            except ExportBlocked as exc:
+                return JSONResponse(
+                    {"status": "blocked", "detail": "production export blocked", "reasons": exc.reasons},
+                    status_code=409,
+                )
+            except ConversionError as exc:
+                return JSONResponse(
+                    {"status": "errors", "detail": f"{exc.stage}: conversion failed", "diagnostics": _diag_list(exc.diagnostics)},
+                    status_code=422,
+                )
+            except ValueError as exc:  # e.g. invalid KRL module name
+                raise SessionError(422, str(exc)) from exc
+            except OSError as exc:
+                raise SessionError(422, f"could not write output: {exc}") from exc
+        session.remember(last_out_dir=str(out_dir))
+        return {
+            "status": "written",
+            "out_dir": str(result.out_dir),
+            "files": [str(p) for p in result.files.values()],
+            "report": result.report,
+        }
+
+    @app.post("/api/dialog")
+    def dialog(body: dict = Body(...)):
+        if desktop is None:
+            raise SessionError(501, "file dialogs are only available in the desktop app")
+        kind = body.get("kind")
+        starts = {
+            "open_gcode": session.settings.get("last_gcode_dir"),
+            "open_config": str(session.config_path.parent) if session.config_path else None,
+            "save_config": str(session.config_path.parent) if session.config_path else None,
+            "choose_folder": session.settings.get("last_out_dir"),
+        }
+        if kind not in starts:
+            raise SessionError(422, f"unknown dialog kind {kind!r}")
+        return {"path": desktop.dialog(kind, starts[kind])}
+
+    @app.post("/api/reveal")
+    def reveal(body: dict = Body(...)):
+        if desktop is None:
+            raise SessionError(501, "showing files is only available in the desktop app")
+        p = Path(_need(body, "path"))
+        if not p.exists():
+            raise SessionError(404, f"not found: {p}")
+        desktop.reveal(p)
+        return {}
+
+    if static_dir and (static_dir / "index.html").is_file():
+        index = static_dir / "index.html"
+        app.mount("/assets", StaticFiles(directory=static_dir / "assets", check_dir=False), name="assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def spa(full_path: str):
+            if full_path.startswith("api/"):
+                return JSONResponse({"detail": "not found"}, status_code=404)
+            candidate = (static_dir / full_path).resolve()
+            if full_path and candidate.is_file() and static_dir.resolve() in candidate.parents:
+                return FileResponse(candidate)
+            return FileResponse(index)
+    else:
+
+        @app.get("/", include_in_schema=False)
+        def no_frontend():
+            return HTMLResponse(
+                "<h1>ARC3D back end is running</h1><p>The front end is not built. "
+                "Run <code>npm run build</code> in <code>frontend/</code>.</p>"
+            )
+
+    return app

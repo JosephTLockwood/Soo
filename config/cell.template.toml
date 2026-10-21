@@ -1,0 +1,94 @@
+# ARC3D real-cell config TEMPLATE. Every section starts as "unknown".
+#
+# Fill a section only with values measured or confirmed on the real cell, then set
+#   status = "verified"
+#   verified_by = "<name>"
+#   verified_on = 2026-11-01
+# Production export stays blocked until every section below is verified (and the
+# features listed in the report under "production blockers" exist).
+# See docs/QUESTIONS.md for who to ask about each value.
+
+[config]
+schema_version = 1
+description = "ARC3D cell, LSSU"
+
+[gcode]
+assume_mm_if_no_units = false
+arc_chord_tolerance_mm = 0.05
+dwell_p_units = "unknown"   # "s" or "ms" once the NX post's G4 P units are confirmed
+
+[krl]
+max_motions_per_module = 5000
+
+[markers]
+status = "unknown"
+# deposit_on = "M100"
+# deposit_off = "M101"
+
+[tool]
+status = "unknown"
+# torch_axis = "+X"
+# frame = { x = ?, y = ?, z = ?, a = ?, b = ?, c = ? }   # measured TCP (XYZ 4-point + ABC)
+
+[load]
+status = "unknown"
+# mass_kg = ?
+# cog = { x = ?, y = ?, z = ? }
+# inertia = { x = ?, y = ?, z = ? }
+
+[base]
+status = "unknown"
+# frame = { x = ?, y = ?, z = ?, a = ?, b = ?, c = ? }   # 3-point base on the weld table
+
+[work_frame]
+status = "unknown"
+# frame = { x = ?, y = ?, z = ?, a = ?, b = ?, c = ? }   # G-code origin in BASE
+
+[orientation]
+status = "unknown"
+# a = ?
+# b = ?
+# c = ?
+
+[home]
+status = "unknown"
+# axes = { a1 = ?, a2 = ?, a3 = ?, a4 = ?, a5 = ?, a6 = ? }
+
+[speeds]
+status = "unknown"
+# weld_min_m_s = ?
+# weld_max_m_s = ?
+# travel_m_s = ?
+# travel_max_m_s = ?
+
+[limits]
+status = "unknown"
+# work_volume_min = [?, ?, ?]
+# work_volume_max = [?, ?, ?]
+
+[weld]
+status = "unknown"
+# interface = ?   # only "mock" is implemented today
+
+[robot]
+status = "unknown"
+# name = "KR 6 R1840-2 arc HW"
+# source = "<where the numbers came from>"
+# dims = { d1 = ?, a1 = ?, a2 = ?, a3 = ?, d4 = ?, d6 = ? }   # mm
+# joint_limits_deg = [[?, ?], [?, ?], [?, ?], [?, ?], [?, ?], [?, ?]]   # the controller's software limits
+# max_speed_deg_s = [?, ?, ?, ?, ?, ?]
+# home_joints = [?, ?, ?, ?, ?, ?]
+# wrist_singularity_deg = 1.0
+# wrist_warning_deg = 5.0
+# link_radius_mm = { base = ?, upper_arm = ?, forearm = ?, wrist = ?, torch = ? }
+# collision_margin_mm = 10.0
+
+[cell]
+status = "unknown"
+# boxes = [ { name = "weld table", min = [?, ?, ?], max = [?, ?, ?] } ]   # ROBROOT mm
+
+[process]
+status = "unknown"
+# bead_width_mm = ?
+# bead_height_mm = ?
+# clearance_mm = 2.0

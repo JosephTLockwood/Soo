@@ -1,0 +1,327 @@
+import tomllib
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+from arc3d_krl.app import toml_writer
+from arc3d_krl.app.server import create_app
+from arc3d_krl.app.session import Session
+
+from conftest import MOCK_CONFIG, SQUARE
+
+TOKEN = "test-token"
+H = {"X-Arc3d-Token": TOKEN}
+
+
+class FakeDesktop:
+    def __init__(self):
+        self.revealed = []
+
+    def dialog(self, kind, start_dir):
+        return f"C:/picked/{kind}"
+
+    def reveal(self, path):
+        self.revealed.append(path)
+
+
+@pytest.fixture
+def client():
+    return TestClient(create_app(Session(settings_path=None), TOKEN))
+
+
+def _load_square(client):
+    r = client.post("/api/program/text", json={"name": "square.gcode", "text": SQUARE.read_text()}, headers=H)
+    assert r.status_code == 200
+    return r.json()
+
+
+# --- security --------------------------------------------------------------------
+
+
+def test_health_is_open_everything_else_needs_token(client):
+    assert client.get("/api/health").json()["app"] == "arc3d-krl"
+    assert client.get("/api/session").status_code == 401
+    assert client.get("/api/session", headers={"X-Arc3d-Token": "nope"}).status_code == 401
+    assert client.get("/api/session", headers=H).status_code == 200
+
+
+def test_foreign_host_rejected(client):
+    assert client.get("/api/health", headers={"Host": "evil.example"}).status_code == 400
+
+
+# --- config ----------------------------------------------------------------------
+
+
+def test_default_session_uses_mock_config(client):
+    s = client.get("/api/session", headers=H).json()
+    assert s["program"] is None
+    cfg = s["config"]
+    assert cfg["path"] is None and cfg["dirty"] is False
+    names = [x["name"] for x in cfg["sections"]]
+    assert names[:10] == ["markers", "tool", "load", "base", "work_frame", "orientation", "home", "speeds", "limits", "weld"]
+    status = {x["name"]: x["status"] for x in cfg["sections"]}
+    assert status["tool"] == "mock" and status["load"] == "unknown"
+    assert cfg["gcode"]["assume_mm_if_no_units"] is False
+    assert cfg["krl"]["max_motions_per_module"] == 5000
+
+
+def test_section_edit_reanalyses_program(client):
+    _load_square(client)
+    body = {
+        "status": "mock",
+        "values": {"torch_axis": "+X", "frame": {"x": 301.5, "y": 0, "z": 0, "a": 0, "b": 0, "c": 0}},
+        "note": "edited",
+    }
+    s = client.put("/api/config/sections/tool", json=body, headers=H).json()
+    assert s["config"]["dirty"] is True
+    tool = next(x for x in s["config"]["sections"] if x["name"] == "tool")
+    assert tool["values"]["frame"]["x"] == 301.5 and tool["note"] == "edited"
+    src = s["program"]["krl"]["modules"][0]["src"]
+    assert "$TOOL={X 301.500,Y 0.000,Z 0.000" in src
+
+
+def test_invalid_edit_rejected_and_session_unchanged(client):
+    before = client.get("/api/session", headers=H).json()["config"]["sha256"]
+    # verified without a signature
+    r = client.put(
+        "/api/config/sections/base",
+        json={"status": "verified", "values": {"frame": {"x": 0, "y": 0, "z": 0, "a": 0, "b": 0, "c": 0}}},
+        headers=H,
+    )
+    assert r.status_code == 422
+    assert r.json()["diagnostics"][0]["code"] == "CFG_VERIFIED_UNSIGNED"
+    assert client.get("/api/session", headers=H).json()["config"]["sha256"] == before
+
+
+def test_verified_section_with_signature(client):
+    r = client.put(
+        "/api/config/sections/base",
+        json={
+            "status": "verified",
+            "values": {"frame": {"x": 0, "y": 0, "z": 0, "a": 0, "b": 0, "c": 0}},
+            "verified_by": "J. Tester",
+            "verified_on": "2026-10-21",
+        },
+        headers=H,
+    )
+    assert r.status_code == 200
+    base = next(x for x in r.json()["config"]["sections"] if x["name"] == "base")
+    assert base["status"] == "verified" and base["verified_on"] == "2026-10-21"
+
+
+def test_bad_section_requests(client):
+    assert client.put("/api/config/sections/nope", json={"status": "mock"}, headers=H).status_code == 404
+    assert client.put("/api/config/sections/tool", json={"status": "maybe"}, headers=H).status_code == 422
+    assert client.put("/api/config/settings", json={"gcode": {"bogus": 1}}, headers=H).status_code == 422
+
+
+def test_settings_edit(client):
+    s = client.put("/api/config/settings", json={"gcode": {"assume_mm_if_no_units": True}}, headers=H).json()
+    assert s["config"]["gcode"]["assume_mm_if_no_units"] is True
+
+
+def test_save_and_reopen(client, tmp_path):
+    assert client.post("/api/config/save", json={}, headers=H).status_code == 422  # built-in config has no path
+    target = tmp_path / "cell.toml"
+    s = client.post("/api/config/save", json={"path": str(target)}, headers=H).json()
+    assert s["config"]["path"] == str(target) and s["config"]["dirty"] is False
+    # Unedited: the original text (with its comments) is saved as-is.
+    assert target.read_text(encoding="utf-8") == MOCK_CONFIG.read_text(encoding="utf-8")
+    # Edited: re-serialised by the app.
+    client.put("/api/config/settings", json={"gcode": {"assume_mm_if_no_units": True}}, headers=H)
+    s = client.post("/api/config/save", json={}, headers=H).json()
+    assert target.read_text(encoding="utf-8").startswith("# ARC3D cell config")
+    assert s["config"]["dirty"] is False and s["config"]["gcode"]["assume_mm_if_no_units"] is True
+    s2 = client.post("/api/config/open", json={"path": str(target)}, headers=H).json()
+    assert s2["config"]["sha256"] == s["config"]["sha256"]
+    assert client.post("/api/config/open", json={"path": str(tmp_path / "missing.toml")}, headers=H).status_code == 404
+
+
+def test_toml_writer_roundtrip():
+    data = tomllib.loads(MOCK_CONFIG.read_text(encoding="utf-8"))
+    assert tomllib.loads(toml_writer.dumps(data)) == data
+
+
+def test_toml_writer_rejects_unsupported():
+    with pytest.raises(TypeError):
+        toml_writer.dumps({"x": {"v": float("nan")}})
+    with pytest.raises(TypeError):
+        toml_writer.dumps({"x": {"v": object()}})
+
+
+# --- program ---------------------------------------------------------------------
+
+
+def test_program_text_square(client):
+    p = _load_square(client)["program"]
+    assert p["ok"] is True and p["stage_failed"] is None
+    assert p["stats"]["moves"] == 7 and p["stats"]["beads"] == 1
+    assert [m["deposit"] for m in p["moves"]].count(True) == 4
+    assert "MOCK / PREVIEW" in p["krl"]["modules"][0]["src"]
+
+
+def test_program_with_errors_is_not_an_http_error(client):
+    text = "G21\nG90\nG0 X10 Y10 Z5\nM100\nG0 X20\nM101\n"
+    r = client.post("/api/program/text", json={"name": "bad.gcode", "text": text}, headers=H)
+    assert r.status_code == 200
+    p = r.json()["program"]
+    assert p["ok"] is False and p["stage_failed"] == "gcode" and p["krl"] is None
+    err = next(d for d in p["diagnostics"] if d["severity"] == "error")
+    assert err["line"] == 5 and err["code"] == "GC_RAPID_WHILE_DEPOSITING"
+
+
+def test_program_open_by_path(client, tmp_path):
+    s = client.post("/api/program/open", json={"path": str(SQUARE)}, headers=H).json()
+    assert s["program"]["name"] == "square.gcode" and s["program"]["path"] == str(SQUARE)
+    binary = tmp_path / "x.gcode"
+    binary.write_bytes(b"\xff\xfe\x00junk")
+    assert client.post("/api/program/open", json={"path": str(binary)}, headers=H).status_code == 422
+    assert client.post("/api/program/open", json={"path": str(tmp_path / "nope.gcode")}, headers=H).status_code == 404
+
+
+# --- export ----------------------------------------------------------------------
+
+
+def test_export_mock(client, tmp_path):
+    _load_square(client)
+    r = client.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path)}, headers=H)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["status"] == "written"
+    assert all(Path(f).exists() for f in body["files"])
+    assert any(f.endswith("A3D_SQUARE.src") for f in body["files"])
+    assert body["report"]["robot_ready"] is False
+
+
+def test_export_production_blocked(client, tmp_path):
+    _load_square(client)
+    r = client.post("/api/export", json={"mode": "production", "out_dir": str(tmp_path / "o")}, headers=H)
+    assert r.status_code == 409
+    assert r.json()["status"] == "blocked" and r.json()["reasons"]
+    assert not (tmp_path / "o").exists()
+
+
+def test_export_refuses_errors_and_missing_program(client, tmp_path):
+    assert client.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path)}, headers=H).status_code == 422
+    client.post("/api/program/text", json={"name": "b.gcode", "text": "G21\nG90\nG0 X1 Y1 Z1\nM3\n"}, headers=H)
+    r = client.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path / "o")}, headers=H)
+    assert r.status_code == 422 and r.json()["status"] == "errors"
+    assert not (tmp_path / "o").exists()
+
+
+def test_export_bad_name(client, tmp_path):
+    _load_square(client)
+    r = client.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path), "name": "1bad name"}, headers=H)
+    assert r.status_code == 422
+
+
+# --- desktop services ----------------------------------------------------------------
+
+
+def test_dialogs_need_desktop(client):
+    assert client.post("/api/dialog", json={"kind": "open_gcode"}, headers=H).status_code == 501
+    assert client.post("/api/reveal", json={"path": "C:/"}, headers=H).status_code == 501
+
+
+def test_dialogs_with_desktop(tmp_path):
+    desk = FakeDesktop()
+    c = TestClient(create_app(Session(settings_path=None), TOKEN, desk))
+    assert c.post("/api/dialog", json={"kind": "choose_folder"}, headers=H).json() == {"path": "C:/picked/choose_folder"}
+    assert c.post("/api/dialog", json={"kind": "format_disk"}, headers=H).status_code == 422
+    assert c.post("/api/reveal", json={"path": str(tmp_path)}, headers=H).status_code == 200
+    assert desk.revealed == [tmp_path]
+    assert c.get("/api/health").json()["desktop"] is True
+
+
+def test_settings_persist(tmp_path):
+    settings = tmp_path / "settings.json"
+    cfg = tmp_path / "c.toml"
+    cfg.write_text(MOCK_CONFIG.read_text(encoding="utf-8"), encoding="utf-8")
+    s1 = Session(settings_path=settings)
+    s1.open_config(cfg)
+    s2 = Session(settings_path=settings)  # reopens the last config
+    assert s2.config_path == cfg
+
+
+# --- static front end ----------------------------------------------------------------
+
+
+def test_serves_spa(tmp_path):
+    (tmp_path / "assets").mkdir()
+    (tmp_path / "index.html").write_text("<html>app</html>")
+    (tmp_path / "assets" / "a.js").write_text("console.log(1)")
+    c = TestClient(create_app(Session(settings_path=None), TOKEN, static_dir=tmp_path))
+    assert c.get("/").text == "<html>app</html>"
+    assert c.get("/some/route").text == "<html>app</html>"
+    assert c.get("/assets/a.js").text == "console.log(1)"
+    assert c.get("/api/nothing", headers=H).status_code == 404
+
+
+# --- hardening (independent review) -----------------------------------------------------
+
+
+def test_control_characters_rejected(client):
+    _load_square(client)
+    frame = {"x": 874.8, "y": -863.6, "z": 419.1, "a": 0, "b": 0, "c": 0}  # mock table base, reachable
+    body = {"status": "verified", "values": {"frame": frame}, "verified_by": "Bob\r\n$OUT[7]=TRUE", "verified_on": "2026-10-21"}
+    assert client.put("/api/config/sections/base", json=body, headers=H).status_code == 422
+    body = {"status": "mock", "values": {"frame": frame}, "note": "ok\n$OUT[1]=TRUE"}
+    r = client.put("/api/config/sections/base", json=body, headers=H)
+    assert r.status_code == 200  # notes are flattened to one line, not rejected
+    base = next(x for x in r.json()["config"]["sections"] if x["name"] == "base")
+    assert base["note"] == "ok $OUT[1]=TRUE"
+    r = client.post("/api/program/text", json={"name": "sq.gcode\r\n$OUT[8]=TRUE", "text": "G21\n"}, headers=H)
+    assert r.status_code == 422
+    src = client.get("/api/session", headers=H).json()["program"]["krl"]["modules"][0]["src"]
+    assert "$OUT" not in src
+
+
+def test_editing_verified_values_needs_reverification(client):
+    frame = {"x": 0, "y": 0, "z": 0, "a": 0, "b": 0, "c": 0}
+    signed = {"verified_by": "J. Tester", "verified_on": "2026-10-21"}
+    assert client.put("/api/config/sections/base", json={"status": "verified", "values": {"frame": frame}, **signed}, headers=H).status_code == 200
+    moved = {**frame, "x": 5}
+    r = client.put("/api/config/sections/base", json={"status": "verified", "values": {"frame": moved}, **signed}, headers=H)
+    assert r.status_code == 422 and "new verification" in r.json()["detail"]
+    # Same values (e.g. editing only the note) are fine; so is an explicit re-verification.
+    assert client.put("/api/config/sections/base", json={"status": "verified", "values": {"frame": frame}, "note": "n", **signed}, headers=H).status_code == 200
+    r = client.put(
+        "/api/config/sections/base",
+        json={"status": "verified", "values": {"frame": moved}, "reverify": True, **signed},
+        headers=H,
+    )
+    assert r.status_code == 200
+    # Downgrading to mock with new values is always allowed.
+    assert client.put("/api/config/sections/base", json={"status": "mock", "values": {"frame": frame}}, headers=H).status_code == 200
+
+
+def test_analysis_crash_does_not_break_session(client, monkeypatch):
+    import arc3d_krl.app.session as session_mod
+
+    def boom(*a, **k):
+        raise RuntimeError("synthetic")
+
+    monkeypatch.setattr(session_mod, "analyze", boom)
+    r = client.post("/api/program/text", json={"name": "x.gcode", "text": "G21\n"}, headers=H)
+    assert r.status_code == 200
+    p = r.json()["program"]
+    assert p["ok"] is False and p["krl"] is None and p["diagnostics"][0]["code"] == "INTERNAL"
+    assert client.get("/api/session", headers=H).status_code == 200
+
+
+def test_toml_writer_nested_values():
+    data = {"cell": {"status": "mock", "boxes": [{"name": "Table", "min": [0.0, -1.5, 2], "max": [1, 2, 3]}]},
+            "robot": {"joint_limits_deg": [[-170, 170], [-195, 40]], "dims": {"d1": 425.0}}}
+    assert tomllib.loads(toml_writer.dumps(data)) == data
+
+
+def test_served_notes_can_be_sent_back(client):
+    """Multi-line notes in mock_cell.toml must survive a round trip through the editor."""
+    sections = client.get("/api/session", headers=H).json()["config"]["sections"]
+    for s in sections:
+        if s["status"] == "unknown":
+            continue
+        body = {"status": s["status"], "values": s["values"], "note": s["note"]}
+        r = client.put(f"/api/config/sections/{s['name']}", json=body, headers=H)
+        assert r.status_code == 200, (s["name"], r.json())

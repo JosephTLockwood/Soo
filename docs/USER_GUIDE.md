@@ -1,0 +1,112 @@
+# Soo user guide
+
+Soo turns the toolpath NX writes for a part (G-code) into a program the KUKA robot in the
+ARC3D cell can run (KRL). It shows you the path in 3D, checks it, and writes the KRL files
+plus a report. It never talks to the robot: you move the files to a simulator or the
+controller yourself.
+
+> **Everything Soo writes today is "MOCK / OFFLINE-GENERATED, UNVERIFIED KRL".** It is for
+> looking at, simulating and reviewing, not for running with the arc on. Production export
+> stays blocked until the cell's real values are measured and the missing pieces exist (the
+> app lists them under *Checks & report*).
+
+## How the cell prints a part
+
+The robot carries a Fronius MIG torch. With the arc on it melts wire and lays a **bead** of
+metal; beads side by side make a **layer**; layer on layer makes the part (WAAM, wire-arc
+additive manufacturing). Moves with the arc off are **travel** moves. Soo's job is to keep
+those two apart without any doubt: the arc only turns on at the deposition-start marker in
+the G-code (`M100` for now) and off at the stop marker (`M101`), never from anything else.
+
+## Start
+
+Double-click `Soo.exe`. It opens a window; nothing is installed and nothing goes online.
+It follows your Windows light/dark setting; the screen-sun-moon switch at the top right
+overrides it.
+
+## The screen
+
+| Area | What it is |
+|---|---|
+| **Top bar** | Open G-code, open/save the cell config, Export. The orange **MOCK · UNVERIFIED** label is always there on purpose. |
+| **Left: Cell config** | Every machine value Soo uses, each with a status (see below). |
+| **Centre: 3D view** | The path. **Orange** = welding, **blue** = travel, **dashed grey** = rapid. Green/red dots = arc on/off. Drag to rotate, right-drag to pan, wheel to zoom; Iso / Top / Front / Fit, Persp / Ortho. The layer slider shows the part up to a layer, or one layer alone. |
+| **Title block** | Program name, PASSED or number of errors, moves, beads, layers, weld and travel length, estimated time. |
+| **Bottom tabs** | **Problems** (errors and warnings, each with its G-code line), **G-code** (the file, with problem lines marked), **KRL preview** (what will be exported), **Checks & report**. |
+
+Click a move in 3D to jump to its G-code line, or click a line to find its move.
+
+## Typical session
+
+1. **Open the G-code** (Open G-code, Ctrl+O, or drag the file onto the window).
+2. **Read the Problems tab.** Every error names its line and why. Fix the G-code or the NX
+   post and reopen; Soo never guesses or quietly skips a line it doesn't understand.
+3. **Look at the path.** Is welding only where you expect? Do travel moves clear the part?
+   Use the layer slider to step through.
+4. **Check the cell config** on the left (next section).
+5. **Export** (mock). Choose a folder; Soo writes the `.src` and `.dat` files, a report
+   (`_report.md`, `_report.json`) and a copy of the exact config it used.
+6. Load the KRL into the simulator (iiQWorks.Sim / KUKA.Sim / RoboDK) and review it there.
+
+## Cell config and the three statuses
+
+| Status | Meaning |
+|---|---|
+| **UNKNOWN** (red) | No value yet. Soo won't make one up. |
+| **MOCK** (orange) | An example value, good enough for previews and simulation. Every mock value is labelled MOCK inside the KRL. |
+| **VERIFIED** (green) | Measured or confirmed on the real cell, with who and when. |
+
+Sections include the deposition markers, the torch TCP (measured on the robot, not taken
+from the catalogue), tool load, the table BASE frame, where the G-code origin sits on the
+table, torch orientation, speeds, the allowed work volume, the weld interface, the robot
+model, the cell geometry and the bead size.
+
+**Marking something verified** opens a confirmation: who verified it, the date, and a
+confirmation that it was measured on the real cell. A verified value is locked; to change it,
+set it back to Mock first (or verify the new value again).
+
+The built-in config ("Mock example") has CAD-based example values. For the real cell, open
+`config/cell.template.toml` (everything unknown), fill it in as values are measured, and
+save it under a new name. Soo reopens the last config you used.
+
+## Reading the report
+
+`Checks & report` and `_report.md` list what was checked and what was **not**:
+
+- **passed**: checked against the config values (which may themselves be mock).
+- **NOT CHECKED**: no such check exists yet, or its data is unknown.
+- **NOT RUN**: skipped because an earlier step failed.
+- **Why production export is blocked**: the to-do list for the real cell.
+
+Nothing Soo outputs is "robot-ready". A program goes to the robot only after the team's own
+sign-off: simulator, then a slow dry run in T1 with the arc disabled, then a single bead on
+scrap.
+
+## Robot simulation
+
+Soo can show the KR 6 R1840-2 following the path and check, every few millimetres, that
+each point is reachable, no joint passes its limit, the wrist stays away from its
+singularity (straight wrist, A5 near 0), the arm doesn't flip configuration mid-move, and
+the arm and torch don't hit the table, pedestal, reamer or the part printed so far. Its
+dimensions are measured from the cell CAD and **not yet verified** against KUKA's data, so
+treat a "passed" as a good sign, not proof. KUKA's own simulator remains the reference.
+
+## When something looks wrong
+
+| You see | Usually means |
+|---|---|
+| "units unknown" | The file has no `G21` (mm) or `G20` (inch) before the first move. |
+| "deposition marker shares its line" | Put `M100`/`M101` on their own lines. |
+| "G0 rapid while deposition is ON" | A bead wasn't closed with `M101` before a rapid. |
+| "E values … never imply welding" | The file comes from a 3D-printer slicer, not the NX post. |
+| An unknown M-code | Ask the NX post owner what it is for; Soo won't guess. |
+| Export button disabled | There are errors; see the Problems tab. |
+| "Production export blocked" | Expected for now; the reasons are the remaining to-do list. |
+
+## Words
+
+**G-code**: the toolpath language NX writes. **KRL**: KUKA's robot language. **TCP**: the
+tool centre point, the wire tip the robot steers. **BASE**: the table's coordinate frame.
+**Bead / layer**: one weld run / one level of beads. **Rapid / travel**: moves with the arc
+off. **Singularity**: a pose where the robot would need to spin joints extremely fast.
+**T1**: the robot's reduced-speed manual mode. **Mock**: example value, not measured.

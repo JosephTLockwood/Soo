@@ -1,0 +1,67 @@
+# ARC3D — questions for the team / sponsor
+
+Each answer unblocks a specific piece of the converter. Items marked **[blocks production]**
+must be answered (and the value verified on the cell) before production export can be enabled.
+Record answers in `config/cell.toml` with `status = "verified"`, plus who verified it and when.
+
+## 1. NX / CAM side
+- [ ] NX version and CAM module in use (Mill/Additive/Multi-axis Deposition? "Robotics"/Robot Machining add-on licensed?)
+- [ ] Which postprocessor writes our G-code? Is it a stock post, Post Builder, or Post Configurator? Can we edit it?
+- [ ] **Get one real sample file** from that post, ideally a small single-layer part and a two-layer part. The parser is locked only after this arrives.
+- [ ] How should deposition on/off be marked? Options: custom M-code (currently testing `M100`/`M101`), an NX "operation start/end" event, or a user-defined event (UDE) in the post. **[blocks production]**
+- [ ] Units (G20/G21), absolute vs incremental, plane-select (G17/18/19) and arc (G2/G3, I/J/K vs R) conventions the post emits
+- [ ] Does the output carry tool orientation (A/B/C words, or I/J/K tool-axis vectors)? If so, which convention? (NX A/B/C ≠ KUKA A/B/C.)
+- [ ] Feed units: mm/min? Is F in the file the weld travel speed we actually intend to run?
+- [ ] Where is the G-code origin (part zero) relative to the table? Who decides that, and is it fixed per fixture?
+- [ ] Layer change / dwell / interpass cooling: is it emitted in the G-code (G4? custom code?) or handled by the operator?
+- [ ] Typical program size (lines / moves per part)? This decides how we split KRL files.
+
+## 2. KUKA controller (KR C5)
+- [ ] **KSS version** (smartPAD: Help → Info). **[blocks production]**
+- [ ] Installed option/tech packages: **KUKA.ArcTech** (Basic/Advanced? version)? KUKA.CNC? KUKA.Sim license? WorkVisual version?
+- [ ] Fieldbus to the Fronius: EtherNet/IP, PROFINET, or EtherCAT? Which bus coupler/option is in the TPS 400i? **[blocks production]**
+- [ ] Calibrated **TOOL** (TCP XYZ + ABC) for the MTB 500i 45° torch at the intended stick-out, measured on the robot (XYZ 4-point + ABC 2-point or World). Tool number to use. **[blocks production]**
+- [ ] **Tool load data** (mass, CoG, inertia) for torch + CrashBox + hosepack. Was KUKA.LoadDataDetermination run? **[blocks production]**
+- [ ] Calibrated **BASE** for the weld table (3-point), and the base number to use. **[blocks production]**
+- [ ] Home position (axis values) and a safe approach/retract height policy
+- [ ] Software limit switches / workspace monitoring / SafeOperation configuration. We will not touch it, but we need the limits for validation.
+- [ ] Preferred program structure: one `.src` per part or per layer? Max file size the team is comfortable loading? Folder on the controller (`R1\Program\...`)?
+- [ ] Will programs be run in T1 first with reduced speed? Who signs off the first powered run?
+- [ ] Preferred motion approximation (`C_DIS`/`C_VEL`) and `$APO.CDIS` value for welded paths, or exact stop everywhere for v1?
+- [ ] S/T (Status/Turn) policy: does the team want explicit S/T on the first PTP, taken from a taught point? **[blocks production]**
+
+## 3. KUKA ↔ Fronius interface
+- [ ] Interface type: ArcTech-managed (KRL `ARC_ON`/`ARC_SWI`/`ARC_OFF` inline forms) or plain I/O driven from our KRL? **[blocks production]**
+- [ ] Signal map: arc-on, robot-ready, gas test, wire inch, error reset, arc-established/current-flow, main-current signal, job number bits, etc. (Fronius TPS/i interface signal list). Which `$OUT`/`$IN` indices or ArcTech channel? **[blocks production]**
+- [ ] Mode: Job mode vs characteristic (synergic) mode vs parameter selection internal? **[blocks production]**
+- [ ] Fronius **job numbers** and what each job is (wire, gas, WFS, trim, arc length correction). **[blocks production]**
+- [ ] Ignition/crater timings: pre-gas, start current, crater fill, post-gas. Set in the job or in KRL?
+- [ ] How should the robot wait for arc established, and what happens on ignition failure (timeout, retry, abort)?
+- [ ] Reamer (Robacta Reamer V Easy): cleaning position, signals, how often (every N layers?) **[blocks production for auto-cleaning]**
+
+## 4. Process
+- [ ] Wire material and diameter, shielding gas
+- [ ] Qualified weld parameters per bead: WFS, travel speed range, CTWD/stick-out, torch work/travel angle
+- [ ] Max weld travel speed and max non-weld travel speed we want enforced (converter limits)
+- [ ] Interpass temperature / dwell policy
+- [ ] Substrate plate size and clamping. Is the print volume limited by fixtures?
+
+## 5. Cell & validation
+- [ ] Does the KR C5 run **KSS 8.x** (KUKA System Software) or **iiQKA.OS2**? The KRL dialect and the right simulator depend on it. **[blocks production]**
+- [ ] **iiQWorks.Sim** (available to us): which edition, Basic or Advanced? Is the **Virtual Robot Controller (VRC)** add-on licensed? Can it load our exported `.src/.dat`, and for which controller OS?
+- [ ] Read the KR 6 R1840-2 arc HW kinematics and joint limits from iiQWorks.Sim's robot model, and compare with the CAD-measured values in `docs/cell_cad_findings.md` §8.
+- [ ] Bead width and layer height for our weld settings (used by the as-built collision check), at least nominal.
+- [ ] Robot kinematic data for the **KR 6 R1840-2 arc HW**: axis dimensions (datasheet dimension drawing), joint limits as configured on our controller ($SOFTN_END / $SOFTP_END), and max joint speeds. **Unlocks the in-app reach / singularity / joint-limit check.**
+- [ ] Per-axis robot CAD (one model per link A1–A6, from KUKA's download portal) so the app can animate the robot and check collisions. The cell STEP has the robot as one rigid block.
+- [ ] Torch + CrashBox CAD at the real mounting, for torch collision checks.
+- [ ] Is **KUKA.Sim** (or RoboDK, or WorkVisual-only) available for checking generated programs? Which version?
+- [ ] Is `Cell_ASM.step` the as-built layout? Findings in `docs/cell_cad_findings.md`. Note the file is in **inches** (converted to mm by the script).
+- [ ] Timestamp parts identified from the CAD: `2026-09-14-…` = robot controller, smartPAD-2, `ax0025` (unknown, outside guarding); `260911_181116` = torch stack on the A6 flange; `260911_181514` = COORDSYS_S + 2 unknown parts on the upper arm. Confirm, and say what `ax0025`, `AID016_S`, `AE0021_S` are.
+- [ ] Is the CAD robot origin KUKA's $ROBROOT (base underside, on A1)? It looks like it but can't be proven from the CAD. Is $ROBROOT offset from $WORLD on the controller?
+- [ ] CAD oddities to fix or explain: torch stack overlaps the flange by ~22 mm, robot is 1.5 mm off pedestal centre, table legs sink 3.2 mm into the pallet.
+- [ ] Measured robot base → table position (tape/laser), to sanity-check the CAD nominal
+- [ ] Who is the safety owner for the cell, and what is the sign-off procedure before a program runs with the arc enabled?
+
+## 6. Tooling / licences (architecture decision)
+- [ ] Does the university / 4D Systems already hold licences for RoboDK, KUKA|prc (Association for Robots in Architecture membership), NX Robotics, or KUKA.Sim?
+- [ ] Budget for any paid tool, and is a standalone Windows app (current preference) still the target?

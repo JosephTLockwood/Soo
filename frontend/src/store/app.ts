@@ -1,0 +1,455 @@
+import { create } from "zustand";
+import { ApiError, type Api } from "@/api/client";
+import type { Diagnostic, DialogKind, ProgramView, SectionUpdate, SessionView, SettingsUpdate } from "@/api/types";
+import { effectiveLayers, movesByLine } from "@/lib/geometry";
+import { buildTraceIndex, type TraceIndex } from "@/lib/trace";
+import { buildRobotIndex, type RobotIndex } from "@/lib/robot";
+import { resetPlayback } from "./playback";
+import { applyTheme, isThemeMode, onSystemThemeChange, resolveTheme, type ThemeMode, type ThemeName } from "@/theme";
+
+export type Tab = "problems" | "gcode" | "krl" | "checks";
+export type CameraPreset = "iso" | "top" | "front" | "fit" | "cell";
+export type SelectOrigin = "viewport" | "gcode" | "krl" | "problems" | "playback";
+
+export interface Toast {
+  id: number;
+  kind: "error" | "info" | "success";
+  title: string;
+  detail?: string;
+}
+
+export interface PathPrompt {
+  title: string;
+  description: string;
+  label: string;
+  placeholder: string;
+  initial: string;
+  confirm: string;
+  resolve: (v: string | null) => void;
+}
+
+export interface ViewState {
+  layerMax: number | null;
+  layerOnly: boolean;
+  showTravel: boolean;
+  showRapids: boolean;
+  showEvents: boolean;
+  showVolume: boolean;
+  /** perspective by default; orthographic is a view option */
+  ortho: boolean;
+  /** Path only (false) or Path + robot (true) */
+  showRobot: boolean;
+  /** with the robot shown, beads not yet deposited at the playback position */
+  ahead: "faint" | "hidden";
+}
+
+interface Selection {
+  line: number | null;
+  /** The specific move clicked in 3D, if any (a line can produce several moves). */
+  moveId: number | null;
+  origin: SelectOrigin | null;
+  /** bumps on every select, so viewers re-scroll even when the line is unchanged */
+  seq: number;
+}
+
+interface AppState {
+  api: Api | null;
+  mock: boolean;
+  desktop: boolean;
+  version: string;
+  boot: "loading" | "ready" | "offline" | "unauthorized";
+  bootError: string | null;
+  session: SessionView | null;
+  busy: string | null;
+  tab: Tab;
+  selection: Selection;
+  view: ViewState;
+  camera: { preset: CameraPreset; seq: number };
+  /** what the user picked (System / Light / Dark) and the look it resolves to */
+  themeMode: ThemeMode;
+  theme: ThemeName;
+  toasts: Toast[];
+  exportOpen: boolean;
+  pathPrompt: PathPrompt | null;
+  settingsErrors: Diagnostic[];
+}
+
+const initialView: ViewState = {
+  layerMax: null,
+  layerOnly: false,
+  showTravel: true,
+  showRapids: true,
+  showEvents: true,
+  showVolume: true,
+  ortho: false,
+  showRobot: true,
+  ahead: "faint",
+};
+
+function readThemeMode(): ThemeMode {
+  // ?theme= wins (screenshots): light | dark | system, or a theme name
+  const q = new URLSearchParams(window.location.search).get("theme");
+  if (isThemeMode(q)) return q;
+  if (q === "blueprint") return "light";
+  if (q === "graphite") return "dark";
+  try {
+    const v = localStorage.getItem("arc3d.themeMode");
+    return isThemeMode(v) ? v : "system";
+  } catch {
+    return "system";
+  }
+}
+
+const startMode = readThemeMode();
+
+export const useApp = create<AppState>(() => ({
+  api: null,
+  mock: false,
+  desktop: false,
+  version: "",
+  boot: "loading",
+  bootError: null,
+  session: null,
+  busy: null,
+  tab: "problems",
+  selection: { line: null, moveId: null, origin: null, seq: 0 },
+  view: initialView,
+  camera: { preset: "iso", seq: 0 },
+  themeMode: startMode,
+  theme: resolveTheme(startMode),
+  toasts: [],
+  exportOpen: false,
+  pathPrompt: null,
+  settingsErrors: [],
+}));
+
+const get = useApp.getState;
+const set = useApp.setState;
+
+function api(): Api {
+  const a = get().api;
+  if (!a) throw new Error("API not initialised");
+  return a;
+}
+
+let toastSeq = 0;
+export function toast(kind: Toast["kind"], title: string, detail?: string) {
+  const id = ++toastSeq;
+  set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, title, detail }] }));
+  setTimeout(() => dismissToast(id), kind === "error" ? 9000 : 4500);
+}
+export function dismissToast(id: number) {
+  set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+}
+
+function reportError(e: unknown, what: string) {
+  if (e instanceof ApiError) {
+    if (e.status === 401) {
+      set({ boot: "unauthorized", bootError: e.detail });
+      return;
+    }
+    toast("error", what, e.detail);
+  } else toast("error", what, String(e));
+}
+
+function programKey(p: ProgramView | null | undefined) {
+  return p ? `${p.name}|${p.sha256}` : "";
+}
+
+/** Replace the session. Selection and layer filter reset when the program itself changed. */
+export function applySession(s: SessionView) {
+  const prev = get().session;
+  const changed = programKey(prev?.program) !== programKey(s.program);
+  set({
+    session: s,
+    ...(changed
+      ? {
+          selection: { line: null, moveId: null, origin: null, seq: get().selection.seq + 1 },
+          view: { ...get().view, layerMax: null, layerOnly: false },
+          tab: s.program && !s.program.ok ? "problems" : get().tab,
+          camera: { preset: "iso" as CameraPreset, seq: get().camera.seq + 1 },
+        }
+      : {}),
+  });
+  if (changed) resetPlayback();
+}
+
+async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  set({ busy: label });
+  try {
+    return await fn();
+  } finally {
+    set({ busy: null });
+  }
+}
+
+export async function boot(a: Api, mock: boolean) {
+  set({ api: a, mock, boot: "loading", bootError: null });
+  try {
+    const h = await a.health();
+    set({ desktop: !!h.desktop, version: h.version });
+    const s = await a.session();
+    applySession(s);
+    set({ boot: "ready" });
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 401) set({ boot: "unauthorized", bootError: e.detail });
+    else set({ boot: "offline", bootError: e instanceof Error ? e.message : String(e) });
+  }
+}
+
+/** Native dialog; null when cancelled, "unsupported" in browser mode (501). */
+export async function nativeDialog(kind: DialogKind): Promise<string | null | "unsupported"> {
+  if (!get().desktop) return "unsupported";
+  try {
+    return (await api().dialog(kind)).path;
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 501) {
+      set({ desktop: false });
+      return "unsupported";
+    }
+    throw e;
+  }
+}
+
+export function pickLocalFile(accept: string): Promise<File | null> {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = accept;
+    input.style.display = "none";
+    let settled = false;
+    const done = (f: File | null) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(f);
+    };
+    input.addEventListener("change", () => done(input.files?.[0] ?? null));
+    input.addEventListener("cancel", () => done(null));
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+export function promptPath(p: Omit<PathPrompt, "resolve">): Promise<string | null> {
+  return new Promise((resolve) => {
+    set({
+      pathPrompt: {
+        ...p,
+        resolve: (v) => {
+          set({ pathPrompt: null });
+          resolve(v);
+        },
+      },
+    });
+  });
+}
+
+export const GCODE_ACCEPT = ".gcode,.nc,.txt,.ngc,.tap,.cnc";
+
+export async function loadProgramText(name: string, text: string) {
+  try {
+    const s = await withBusy(`Analysing ${name}…`, () => api().programText(name, text));
+    applySession(s);
+  } catch (e) {
+    reportError(e, `Could not load ${name}`);
+  }
+}
+
+export async function loadProgramFile(file: File) {
+  if (file.size > 200 * 1024 * 1024) {
+    toast("error", "File too large", `${file.name} is ${(file.size / 1e6).toFixed(0)} MB`);
+    return;
+  }
+  const text = await file.text();
+  if (text.includes("\u0000")) {
+    toast("error", `${file.name} is not a text file`, "G-code must be plain text (.gcode, .nc, .txt)");
+    return;
+  }
+  await loadProgramText(file.name, text);
+}
+
+export async function openProgram() {
+  try {
+    const r = await nativeDialog("open_gcode");
+    if (r === "unsupported") {
+      const f = await pickLocalFile(GCODE_ACCEPT);
+      if (f) await loadProgramFile(f);
+      return;
+    }
+    if (!r) return;
+    const s = await withBusy("Opening G-code…", () => api().openProgram(r));
+    applySession(s);
+  } catch (e) {
+    reportError(e, "Could not open G-code");
+  }
+}
+
+export async function openConfig() {
+  try {
+    let path = await nativeDialog("open_config");
+    if (path === "unsupported")
+      path = await promptPath({
+        title: "Open config",
+        description: "File dialogs need the desktop app. Enter the full path of a .toml config on this computer.",
+        label: "Config file path",
+        placeholder: "C:\\ARC3D\\config\\cell.toml",
+        initial: get().session?.config.path ?? "",
+        confirm: "Open",
+      });
+    if (!path) return;
+    const p = path;
+    const s = await withBusy("Opening config…", () => api().openConfig(p));
+    applySession(s);
+    toast("info", "Config opened", p);
+  } catch (e) {
+    reportError(e, "Could not open config");
+  }
+}
+
+export async function saveConfig(saveAs = false) {
+  const cfg = get().session?.config;
+  try {
+    let path: string | null | undefined = undefined;
+    if (saveAs || !cfg?.path) {
+      const r = await nativeDialog("save_config");
+      path =
+        r === "unsupported"
+          ? await promptPath({
+              title: "Save config as",
+              description: "File dialogs need the desktop app. Enter the full path to write the .toml config to.",
+              label: "Save to",
+              placeholder: "C:\\ARC3D\\config\\cell.toml",
+              initial: cfg?.path ?? "",
+              confirm: "Save",
+            })
+          : r;
+      if (!path) return;
+    }
+    const s = await withBusy("Saving config…", () => api().saveConfig(path ?? undefined));
+    applySession(s);
+    toast("success", "Config saved", s.config.path ?? undefined);
+  } catch (e) {
+    reportError(e, "Could not save config");
+  }
+}
+
+export type PutResult = { ok: true } | { ok: false; diagnostics: Diagnostic[]; detail: string };
+
+export async function putSection(name: string, update: SectionUpdate): Promise<PutResult> {
+  try {
+    const s = await api().putSection(name, update);
+    applySession(s);
+    return { ok: true };
+  } catch (e) {
+    if (e instanceof ApiError && (e.status === 422 || e.status === 400)) {
+      const diagnostics = e.diagnostics.length
+        ? e.diagnostics
+        : [{ severity: "error" as const, code: "INVALID", message: e.detail, line: null, text: null, stage: "config" as const }];
+      return { ok: false, diagnostics, detail: e.detail };
+    }
+    reportError(e, `Could not update [${name}]`);
+    return { ok: false, diagnostics: [], detail: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+export async function putSettings(update: SettingsUpdate) {
+  try {
+    const s = await api().putSettings(update);
+    applySession(s);
+    set({ settingsErrors: [] });
+  } catch (e) {
+    if (e instanceof ApiError && e.status === 422) {
+      set({
+        settingsErrors: e.diagnostics.length
+          ? e.diagnostics
+          : [{ severity: "error", code: "INVALID", message: e.detail, line: null, text: null, stage: "config" }],
+      });
+    } else reportError(e, "Could not update settings");
+  }
+}
+
+export function select(line: number | null, origin: SelectOrigin, moveId: number | null = null) {
+  set((s) => ({ selection: { line, moveId, origin, seq: s.selection.seq + 1 } }));
+}
+
+export function setTab(tab: Tab) {
+  set({ tab });
+}
+
+export function setView(patch: Partial<ViewState>) {
+  set((s) => ({ view: { ...s.view, ...patch } }));
+}
+
+export function cameraPreset(preset: CameraPreset) {
+  set((s) => ({ camera: { preset, seq: s.camera.seq + 1 } }));
+}
+
+export function setThemeMode(mode: ThemeMode) {
+  const theme = resolveTheme(mode);
+  applyTheme(theme);
+  try {
+    localStorage.setItem("arc3d.themeMode", mode);
+  } catch {
+    /* private mode */
+  }
+  set({ themeMode: mode, theme });
+}
+
+/** Re-resolve "system" when the OS switches between light and dark. */
+export function watchSystemTheme(): () => void {
+  return onSystemThemeChange(() => {
+    const { themeMode } = get();
+    if (themeMode !== "system") return;
+    const theme = resolveTheme("system");
+    applyTheme(theme);
+    set({ theme });
+  });
+}
+
+export function setExportOpen(open: boolean) {
+  set({ exportOpen: open });
+}
+
+// ---- derived data, cached per program object
+
+export interface Derived {
+  eff: Int32Array;
+  byLine: Map<number, number[]>;
+  trace: TraceIndex;
+  diagByLine: Map<number, Diagnostic[]>;
+  lines: string[];
+  robot: RobotIndex;
+}
+
+const derivedCache = new WeakMap<ProgramView, Derived>();
+
+export function derive(p: ProgramView): Derived {
+  let d = derivedCache.get(p);
+  if (!d) {
+    const diagByLine = new Map<number, Diagnostic[]>();
+    for (const g of p.diagnostics) {
+      if (g.line == null) continue;
+      const l = diagByLine.get(g.line);
+      if (l) l.push(g);
+      else diagByLine.set(g.line, [g]);
+    }
+    // same line breaks as the back end (CR LF, CR or LF), so line numbers match
+    const lines = p.text.split(/\r\n|\r|\n/);
+    if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
+    d = {
+      eff: effectiveLayers(p.moves),
+      byLine: movesByLine(p.moves),
+      trace: buildTraceIndex(p.krl?.trace),
+      diagByLine,
+      lines,
+      robot: buildRobotIndex(p.moves, p.robot),
+    };
+    derivedCache.set(p, d);
+  }
+  return d;
+}
+
+export function useProgram() {
+  return useApp((s) => s.session?.program ?? null);
+}

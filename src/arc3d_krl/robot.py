@@ -1,0 +1,916 @@
+"""KUKA 6-axis kinematics (KR 6 R1840-2 arc HW) and the robot check of a planned path.
+
+Geometry: the standard KUKA offset arm with a spherical wrist, dims from [robot]:
+
+  A1 about ROBROOT +Z (vertical). The A2 axis sits a1 forward of A1, d1 above ROBROOT.
+  Upper arm a2 from A2 to A3. The forearm runs d4 from A3 to the wrist centre, its
+  A4 axis offset a3 from A3 (perpendicular to the forearm, + = up at HOME). Flange
+  face d6 from the wrist centre. A2, A3, A5 rotate about the arm's +Y ("positive
+  bends down"); A4 about the forearm, A6 about the flange X.
+  HOME (0, -90, 90, 0, 0, 0): upper arm vertical, forearm horizontal forward,
+  flange +X (out of the flange face) pointing forward, flange frame = ROBROOT axes.
+
+Every sign assumption is in JOINT_SIGN (KUKA readout = sign x model angle). The
+A1/A4/A6 directions there are believed, not confirmed: see docs/ARCHITECTURE.md.
+Their limits are symmetric, so a wrong sign cannot hide a limit violation.
+
+Path check: every LIN is sampled at <= SAMPLE_MM, inverse kinematics is solved
+for one configuration branch for the whole program (a KUKA LIN cannot change
+configuration, and ARC3D only writes LINs), chosen at the first point as the
+branch closest to [robot] home_joints. Joint limits, wrist singularity, joint
+flips, joint speed and capsule-vs-box collisions are then checked per sample.
+ROBROOT is assumed to equal WORLD (not checked on the controller).
+
+As-built check ([process]): at every sample the part deposited so far is an
+obstacle. Each deposit move is a rounded slab, bead_width wide and bead_height
+tall, with its top on the programmed path (work-frame Z is the build direction).
+The forearm, wrist and torch (minus its last 15 mm) must keep clearance_mm from
+it, and so must the TCP of every travel move (except 10 mm next to a bead start
+or end). Only link points within reach of the top of the material are queried,
+through a uniform grid, so a large program stays fast.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any
+
+import numpy as np
+
+from .config import CellBox, CellConfig, RobotDims, RobotModel, Status
+from .diagnostics import Diagnostic, Severity
+from .frames import Frame
+from .plan import Plan
+from .toolpath import Toolpath
+
+# KUKA joint value = JOINT_SIGN[i] * model angle (model: right-handed about the axes above).
+# NEEDS KUKA CHECK against the smartPAD readout: A1 positive believed clockwise seen from
+# above (= negative about +Z); A4 and A6 believed inverted the same way.
+JOINT_SIGN = np.array([-1.0, 1.0, 1.0, -1.0, 1.0, -1.0])
+
+SAMPLE_MM = 5.0
+MAX_SAMPLES_OUT = 20_000
+MAX_ISSUES = 1000
+TORCH_TIP_EXCLUDED_MM = 40.0  # last part of the torch near the TCP is not checked against [cell]
+AS_BUILT_TORCH_TIP_MM = 15.0  # ... nor this much against deposited beads
+AS_BUILT_JOIN_MM = 10.0  # a travel move's TCP may touch material this close to a bead start/end
+AS_BUILT_STEP_MM = 2.0  # point spacing along links for the as-built check
+AS_BUILT_TCP_STEP_MM = 1.0  # point spacing along travel moves
+MAX_GRID_PAIRS = 2_000_000  # point/segment pairs evaluated per batch (memory bound)
+JOINT_FLIP_DEG = 90.0  # a joint moving more than this between samples <= 5 mm apart is a flip
+DEFAULT_REFERENCE = (0.0, -90.0, 90.0, 0.0, 45.0, 0.0)
+_UNWRAP = [0, 1, 3, 5]  # joints whose IK value is an angle modulo 360 (a list: numpy fancy index)
+
+# Branch b = 4*shoulder + 2*elbow + wrist; 0 = front / elbow up / wrist +.
+BRANCHES = tuple((s, e, w) for s in (0, 1) for e in (0, 1) for w in (0, 1))
+
+
+def branch_name(b: int) -> str:
+    s, e, w = BRANCHES[b]
+    return f"{'front' if s == 0 else 'back'} / elbow {'up' if e == 0 else 'down'} / wrist {'+' if w == 0 else '-'}"
+
+
+# --- rotation helpers (batched: angles shape (N,), result (N,3,3)) -----------------------------
+
+
+def _rz(t: np.ndarray) -> np.ndarray:
+    c, s, z, o = np.cos(t), np.sin(t), np.zeros_like(t), np.ones_like(t)
+    return np.stack([np.stack([c, -s, z], -1), np.stack([s, c, z], -1), np.stack([z, z, o], -1)], -2)
+
+
+def _ry(t: np.ndarray) -> np.ndarray:
+    c, s, z, o = np.cos(t), np.sin(t), np.zeros_like(t), np.ones_like(t)
+    return np.stack([np.stack([c, z, s], -1), np.stack([z, o, z], -1), np.stack([-s, z, c], -1)], -2)
+
+
+def _rx(t: np.ndarray) -> np.ndarray:
+    c, s, z, o = np.cos(t), np.sin(t), np.zeros_like(t), np.ones_like(t)
+    return np.stack([np.stack([o, z, z], -1), np.stack([z, c, -s], -1), np.stack([z, s, c], -1)], -2)
+
+
+def _frame_matrix(f: Frame) -> tuple[np.ndarray, np.ndarray]:
+    return np.array(f.rotation, dtype=float), np.array([f.x, f.y, f.z], dtype=float)
+
+
+# --- forward / inverse kinematics ---------------------------------------------------------
+
+
+@dataclass
+class FkResult:
+    points: np.ndarray  # (N,5,3): ROBROOT origin, A2 axis centre, A3 axis centre, wrist centre, flange centre
+    rotation: np.ndarray  # (N,3,3) flange frame (columns = flange X, Y, Z) in ROBROOT
+    forearm: np.ndarray  # (N,3,3) forearm frame (for a3 offset / drawing)
+
+
+def forward(dims: RobotDims, joints_deg: np.ndarray) -> FkResult:
+    """Flange pose for joints (N,6) or (6,) in KUKA degrees, in ROBROOT coordinates."""
+    q = np.radians(np.atleast_2d(np.asarray(joints_deg, dtype=float))) * JOINT_SIGN
+    n = q.shape[0]
+    r0 = _rz(q[:, 0])
+    p2 = r0 @ np.array([dims.a1, 0.0, dims.d1])
+    r2 = r0 @ _ry(q[:, 1])
+    p3 = p2 + r2 @ np.array([dims.a2, 0.0, 0.0])
+    r3 = r0 @ _ry(q[:, 1] + q[:, 2])
+    pw = p3 + r3 @ np.array([dims.d4, 0.0, dims.a3])
+    r6 = r3 @ _rx(q[:, 3]) @ _ry(q[:, 4]) @ _rx(q[:, 5])
+    pf = pw + dims.d6 * r6[:, :, 0]
+    points = np.stack([np.zeros((n, 3)), p2, p3, pw, pf], axis=1)
+    return FkResult(points, r6, r3)
+
+
+def inverse(dims: RobotDims, rotation: np.ndarray, position: np.ndarray, branch: int) -> tuple[np.ndarray, np.ndarray]:
+    """Joints (N,6) KUKA degrees in (-180, 180] for one branch, and a reachable mask (N,).
+
+    Unreachable points still get the nearest stretched-arm solution (for display)."""
+    shoulder, elbow, wrist = BRANCHES[branch]
+    R = np.asarray(rotation, dtype=float).reshape(-1, 3, 3)
+    p = np.asarray(position, dtype=float).reshape(-1, 3)
+    pw = p - dims.d6 * R[:, :, 0]
+    phi = np.arctan2(pw[:, 1], pw[:, 0]) + (math.pi if shoulder else 0.0)
+    r = pw[:, 0] * np.cos(phi) + pw[:, 1] * np.sin(phi)
+    dx, dz = r - dims.a1, pw[:, 2] - dims.d1
+    length = math.hypot(dims.d4, dims.a3)
+    beta = math.atan2(dims.a3, dims.d4)
+    cg = (dx * dx + dz * dz - dims.a2**2 - length**2) / (2.0 * dims.a2 * length)
+    reach = np.abs(cg) <= 1.0 + 1e-12
+    g = np.arccos(np.clip(cg, -1.0, 1.0)) * (-1.0 if elbow == 0 else 1.0)
+    psi2 = np.arctan2(dz, dx) - np.arctan2(length * np.sin(g), dims.a2 + length * np.cos(g))
+    psi3 = psi2 + g - beta
+
+    r3 = _rz(phi) @ _ry(-psi3)
+    m = np.transpose(r3, (0, 2, 1)) @ R  # = Rx(a4) Ry(a5) Rx(a6), model angles
+    # atan2 (not acos) keeps A5 accurate near the A5 = 0 singularity.
+    b = np.arctan2(np.hypot(m[:, 0, 1], m[:, 0, 2]), m[:, 0, 0]) * (1.0 if wrist == 0 else -1.0)
+    sgn = np.where(b >= 0, 1.0, -1.0)
+    alpha = np.arctan2(sgn * m[:, 1, 0], -sgn * m[:, 2, 0])
+    gamma = np.arctan2(sgn * m[:, 0, 1], sgn * m[:, 0, 2])
+    flat = np.abs(np.sin(b)) < 1e-9  # A5 = 0 or 180: only A4 + A6 is defined; put it all in A6
+    alpha = np.where(flat, 0.0, alpha)
+    gamma = np.where(flat, np.where(m[:, 0, 0] > 0, np.arctan2(m[:, 2, 1], m[:, 1, 1]), np.arctan2(-m[:, 1, 2], m[:, 1, 1])), gamma)
+
+    model = np.stack([phi, -psi2, beta - g, alpha, b, gamma], axis=1)
+    joints = np.degrees(model) * JOINT_SIGN
+    joints[:, _UNWRAP] = (joints[:, _UNWRAP] + 180.0) % 360.0 - 180.0
+    joints[:, _UNWRAP] = np.where(joints[:, _UNWRAP] == -180.0, 180.0, joints[:, _UNWRAP])
+    return joints, reach
+
+
+def inverse_all(dims: RobotDims, rotation: np.ndarray, position: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """All 8 branches: joints (N,8,6) and reachable (N,8)."""
+    out = [inverse(dims, rotation, position, b) for b in range(len(BRANCHES))]
+    return np.stack([j for j, _ in out], axis=1), np.stack([r for _, r in out], axis=1)
+
+
+def _nearest_turn(values: np.ndarray, reference: np.ndarray) -> np.ndarray:
+    """values + k*360 closest to reference (elementwise)."""
+    return values + 360.0 * np.round((reference - values) / 360.0)
+
+
+# --- geometry for collisions ----------------------------------------------------------------
+
+
+def segment_box_distance(a: np.ndarray, b: np.ndarray, lo: np.ndarray, hi: np.ndarray, iters: int = 40) -> np.ndarray:
+    """Minimum distance between segments a-b (K,3) and axis-aligned boxes lo-hi (K,3).
+
+    Distance to a convex box along a segment is convex in the segment parameter, so a
+    golden-section search finds it; the result is lowered by the remaining bracket so it
+    never overestimates (a collision is never missed by the search)."""
+
+    def dist(t: np.ndarray) -> np.ndarray:
+        p = a + t[:, None] * (b - a)
+        d = np.maximum(np.maximum(lo - p, 0.0), p - hi)
+        return np.sqrt((d * d).sum(axis=1))
+
+    k = a.shape[0]
+    x0, x1 = np.zeros(k), np.ones(k)
+    gr = (math.sqrt(5.0) - 1.0) / 2.0
+    c, d = x1 - gr * (x1 - x0), x0 + gr * (x1 - x0)
+    fc, fd = dist(c), dist(d)
+    for _ in range(iters):
+        left = fc < fd
+        x1 = np.where(left, d, x1)
+        x0 = np.where(left, x0, c)
+        # Both interior points are re-evaluated each step (simpler than reusing one).
+        c, d = x1 - gr * (x1 - x0), x0 + gr * (x1 - x0)
+        fc, fd = dist(c), dist(d)
+    best = np.minimum(np.minimum(fc, fd), np.minimum(dist(np.zeros(k)), dist(np.ones(k))))
+    seg_len = np.linalg.norm(b - a, axis=1)
+    return np.maximum(best - (x1 - x0) * seg_len, 0.0)
+
+
+# --- the path check -------------------------------------------------------------------------
+
+
+def _cell_key(cells: np.ndarray) -> np.ndarray:
+    off, k = 1 << 19, 1 << 20  # +-2^19 cells per axis
+    c = cells + off
+    return (c[:, 0] * k + c[:, 1]) * k + c[:, 2]
+
+
+class BeadGrid:
+    """Deposited bead segments as rounded slabs (width w, height h, top on the programmed
+    path), bucketed in a uniform 3D grid for neighbour queries. Work frame, mm."""
+
+    def __init__(self, a: np.ndarray, b: np.ndarray, order: np.ndarray, width: float, height: float, reach: float):
+        lowered = np.array([0.0, 0.0, height / 2.0])
+        self.a, self.b = a - lowered, b - lowered
+        self.order = order  # program position (move index) that deposited each segment
+        self.r, self.half_flat = height / 2.0, (width - height) / 2.0
+        d = self.b - self.a
+        self.len = np.linalg.norm(d, axis=1)
+        self.u = np.where(self.len[:, None] > 1e-12, d / np.maximum(self.len, 1e-12)[:, None], [1.0, 0.0, 0.0])
+        v = np.cross([0.0, 0.0, 1.0], self.u)
+        nv = np.linalg.norm(v, axis=1)
+        self.v = np.where(nv[:, None] > 1e-9, v / np.maximum(nv, 1e-12)[:, None], [0.0, 1.0, 0.0])
+        # Each segment goes into every cell its slab + query reach can touch, so a query
+        # only looks at the cell its point is in.
+        grow = self.half_flat + self.r + reach
+        self.cell = max(2.0 * grow, 5.0)
+        lo = np.floor((np.minimum(self.a, self.b) - grow) / self.cell).astype(np.int64)
+        hi = np.floor((np.maximum(self.a, self.b) + grow) / self.cell).astype(np.int64)
+        span = hi - lo + 1
+        count = span.prod(axis=1)
+        seg = np.repeat(np.arange(len(self.a)), count)
+        k = np.arange(seg.size) - np.repeat(np.cumsum(count) - count, count)
+        sx, sy = span[seg, 0], span[seg, 1]
+        keys = _cell_key(lo[seg] + np.stack([k % sx, (k // sx) % sy, k // (sx * sy)], axis=1))
+        idx = np.argsort(keys, kind="stable")
+        self.keys, self.seg = keys[idx], seg[idx]
+
+    def distance(self, p: np.ndarray, seg: np.ndarray) -> np.ndarray:
+        """Distance from points to their slabs (negative inside)."""
+        d = p - self.a[seg]
+        t = np.clip((d * self.u[seg]).sum(axis=1), 0.0, self.len[seg])
+        lat = np.clip((d * self.v[seg]).sum(axis=1), -self.half_flat, self.half_flat)
+        closest = self.a[seg] + t[:, None] * self.u[seg] + lat[:, None] * self.v[seg]
+        return np.linalg.norm(p - closest, axis=1) - self.r
+
+    def nearest_hits(self, p: np.ndarray, order: np.ndarray, limit: np.ndarray):
+        """For points p (N,3) at program position order (N,): the nearest segment deposited
+        before that position (segment order < order), if it is closer than limit (N,).
+        Returns (point index, segment index, distance) arrays, one entry per hit point."""
+        keys = _cell_key(np.floor(p / self.cell).astype(np.int64))
+        left = np.searchsorted(self.keys, keys, "left")
+        count = np.searchsorted(self.keys, keys, "right") - left
+        out_p, out_s, out_d = [], [], []
+        start = 0
+        while start < len(p):
+            # Batch so that at most MAX_GRID_PAIRS pairs are in memory at once.
+            cum = np.cumsum(count[start:])
+            stop = start + max(1, int(np.searchsorted(cum, MAX_GRID_PAIRS, "right")))
+            cnt = count[start:stop]
+            pi = np.repeat(np.arange(start, stop), cnt)
+            if pi.size:
+                j = np.arange(pi.size) - np.repeat(np.cumsum(cnt) - cnt, cnt) + left[pi]
+                si = self.seg[j]
+                keep = self.order[si] < order[pi]
+                pi, si = pi[keep], si[keep]
+                dist = self.distance(p[pi], si)
+                hit = dist < limit[pi]
+                pi, si, dist = pi[hit], si[hit], dist[hit]
+                if pi.size:
+                    nearest = np.lexsort((dist, pi))  # by point, then distance
+                    pi, si, dist = pi[nearest], si[nearest], dist[nearest]
+                    first = np.unique(pi, return_index=True)[1]
+                    out_p.append(pi[first])
+                    out_s.append(si[first])
+                    out_d.append(dist[first])
+            start = stop
+        if not out_p:
+            empty = np.zeros(0, dtype=np.int64)
+            return empty, empty, np.zeros(0)
+        return np.concatenate(out_p), np.concatenate(out_s), np.concatenate(out_d)
+
+
+def band_points(a: np.ndarray, b: np.ndarray, thr: np.ndarray, step: float):
+    """Points at <= step spacing along segments a->b (K,3), only where z < thr (K,).
+    Returns (points, segment index, parameter t along the segment)."""
+    z0, z1 = a[:, 2], b[:, 2]
+    dz = z1 - z0
+    with np.errstate(divide="ignore", invalid="ignore"):
+        tc = np.clip(np.where(np.abs(dz) > 1e-12, (thr - z0) / dz, 0.0), 0.0, 1.0)
+    t0 = np.where(z0 < thr, 0.0, tc)
+    t1 = np.where(z1 < thr, 1.0, tc)
+    span = (t1 - t0) * np.linalg.norm(b - a, axis=1)
+    n = np.where((z0 >= thr) & (z1 >= thr), 0, np.ceil(span / step).astype(np.int64) + 1)
+    idx = np.repeat(np.arange(len(a)), n)
+    k = np.arange(idx.size) - np.repeat(np.cumsum(n) - n, n)
+    t = t0[idx] + (t1 - t0)[idx] * k / np.maximum(n[idx] - 1, 1)
+    return a[idx] + t[:, None] * (b - a)[idx], idx, t
+
+
+@dataclass
+class RobotCheck:
+    view: dict[str, Any]
+    diagnostics: list[Diagnostic] = field(default_factory=list)
+    failed: set[str] = field(default_factory=set)  # "cell" / "as_built": which collision checks failed
+
+    @property
+    def errors(self) -> list[Diagnostic]:
+        return [d for d in self.diagnostics if d.severity is Severity.ERROR]
+
+    @property
+    def checked(self) -> bool:
+        return self.view["status"] == "checked"
+
+
+def _r(v: float, nd: int) -> float:
+    return round(float(v), nd) + 0.0
+
+
+def _frame_dict(f: Frame) -> dict[str, float]:
+    return {k: _r(getattr(f, k), 4) for k in ("x", "y", "z", "a", "b", "c")}
+
+
+def robot_to_work(cfg: CellConfig) -> Frame | None:
+    """ROBROOT expressed in the work frame (ROBROOT assumed = WORLD), or None."""
+    if not (cfg.section("base").usable and cfg.section("work_frame").usable):
+        return None
+    return cfg.frame("base").compose(cfg.frame("work_frame")).inverse()
+
+
+def _model_dict(m: RobotModel) -> dict[str, Any]:
+    return {
+        "name": m.name,
+        "status": m.status.value,
+        "source": m.source,
+        "dims_mm": {k: _r(getattr(m.dims, k), 3) for k in ("d1", "a1", "a2", "a3", "d4", "d6")},
+        "joint_limits_deg": [[_r(lo, 3), _r(hi, 3)] for lo, hi in m.joint_limits_deg],
+        "max_speed_deg_s": [_r(x, 3) for x in m.max_speed_deg_s] if m.max_speed_deg_s else None,
+    }
+
+
+def _cell_in_work(boxes: list[CellBox], to_work: Frame | None) -> list[dict]:
+    """Boxes for display in the work frame. With a rotated work frame or base this is
+    the axis-aligned hull of the rotated box (display only; the check uses ROBROOT)."""
+    if to_work is None:
+        return []
+    out = []
+    rot, off = _frame_matrix(to_work)
+    for b in boxes:
+        corners = np.array([[x, y, z] for x in (b.min_xyz[0], b.max_xyz[0]) for y in (b.min_xyz[1], b.max_xyz[1])
+                            for z in (b.min_xyz[2], b.max_xyz[2])])  # fmt: skip
+        w = corners @ rot.T + off
+        out.append({"name": b.name, "min": [_r(v, 3) for v in w.min(0)], "max": [_r(v, 3) for v in w.max(0)]})
+    return out
+
+
+def not_checked(cfg: CellConfig | None, reason: str) -> RobotCheck:
+    """RobotView for a program the robot check did not run on."""
+    model = to_work = None
+    boxes: list[CellBox] = []
+    if cfg is not None:
+        if cfg.section("robot").usable:
+            model = cfg.robot()
+        to_work = robot_to_work(cfg)
+        if cfg.section("cell").usable:
+            boxes = cfg.cell_boxes()
+    view = {
+        "status": "not_checked",
+        "reason": reason,
+        "model": _model_dict(model) if model else None,
+        "base_in_work": _frame_dict(to_work) if to_work else None,
+        "home_joints": list(model.home_joints) if model and model.home_joints else None,
+        "samples": [],
+        "issues": [],
+        "summary": {"min_abs_a5_deg": None, "joint_ranges_used_deg": None, "branch": None, "as_built": "not_checked"},
+        "cell": _cell_in_work(boxes, to_work),
+    }
+    return RobotCheck(view)
+
+
+def check_path(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> RobotCheck:
+    """Robot check of a planned path. Needs a clean toolpath and plan."""
+    if not cfg.section("robot").usable:
+        return not_checked(cfg, "[robot] is unknown: no kinematic model to check against")
+    model = cfg.robot()
+    if not planned.moves:
+        return not_checked(cfg, "no motion")
+    return _Checker(toolpath, planned, cfg, model).run()
+
+
+class _Checker:
+    def __init__(self, toolpath: Toolpath, planned: Plan, cfg: CellConfig, model: RobotModel):
+        self.tp, self.plan, self.cfg, self.m = toolpath, planned, cfg, model
+        self.moves = [p.move for p in planned.moves]
+        self.limits = np.array(model.joint_limits_deg)
+        self.issues: list[dict] = []
+        self.diags: list[Diagnostic] = []
+        self.dropped = 0
+        self.failed: set[str] = set()
+        self.as_built = "not_checked"
+
+    # --- sampling ------------------------------------------------------------------------
+    def _samples(self) -> None:
+        moves = self.moves
+        ends = np.array([m.end for m in moves], dtype=float)
+        starts = np.array([m.start if m.start is not None else m.end for m in moves], dtype=float)
+        lengths = np.linalg.norm(ends - starts, axis=1)
+        self.starts_work, self.ends_work, self.lengths = starts, ends, lengths
+        n = np.maximum(1, np.ceil(lengths / SAMPLE_MM - 1e-9)).astype(int)
+        n[0] = 1  # the first move starts at the unknown robot pose: only its end is checked
+        self.move_of = np.repeat(np.arange(len(moves)), n)
+        first = np.repeat(np.cumsum(n) - n, n)
+        k = np.arange(self.move_of.size) - first + 1
+        self.s = k / n[self.move_of]
+        self.tcp_work = starts[self.move_of] + self.s[:, None] * (ends - starts)[self.move_of]
+        self.spacing = (lengths / n)[self.move_of]  # mm between this sample and the one before
+        self.spacing[self.move_of == 0] = 0.0
+
+        # ROBROOT (= WORLD) <- BASE <- work frame; orientation per move from the plan.
+        base = self.cfg.frame("base")
+        world_work = base.compose(self.cfg.frame("work_frame"))
+        rot_ww, off_ww = _frame_matrix(world_work)
+        self.tcp = self.tcp_work @ rot_ww.T + off_ww
+        tool_rot, tool_off = _frame_matrix(self.cfg.frame("tool"))
+        base_rot, _ = _frame_matrix(base)
+        # Orientation per move (constant in v1, so usually one distinct rotation).
+        abc = [(p.pose.a, p.pose.b, p.pose.c) for p in self.plan.moves]
+        distinct = {k: i for i, k in enumerate(dict.fromkeys(abc))}
+        rots = np.array([base_rot @ np.array(Frame(0, 0, 0, *k).rotation) @ tool_rot.T for k in distinct])
+        self.flange_rot = rots[np.array([distinct[k] for k in abc])[self.move_of]]
+        self.flange = self.tcp - self.flange_rot @ tool_off
+        self.vel_mm_s = np.array([p.vel_m_s * 1000.0 for p in self.plan.moves])[self.move_of]
+        self.to_work = world_work.inverse()
+
+    # --- IK along the path ------------------------------------------------------------------
+    def _solve(self) -> None:
+        dims = self.m.dims
+        ref = np.array(self.m.home_joints or DEFAULT_REFERENCE)
+        if abs(ref[4]) < self.m.wrist_warning_deg:
+            # A home with a straight wrist (e.g. the CAD pose) can't pick a wrist configuration:
+            # take A5 = +45 from the default reference instead.
+            ref[4] = DEFAULT_REFERENCE[4]
+        joints_all, reach_all = inverse_all(dims, self.flange_rot[:1], self.flange[:1])
+        cand = joints_all[0].copy()
+        cand[:, _UNWRAP] = _nearest_turn(cand[:, _UNWRAP], ref[_UNWRAP])
+        inside = np.all((cand >= self.limits[:, 0]) & (cand <= self.limits[:, 1]), axis=1)
+        cost = np.abs(cand - ref).sum(axis=1) + np.where(reach_all[0], 0.0, 1e6) + np.where(inside, 0.0, 1e3)
+        self.branch = int(np.argmin(cost))
+
+        q, reach = inverse(dims, self.flange_rot, self.flange, self.branch)
+        # Unwrap the modulo-360 joints along the path (over reachable samples), then put
+        # the first one on the turn nearest the reference.
+        idx = np.flatnonzero(reach)
+        if idx.size:
+            for j in _UNWRAP:
+                vals = q[idx, j]
+                vals = np.degrees(np.unwrap(np.radians(vals)))
+                vals += 360.0 * np.round((ref[j] - vals[0]) / 360.0)
+                q[idx, j] = vals
+        self.q, self.reach = q, reach
+        other = BRANCHES[self.branch][0] ^ 1
+        _, other_reach = inverse(dims, self.flange_rot, self.flange, other * 4)
+        self.other_reach = other_reach
+
+    # --- issues -----------------------------------------------------------------------------
+    def _issue(self, kind: str, severity: Severity, mask: np.ndarray, message, group, extra=None, key=None) -> None:
+        """Issues for the samples in mask (every one of them is marked not ok).
+
+        Consecutive moves with this issue and the same key(sample) become ONE issue:
+        message(sample, count) describes a single move; group(sample) is the short text
+        for a run, reported as "<group> on N consecutive moves (Lx-Ly)". extra(sample)
+        adds fields to the issue (as-built: the bead hit); by default it is also the key.
+        """
+        hits = np.flatnonzero(mask)
+        if not hits.size:
+            return
+        self.bad[hits] = True
+        if key is None:
+            key = (lambda i: tuple(sorted(extra(i).items()))) if extra is not None else (lambda i: None)
+        moves, first = np.unique(self.move_of[hits], return_index=True)
+        counts = np.bincount(self.move_of[hits], minlength=len(self.moves))[moves]
+        samples = hits[first]
+        runs: list[list[int]] = []  # indices into moves/samples
+        for n, (mv, sample) in enumerate(zip(moves, samples)):
+            if runs and mv == moves[runs[-1][-1]] + 1 and key(int(sample)) == key(int(samples[runs[-1][-1]])):
+                runs[-1].append(n)
+            else:
+                runs.append([n])
+        for run in runs:
+            if len(self.issues) >= MAX_ISSUES:
+                self.dropped += 1
+                continue
+            sample = int(samples[run[0]])
+            move, last = self.moves[moves[run[0]]], self.moves[moves[run[-1]]]
+            if len(run) == 1:
+                text = message(sample, int(counts[run[0]]))
+            else:
+                text = f"{group(sample)} on {len(run)} consecutive moves (L{move.source.line}\u2013L{last.source.line})"
+            issue = {
+                "kind": kind,
+                "severity": severity.value,
+                "move": int(moves[run[0]]),
+                "line": move.source.line,
+                "message": text,
+                "joints": [_r(x, 3) for x in self.q[sample]],
+            }
+            if len(run) > 1:
+                issue["last_move"] = int(moves[run[-1]])
+                issue["last_line"] = last.source.line
+            if extra is not None:
+                issue.update(extra(sample))
+            self.issues.append(issue)
+            self.diags.append(Diagnostic(severity, f"ROBOT_{kind.upper()}", text, move.source))
+
+    def _check_joints(self) -> None:
+        q, reach = self.q, self.reach
+        self.bad = np.zeros(q.shape[0], dtype=bool)
+
+        def where(sample: int, count: int) -> str:
+            return f"{count} sample(s) on this move" if count > 1 else f"at {self.s[sample]:.0%} of the move"
+
+        unreachable = ~reach
+        config = unreachable & self.other_reach
+        self._issue(
+            "config_change",
+            Severity.ERROR,
+            config,
+            lambda i, c: f"reachable only in another arm configuration than {branch_name(self.branch)} "
+            f"({where(i, c)}); a KUKA LIN cannot change configuration",
+            lambda i: f"reachable only in another arm configuration than {branch_name(self.branch)} "
+            "(a KUKA LIN cannot change configuration)",
+        )
+        self._issue(
+            "unreachable",
+            Severity.ERROR,
+            unreachable & ~self.other_reach,
+            lambda i, c: f"out of reach of the {self.m.name} ({where(i, c)})",
+            lambda i: f"out of reach of the {self.m.name}",
+        )
+        lo, hi = self.limits[:, 0], self.limits[:, 1]
+        over = reach[:, None] & ((q < lo) | (q > hi))
+
+        def limit_text(i: int, c: int) -> str:
+            parts = [f"A{j + 1}={q[i, j]:.1f} outside [{lo[j]:g}, {hi[j]:g}]" for j in np.flatnonzero(over[i])]
+            return f"joint limit: {', '.join(parts)} ({where(i, c)})"
+
+        def limit_group(i: int) -> str:
+            parts = [f"A{j + 1} outside [{lo[j]:g}, {hi[j]:g}]" for j in np.flatnonzero(over[i])]
+            return f"joint limit: {', '.join(parts)}"
+
+        self._issue(
+            "joint_limit",
+            Severity.ERROR,
+            over.any(axis=1),
+            limit_text,
+            limit_group,
+            key=lambda i: tuple(np.flatnonzero(over[i])),
+        )
+
+        a5 = np.abs(q[:, 4])
+        sing = reach & (a5 < self.m.wrist_singularity_deg)
+        self._issue(
+            "singularity",
+            Severity.ERROR,
+            sing,
+            lambda i, c: f"wrist singularity: |A5|={a5[i]:.2f} deg < {self.m.wrist_singularity_deg:g} ({where(i, c)})",
+            lambda i: f"wrist singularity: |A5| < {self.m.wrist_singularity_deg:g} deg",
+        )
+        near = reach & ~sing & (a5 < self.m.wrist_warning_deg)
+        self._issue(
+            "singularity",
+            Severity.WARNING,
+            near,
+            lambda i, c: f"near wrist singularity: |A5|={a5[i]:.2f} deg < {self.m.wrist_warning_deg:g} ({where(i, c)})",
+            lambda i: f"near wrist singularity: |A5| < {self.m.wrist_warning_deg:g} deg",
+        )
+
+        # Joint flips: a big jump between neighbouring samples (shoulder singularity, or
+        # the wrist passing A5 = 0 between two samples).
+        dq = np.zeros_like(q)
+        dq[1:] = np.abs(np.diff(q, axis=0))
+        both = np.zeros_like(reach)
+        both[1:] = reach[1:] & reach[:-1]
+        both &= self.move_of != 0
+        flip = both & (dq.max(axis=1) > JOINT_FLIP_DEG)
+        self._issue(
+            "singularity",
+            Severity.ERROR,
+            flip,
+            lambda i, c: f"joint flip: A{int(np.argmax(dq[i])) + 1} jumps {dq[i].max():.0f} deg within "
+            f"{self.spacing[i]:.1f} mm (passing a singularity) ({where(i, c)})",
+            lambda i: "joint flip: a joint jumps more than "
+            f"{JOINT_FLIP_DEG:g} deg between samples (passing a singularity)",
+        )
+
+        if self.m.max_speed_deg_s is not None:
+            vmax = np.array(self.m.max_speed_deg_s)
+            dt = np.where(self.spacing > 0, self.spacing / np.maximum(self.vel_mm_s, 1e-9), np.inf)
+            speed = dq / dt[:, None]
+            fast = both & ~flip & (speed > vmax).any(axis=1)
+
+            def speed_text(i: int, c: int) -> str:
+                j = int(np.argmax(speed[i] / vmax))
+                return f"A{j + 1} needs ~{speed[i, j]:.0f} deg/s > {vmax[j]:g} deg/s at $VEL.CP ({where(i, c)})"
+
+            self._issue(
+                "joint_speed",
+                Severity.WARNING,
+                fast,
+                speed_text,
+                lambda i: "joint speed above [robot] max_speed_deg_s at $VEL.CP",
+            )
+        else:
+            self.diags.append(
+                Diagnostic(Severity.INFO, "ROBOT_SPEED_NOT_CHECKED", "joint speed not checked: [robot] has no max_speed_deg_s")
+            )
+
+    def _check_collisions(self, fk: FkResult) -> None:
+        if not self.cfg.section("cell").usable:
+            self.diags.append(Diagnostic(Severity.INFO, "ROBOT_CELL_UNKNOWN", "collisions not checked: [cell] is unknown"))
+            return
+        boxes = self.cfg.cell_boxes()
+        if not boxes:
+            return
+        radius = self.m.link_radius_mm
+        missing = [k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in radius]
+        if missing:
+            names = " and ".join(missing)
+            why = " (its 45° neck isn't modelled)" if missing == ["torch"] else ""
+            self.diags.append(
+                Diagnostic(
+                    Severity.INFO,
+                    "ROBOT_LINK_RADIUS",
+                    f"{names} {'has' if len(missing) == 1 else 'have'} no radius in [robot] link_radius_mm{why}: "
+                    f"checked as {'its centre line' if len(missing) == 1 else 'centre lines'} plus the "
+                    f"{self.m.collision_margin_mm:g} mm margin",
+                )
+            )
+        pts = fk.points  # origin, A2, A3, wrist, flange
+        tcp = self.tcp
+        torch_vec = tcp - pts[:, 4]
+        torch_len = np.linalg.norm(torch_vec, axis=1)
+        keep = np.clip((torch_len - TORCH_TIP_EXCLUDED_MM) / np.maximum(torch_len, 1e-9), 0.0, 1.0)
+        torch_end = pts[:, 4] + torch_vec * keep[:, None]
+        segments = [
+            ("base", pts[:, 0], pts[:, 1]),
+            ("upper_arm", pts[:, 1], pts[:, 2]),
+            ("forearm", pts[:, 2], pts[:, 3]),
+            ("wrist", pts[:, 3], pts[:, 4]),
+            ("torch", pts[:, 4], torch_end),
+        ]
+        margin = self.m.collision_margin_mm
+        hit = np.zeros(len(tcp), dtype=bool)
+        what = np.full(len(tcp), "", dtype=object)
+        valid = self.reach
+        for box in boxes:
+            lo, hi = np.array(box.min_xyz), np.array(box.max_xyz)
+            # The base stands on whatever box holds ROBROOT (the pedestal): not a collision.
+            under_base = bool(np.all(lo - margin <= 0.0) and np.all(0.0 <= hi + margin))
+            for link, a, b in segments:
+                if link == "base" and under_base:
+                    continue
+                limit = radius.get(link, 0.0) + margin
+                # Prefilter: the segment's bounding box, grown by the limit, must overlap the box
+                # (the distance between the two boxes is a lower bound of the true distance).
+                near = np.all((np.minimum(a, b) - limit <= hi) & (np.maximum(a, b) + limit >= lo), axis=1)
+                cand = valid & near
+                idx = np.flatnonzero(cand & ~hit)
+                if not idx.size:
+                    continue
+                d = segment_box_distance(a[idx], b[idx], np.broadcast_to(lo, (idx.size, 3)), np.broadcast_to(hi, (idx.size, 3)))
+                touched = idx[d < limit]
+                hit[touched] = True
+                what[touched] = f"{link} vs {box.name}"
+        if hit.any():
+            self.failed.add("cell")
+        self._issue(
+            "collision",
+            Severity.ERROR,
+            hit,
+            lambda i, c: f"collision: {what[i]} (within the {margin:g} mm margin; "
+            f"{c} sample(s) on this move)",
+            lambda i: f"collision: {what[i]} (within the {margin:g} mm margin)",
+            key=lambda i: what[i],
+        )
+
+    def _check_as_built(self, fk: FkResult) -> None:
+        if not self.cfg.section("process").usable:
+            self.diags.append(
+                Diagnostic(Severity.INFO, "ROBOT_AS_BUILT_NOT_CHECKED", "as-built collision: NOT CHECKED ([process] is unknown)")
+            )
+            return
+        self.as_built = "checked"
+        proc = self.cfg.process()
+        dep = np.array([m.deposit and m.start is not None for m in self.moves])
+        if not dep.any():
+            return
+        radius = self.m.link_radius_mm
+        links = ("forearm", "wrist", "torch")
+        reach = max(radius.get(link, 0.0) for link in links) + proc.clearance_mm + AS_BUILT_STEP_MM
+        grid = BeadGrid(
+            self.starts_work[dep], self.ends_work[dep], np.flatnonzero(dep), proc.bead_width_mm, proc.bead_height_mm, reach
+        )
+        # Highest deposited point before each move (the slab top is the programmed path).
+        tops = np.where(dep, np.maximum(self.starts_work[:, 2], self.ends_work[:, 2]), -np.inf)
+        top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)[:-1]])
+
+        def bead_text(seg: int) -> str:
+            m = self.moves[int(grid.order[seg])]
+            return f"bead {m.bead} (layer {m.layer}, deposited at G-code L{m.source.line})"
+
+        def bead_fields(seg: int) -> dict[str, int]:
+            m = self.moves[int(grid.order[seg])]
+            return {"bead": int(m.bead), "layer": int(m.layer)}  # type: ignore[arg-type]
+
+        # Robot links, per sample.
+        rot, off = _frame_matrix(self.to_work)
+        pts = fk.points @ rot.T + off
+        tcp = self.tcp_work
+        flange = pts[:, 4]
+        torch = tcp - flange
+        torch_len = np.linalg.norm(torch, axis=1)
+        torch_end = flange + torch * np.clip(1.0 - AS_BUILT_TORCH_TIP_MM / np.maximum(torch_len, 1e-9), 0.0, 1.0)[:, None]
+        valid = np.flatnonzero(self.reach & (top_before[self.move_of] > -np.inf))
+        hit = np.zeros(len(tcp), dtype=bool)
+        closest = np.full(len(tcp), np.inf)
+        info: dict[int, str] = {}
+        hit_bead: dict[int, dict[str, int]] = {}
+        hit_text: dict[int, str] = {}
+        allowance = f"needs {proc.clearance_mm:g} mm clearance (checked with a {AS_BUILT_STEP_MM / 2:g} mm sampling allowance)"
+        for link, a, b in (("forearm", pts[:, 2], pts[:, 3]), ("wrist", pts[:, 3], pts[:, 4]), ("torch", flange, torch_end)):
+            if not valid.size:
+                break
+            r = radius.get(link, 0.0)
+            limit = r + proc.clearance_mm + AS_BUILT_STEP_MM / 2.0  # half the spacing: never miss a hit
+            thr = top_before[self.move_of[valid]] + limit
+            p, k, _ = band_points(a[valid], b[valid], thr, AS_BUILT_STEP_MM)
+            sample = valid[k]
+            pi, si, dist = grid.nearest_hits(p, self.move_of[sample], np.full(len(p), limit))
+            for i, seg, d in zip(sample[pi], si, dist):
+                gap = d - r  # link surface to bead surface
+                if not hit[i] or gap < closest[i]:
+                    hit[i], closest[i] = True, gap
+                    info[int(i)] = f"{link} comes within {gap:.1f} mm of {bead_text(int(seg))}"
+                    hit_bead[int(i)] = bead_fields(int(seg))
+                    hit_text[int(i)] = bead_text(int(seg))
+        self._issue(
+            "collision",
+            Severity.ERROR,
+            hit,
+            lambda i, c: f"as-built collision: {info[i]}; {allowance} ({c} sample(s) on this move)",
+            lambda i: f"as-built collision: robot too close to {hit_text[i]}; {allowance}",
+            extra=hit_bead.__getitem__,
+        )
+
+        # The TCP of travel moves (the first move starts at the unknown pose: skipped).
+        travel = np.flatnonzero(~np.array([m.deposit for m in self.moves]) & (np.arange(len(self.moves)) > 0))
+        travel = travel[top_before[travel] > -np.inf]
+        tcp_hit = np.zeros(len(tcp), dtype=bool)
+        tcp_info: dict[int, str] = {}
+        tcp_bead: dict[int, dict[str, int]] = {}
+        tcp_text: dict[int, str] = {}
+        if travel.size:
+            limit = proc.clearance_mm + AS_BUILT_TCP_STEP_MM / 2.0
+            p, k, t = band_points(
+                self.starts_work[travel], self.ends_work[travel], top_before[travel] + limit, AS_BUILT_TCP_STEP_MM
+            )
+            move = travel[k]
+            along = t * self.lengths[move]
+            after_bead = np.array([self.moves[m - 1].deposit for m in move], dtype=bool)
+            before_bead = np.array([m + 1 < len(self.moves) and self.moves[m + 1].deposit for m in move], dtype=bool)
+            keep = ~(after_bead & (along < AS_BUILT_JOIN_MM)) & ~(before_bead & (self.lengths[move] - along < AS_BUILT_JOIN_MM))
+            p, move, t = p[keep], move[keep], t[keep]
+            pi, si, dist = grid.nearest_hits(p, move, np.full(len(p), limit))
+            # Report each move once, at its closest point, on the robot sample nearest to it.
+            nearest = np.lexsort((dist, move[pi]))
+            pi, si, dist = pi[nearest], si[nearest], dist[nearest]
+            sample_key = self.move_of + self.s * 0.999
+            for m, first in zip(*np.unique(move[pi], return_index=True)):
+                target = m + t[pi[first]] * 0.999
+                pos = np.clip(np.searchsorted(sample_key, target), 1, len(sample_key) - 1)
+                i = pos if abs(sample_key[pos] - target) < abs(sample_key[pos - 1] - target) else pos - 1
+                if self.move_of[i] != m:
+                    i = pos if self.move_of[pos] == m else pos - 1
+                tcp_hit[i] = True
+                tcp_info[int(i)] = f"travel TCP passes {dist[first]:.1f} mm from {bead_text(int(si[first]))}"
+                tcp_bead[int(i)] = bead_fields(int(si[first]))
+                tcp_text[int(i)] = bead_text(int(si[first]))
+        self._issue(
+            "collision",
+            Severity.ERROR,
+            tcp_hit,
+            lambda i, c: f"as-built collision: {tcp_info[i]}; needs {proc.clearance_mm:g} mm clearance "
+            f"(checked with a {AS_BUILT_TCP_STEP_MM / 2:g} mm sampling allowance)",
+            lambda i: f"as-built collision: travel TCP too close to {tcp_text[i]}; needs "
+            f"{proc.clearance_mm:g} mm clearance",
+            extra=tcp_bead.__getitem__,
+        )
+        if hit.any() or tcp_hit.any():
+            self.failed.add("as_built")
+
+    # --- output ---------------------------------------------------------------------------
+    def run(self) -> RobotCheck:
+        self._samples()
+        self._solve()
+        self._check_joints()
+        fk = forward(self.m.dims, self.q)
+        self._check_collisions(fk)
+        self._check_as_built(fk)
+        if self.dropped:
+            self.diags.append(
+                Diagnostic(Severity.INFO, "ROBOT_ISSUES_TRUNCATED", f"{self.dropped} more robot issue(s) not listed")
+            )
+        self.diags.insert(
+            0,
+            Diagnostic(
+                Severity.INFO,
+                "ROBOT_ROBROOT_ASSUMED",
+                f"robot check with the {self.m.status.value} [robot] model ({self.m.source}); ROBROOT is assumed "
+                "to equal WORLD and the A1/A4/A6 sign conventions are not yet confirmed on the controller",
+            ),
+        )
+        return RobotCheck(self._view(fk), self.diags, self.failed)
+
+    def _view(self, fk: FkResult) -> dict[str, Any]:
+        n = self.q.shape[0]
+        keep = np.zeros(n, dtype=bool)
+        issue_idx = np.flatnonzero(self.bad)[:MAX_SAMPLES_OUT]
+        keep[issue_idx] = True
+        room = MAX_SAMPLES_OUT - issue_idx.size
+        rest = np.flatnonzero(~keep)
+        if room > 0 and rest.size:
+            step = max(1, math.ceil(rest.size / room))
+            keep[rest[::step][:room]] = True
+        sel = np.flatnonzero(keep)
+
+        rot, off = _frame_matrix(self.to_work)
+        pts = np.concatenate([fk.points[sel], self.tcp[sel, None, :]], axis=1) @ rot.T + off
+        fx = fk.rotation[sel, :, 0] @ rot.T
+        fz = fk.rotation[sel, :, 2] @ rot.T
+        q = self.q[sel]
+        samples = [
+            {
+                "move": int(self.move_of[i]),
+                "s": _r(self.s[i], 4),
+                "joints": [_r(x, 3) for x in q[k]],
+                "points": [[_r(c, 2) for c in p] for p in pts[k]],
+                "flange_x": [_r(c, 4) for c in fx[k]],
+                "flange_z": [_r(c, 4) for c in fz[k]],
+                "ok": not bool(self.bad[i]),
+            }
+            for k, i in enumerate(sel)
+        ]
+        ok = self.reach
+        summary = {
+            "min_abs_a5_deg": _r(np.abs(self.q[ok, 4]).min(), 3) if ok.any() else None,
+            "joint_ranges_used_deg": [[_r(self.q[ok, j].min(), 3), _r(self.q[ok, j].max(), 3)] for j in range(6)]
+            if ok.any()
+            else None,
+            "branch": branch_name(self.branch),
+            "as_built": self.as_built,
+        }
+        boxes = self.cfg.cell_boxes() if self.cfg.section("cell").usable else []
+        return {
+            "status": "checked",
+            "reason": None,
+            "model": _model_dict(self.m),
+            "base_in_work": _frame_dict(self.to_work),
+            "home_joints": list(self.m.home_joints) if self.m.home_joints else None,
+            "samples": samples,
+            "issues": self.issues,
+            "summary": summary,
+            "cell": _cell_in_work(boxes, self.to_work),
+        }
+
+
+def check_labels(cfg: CellConfig | None, check: RobotCheck | None) -> dict[str, str]:
+    """checks.reachability / singularities / collisions / as_built_collisions / joint_speed texts."""
+    if check is None or not check.checked:
+        reason = check.view["reason"] if check else "not run"
+        text = f"NOT CHECKED ({reason})"
+        return {
+            "reachability": text,
+            "singularities": text,
+            "collisions": text,
+            "as_built_collisions": text,
+            "joint_speed": text,
+        }
+    assert cfg is not None
+    status = cfg.section("robot").status
+    basis = "nominal model, NOT VERIFIED" if status is Status.MOCK else "verified model"
+    kinds = {i["kind"] for i in check.view["issues"] if i["severity"] == "error"}
+    warn = {i["kind"] for i in check.view["issues"] if i["severity"] == "warning"}
+
+    def label(names: set[str], extra: str = "") -> str:
+        if kinds & names:
+            return f"FAILED ({basis})"
+        return f"passed ({basis}{extra})" + (" with warnings" if warn & names else "")
+
+    def collision_label(name: str, section: str, unverified: str) -> str:
+        if not cfg.section(section).usable:
+            return f"NOT CHECKED ([{section}] is unknown)"
+        extra = f"; {unverified} NOT VERIFIED" if cfg.section(section).status is Status.MOCK else ""
+        return f"FAILED ({basis}{extra})" if name in check.failed else f"passed ({basis}{extra})"
+
+    return {
+        "reachability": label({"unreachable", "joint_limit", "config_change"}),
+        "singularities": label({"singularity"}),
+        "collisions": collision_label("cell", "cell", "cell boxes"),
+        "as_built_collisions": collision_label("as_built", "process", "bead geometry"),
+        "joint_speed": label({"joint_speed"})
+        if cfg.robot().max_speed_deg_s
+        else "NOT CHECKED ([robot] has no max_speed_deg_s)",
+    }

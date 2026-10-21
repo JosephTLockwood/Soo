@@ -1,0 +1,8 @@
+* text=auto
+# KUKA controller files are CRLF
+*.src text eol=crlf
+*.dat text eol=crlf
+*.ps1 text eol=crlf
+*.png binary
+*.ico binary
+*.step binary

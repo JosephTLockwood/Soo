@@ -1,0 +1,521 @@
+"""Cell / process configuration.
+
+Every machine value lives here, never in code. Each section carries a status:
+
+  unknown   - no value yet. Mock export refuses to use it; production is blocked.
+  mock      - example value for preview/simulation only. Labelled MOCK in the KRL.
+  verified  - measured/confirmed on the real cell. Requires verified_by + verified_on.
+
+Production export requires every section in PRODUCTION_SECTIONS to be verified.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import math
+import re
+import tomllib
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any
+
+from .diagnostics import Diagnostics
+from .frames import Frame
+
+
+class Status(str, Enum):
+    UNKNOWN = "unknown"
+    MOCK = "mock"
+    VERIFIED = "verified"
+
+
+# Sections that must be verified before production export can even be considered.
+PRODUCTION_SECTIONS = (
+    "markers",
+    "tool",
+    "load",
+    "base",
+    "work_frame",
+    "orientation",
+    "home",
+    "speeds",
+    "limits",
+    "weld",
+    "robot",
+    "cell",
+    "process",
+)
+
+_FRAME_KEYS = ("x", "y", "z", "a", "b", "c")
+_TORCH_AXES = ("+X", "-X", "+Y", "-Y", "+Z", "-Z")
+
+# Defaults for the non-machine settings sections when a key is absent.
+DEFAULT_ARC_CHORD_TOLERANCE_MM = 0.05
+ARC_CHORD_TOLERANCE_RANGE_MM = (0.001, 5.0)
+DEFAULT_MAX_MOTIONS_PER_MODULE = 5000
+DWELL_P_UNITS = ("unknown", "s", "ms")  # G4 P units depend on the NX post
+_GCODE_KEYS = ("assume_mm_if_no_units", "arc_chord_tolerance_mm", "dwell_p_units")
+_KRL_KEYS = ("max_motions_per_module",)
+
+# [robot] defaults for check settings (not machine values).
+DEFAULT_WRIST_SINGULARITY_DEG = 1.0  # |A5| below this is an error
+DEFAULT_WRIST_WARNING_DEG = 5.0  # |A5| below this is a warning
+DEFAULT_COLLISION_MARGIN_MM = 10.0
+DEFAULT_AS_BUILT_CLEARANCE_MM = 2.0
+ROBOT_DIM_KEYS = ("d1", "a1", "a2", "a3", "d4", "d6")
+ROBOT_LINKS = ("base", "upper_arm", "forearm", "wrist", "torch")
+
+
+@dataclass(frozen=True)
+class Section:
+    name: str
+    status: Status
+    values: dict[str, Any]
+    verified_by: str | None = None
+    verified_on: str | None = None
+    note: str = ""
+
+    @property
+    def usable(self) -> bool:
+        return self.status is not Status.UNKNOWN
+
+
+@dataclass(frozen=True)
+class Markers:
+    deposit_on: tuple[str, float]
+    deposit_off: tuple[str, float]
+
+
+@dataclass(frozen=True)
+class Speeds:
+    weld_min_m_s: float
+    weld_max_m_s: float
+    travel_m_s: float
+    travel_max_m_s: float
+
+
+@dataclass(frozen=True)
+class Limits:
+    """Allowed volume for programmed points, in work-frame (G-code) coordinates, mm."""
+
+    min_xyz: tuple[float, float, float]
+    max_xyz: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class RobotDims:
+    """KUKA offset arm + spherical wrist, mm (see robot.py for the geometry)."""
+
+    d1: float  # A2 axis height above ROBROOT
+    a1: float  # A2 axis offset forward of the A1 axis
+    a2: float  # A2 axis -> A3 axis (upper arm)
+    a3: float  # A4 axis offset from the A3 axis, perpendicular to the forearm (+ = up at HOME)
+    d4: float  # A3 axis -> wrist centre, along the forearm
+    d6: float  # wrist centre -> flange face
+
+
+@dataclass(frozen=True)
+class RobotModel:
+    name: str
+    status: Status
+    source: str
+    dims: RobotDims
+    joint_limits_deg: tuple[tuple[float, float], ...]  # A1..A6 (min, max)
+    max_speed_deg_s: tuple[float, ...] | None  # None: joint speed check not run
+    home_joints: tuple[float, ...] | None
+    wrist_singularity_deg: float
+    wrist_warning_deg: float
+    link_radius_mm: dict[str, float]  # links not given are checked as centre lines (radius 0)
+    collision_margin_mm: float
+
+
+@dataclass(frozen=True)
+class CellBox:
+    """Axis-aligned box in ROBROOT (= WORLD, assumed) coordinates, mm."""
+
+    name: str
+    min_xyz: tuple[float, float, float]
+    max_xyz: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class ProcessGeometry:
+    """Bead cross-section for the as-built collision check (mm)."""
+
+    bead_width_mm: float
+    bead_height_mm: float
+    clearance_mm: float
+
+
+@dataclass
+class CellConfig:
+    path: Path | None
+    raw_text: str
+    sections: dict[str, Section] = field(default_factory=dict)
+    assume_mm_if_no_units: bool = False
+    arc_chord_tolerance_mm: float = DEFAULT_ARC_CHORD_TOLERANCE_MM
+    dwell_p_units: str = "unknown"
+    max_motions_per_module: int = DEFAULT_MAX_MOTIONS_PER_MODULE
+    data: dict[str, Any] = field(default_factory=dict)  # the parsed TOML, as read
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.raw_text.encode("utf-8")).hexdigest()
+
+    def section(self, name: str) -> Section:
+        return self.sections.get(name) or Section(name, Status.UNKNOWN, {})
+
+    # Typed accessors. Callers must check `section(...).usable` first.
+    def markers(self) -> Markers:
+        v = self.section("markers").values
+        return Markers(_parse_marker(v["deposit_on"]), _parse_marker(v["deposit_off"]))
+
+    def frame(self, name: str) -> Frame:
+        return Frame(**{k: float(self.section(name).values["frame"][k]) for k in _FRAME_KEYS})
+
+    def orientation(self) -> Frame:
+        v = self.section("orientation").values
+        return Frame(a=float(v["a"]), b=float(v["b"]), c=float(v["c"]))
+
+    def torch_axis(self) -> str:
+        return self.section("tool").values["torch_axis"]
+
+    def speeds(self) -> Speeds:
+        v = self.section("speeds").values
+        return Speeds(*(float(v[k]) for k in ("weld_min_m_s", "weld_max_m_s", "travel_m_s", "travel_max_m_s")))
+
+    def limits(self) -> Limits:
+        v = self.section("limits").values
+        return Limits(tuple(map(float, v["work_volume_min"])), tuple(map(float, v["work_volume_max"])))
+
+    def weld_interface(self) -> str:
+        return self.section("weld").values.get("interface", "unknown")
+
+    def robot(self) -> RobotModel:
+        s = self.section("robot")
+        v = s.values
+        return RobotModel(
+            name=v["name"],
+            status=s.status,
+            source=v["source"],
+            dims=RobotDims(**{k: float(v["dims"][k]) for k in ROBOT_DIM_KEYS}),
+            joint_limits_deg=tuple((float(lo), float(hi)) for lo, hi in v["joint_limits_deg"]),
+            max_speed_deg_s=tuple(map(float, v["max_speed_deg_s"])) if "max_speed_deg_s" in v else None,
+            home_joints=tuple(map(float, v["home_joints"])) if "home_joints" in v else None,
+            wrist_singularity_deg=float(v.get("wrist_singularity_deg", DEFAULT_WRIST_SINGULARITY_DEG)),
+            wrist_warning_deg=float(v.get("wrist_warning_deg", DEFAULT_WRIST_WARNING_DEG)),
+            link_radius_mm={k: float(r) for k, r in v.get("link_radius_mm", {}).items()},
+            collision_margin_mm=float(v.get("collision_margin_mm", DEFAULT_COLLISION_MARGIN_MM)),
+        )
+
+    def process(self) -> ProcessGeometry:
+        v = self.section("process").values
+        return ProcessGeometry(
+            float(v["bead_width_mm"]),
+            float(v["bead_height_mm"]),
+            float(v.get("clearance_mm", DEFAULT_AS_BUILT_CLEARANCE_MM)),
+        )
+
+    def cell_boxes(self) -> list[CellBox]:
+        return [
+            CellBox(b["name"], tuple(map(float, b["min"])), tuple(map(float, b["max"])))  # type: ignore[arg-type]
+            for b in self.section("cell").values["boxes"]
+        ]
+
+
+_MARKER_RE = re.compile(r"M(\d{1,4})", re.ASCII)
+# M-codes with a standard meaning on common controllers; never usable as markers.
+RESERVED_M_CODES = frozenset({0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 30, 98, 99})
+_HOME_AXES = tuple(f"a{i}" for i in range(1, 7)) + tuple(f"e{i}" for i in range(1, 7))
+
+
+def _parse_marker(text: object) -> tuple[str, float]:
+    m = _MARKER_RE.fullmatch(text.strip().upper()) if isinstance(text, str) else None
+    if m is None:
+        raise ValueError(f"marker {text!r} must be an M-code with an integer number, e.g. 'M100'")
+    return "M", float(int(m.group(1)))
+
+
+def _is_num(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+
+
+# Keys each section must provide when its status is not 'unknown'.
+_REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
+    "markers": ("deposit_on", "deposit_off"),
+    "tool": ("frame", "torch_axis"),
+    "load": ("mass_kg", "cog", "inertia"),
+    "base": ("frame",),
+    "work_frame": ("frame",),
+    "orientation": ("a", "b", "c"),
+    "home": ("axes",),
+    "speeds": ("weld_min_m_s", "weld_max_m_s", "travel_m_s", "travel_max_m_s"),
+    "limits": ("work_volume_min", "work_volume_max"),
+    "weld": ("interface",),
+    "robot": ("name", "source", "dims", "joint_limits_deg"),
+    "cell": ("boxes",),
+    "process": ("bead_width_mm", "bead_height_mm"),
+}
+# Sections that reject keys they don't know (a typo in an optional key would
+# otherwise silently switch a check off).
+_OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
+    "robot": (
+        "max_speed_deg_s",
+        "home_joints",
+        "wrist_singularity_deg",
+        "wrist_warning_deg",
+        "link_radius_mm",
+        "collision_margin_mm",
+    ),
+    "cell": (),
+    "process": ("clearance_mm",),
+}
+
+
+def load_config(path: Path | str, diags: Diagnostics | None = None) -> CellConfig:
+    path = Path(path)
+    text = path.read_text(encoding="utf-8")
+    return parse_config(text, path, diags)
+
+
+def parse_config(text: str, path: Path | None = None, diags: Diagnostics | None = None) -> CellConfig:
+    """Parse and validate a config. Raises ConversionError(stage='config') on any error."""
+    diags = diags or Diagnostics()
+    try:
+        data = tomllib.loads(text)
+    except tomllib.TOMLDecodeError as exc:
+        diags.error("CFG_TOML", f"config is not valid TOML: {exc}")
+        diags.raise_if_errors("config")
+        raise  # unreachable
+
+    cfg = CellConfig(path=path, raw_text=text, data=data)
+    _settings(cfg, data, diags)
+
+    known = set(_REQUIRED_KEYS) | {"config", "gcode", "krl"}
+    for name in data:
+        if name not in known:
+            diags.error("CFG_UNKNOWN_SECTION", f"unknown config section [{name}]")
+
+    for name, keys in _REQUIRED_KEYS.items():
+        raw = data.get(name)
+        if raw is None:
+            cfg.sections[name] = Section(name, Status.UNKNOWN, {})
+            continue
+        if not isinstance(raw, dict):
+            diags.error("CFG_VALUE", f"[{name}] must be a table")
+            continue
+        status_text = str(raw.get("status", "")).lower()
+        try:
+            status = Status(status_text)
+        except ValueError:
+            diags.error("CFG_STATUS", f"[{name}] status must be one of unknown/mock/verified, got '{status_text}'")
+            continue
+        values = {k: v for k, v in raw.items() if k not in ("status", "verified_by", "verified_on", "note")}
+        section = Section(
+            name,
+            status,
+            values,
+            verified_by=raw.get("verified_by"),
+            verified_on=str(raw["verified_on"]) if "verified_on" in raw else None,
+            note=raw.get("note", ""),
+        )
+        if status is Status.VERIFIED and not (section.verified_by and section.verified_on):
+            diags.error("CFG_VERIFIED_UNSIGNED", f"[{name}] is 'verified' but lacks verified_by / verified_on")
+        if status is not Status.UNKNOWN:
+            missing = [k for k in keys if k not in values]
+            if missing:
+                diags.error("CFG_MISSING", f"[{name}] status '{status.value}' but missing: {', '.join(missing)}")
+                continue
+            _validate_section(section, diags)
+        cfg.sections[name] = section
+
+    diags.raise_if_errors("config")
+    return cfg
+
+
+def _settings(cfg: CellConfig, data: dict[str, Any], diags: Diagnostics) -> None:
+    """[gcode] and [krl]: converter settings, not machine values. Absent keys keep their defaults."""
+    tables: dict[str, dict[str, Any]] = {}
+    for name, keys in (("gcode", _GCODE_KEYS), ("krl", _KRL_KEYS)):
+        table = data.get(name, {})
+        if not isinstance(table, dict):
+            diags.error("CFG_VALUE", f"[{name}] must be a table")
+            table = {}
+        for k in table:
+            if k not in keys:
+                diags.error("CFG_UNKNOWN_KEY", f"unknown key '{k}' in [{name}] (known: {', '.join(keys)})")
+        tables[name] = table
+    gcode, krl = tables["gcode"], tables["krl"]
+
+    v = gcode.get("assume_mm_if_no_units", False)
+    if isinstance(v, bool):
+        cfg.assume_mm_if_no_units = v
+    else:
+        diags.error("CFG_VALUE", "[gcode] assume_mm_if_no_units must be true or false")
+
+    v = gcode.get("arc_chord_tolerance_mm", DEFAULT_ARC_CHORD_TOLERANCE_MM)
+    lo, hi = ARC_CHORD_TOLERANCE_RANGE_MM
+    if _is_num(v) and lo <= v <= hi:
+        cfg.arc_chord_tolerance_mm = float(v)
+    else:
+        diags.error("CFG_VALUE", f"[gcode] arc_chord_tolerance_mm must be a number from {lo:g} to {hi:g} mm, got {v!r}")
+
+    v = gcode.get("dwell_p_units", "unknown")
+    if v in DWELL_P_UNITS:
+        cfg.dwell_p_units = v
+    else:
+        diags.error("CFG_VALUE", f"[gcode] dwell_p_units must be one of {', '.join(DWELL_P_UNITS)}, got {v!r}")
+
+    v = krl.get("max_motions_per_module", DEFAULT_MAX_MOTIONS_PER_MODULE)
+    if isinstance(v, int) and not isinstance(v, bool) and v >= 1:
+        cfg.max_motions_per_module = v
+    else:
+        diags.error("CFG_VALUE", f"[krl] max_motions_per_module must be an integer >= 1, got {v!r}")
+
+
+def _validate_section(s: Section, diags: Diagnostics) -> None:
+    """Types and ranges of a section's values. Every number must be finite: a NaN
+    would silently disable a limit check or end up in the KRL."""
+    v = s.values
+
+    def bad(message: str, code: str = "CFG_VALUE") -> None:
+        diags.error(code, f"[{s.name}] {message}")
+
+    def numbers(d: object, keys: tuple[str, ...], what: str, code: str = "CFG_VALUE") -> bool:
+        if not isinstance(d, dict) or set(d) != set(keys):
+            bad(f"{what} needs exactly keys {','.join(keys)}", code)
+            return False
+        if not all(_is_num(d[k]) for k in keys):
+            bad(f"{what} values must be finite numbers")
+            return False
+        return True
+
+    if "frame" in v:
+        numbers(v["frame"], _FRAME_KEYS, "frame", "CFG_FRAME")
+    if s.name == "tool" and v["torch_axis"] not in _TORCH_AXES:
+        bad(f"torch_axis must be one of {', '.join(_TORCH_AXES)}", "CFG_TORCH_AXIS")
+    if s.name == "markers":
+        try:
+            on, off = _parse_marker(v["deposit_on"]), _parse_marker(v["deposit_off"])
+        except ValueError as exc:
+            bad(str(exc), "CFG_MARKERS")
+            return
+        if on == off:
+            bad("deposit_on and deposit_off must differ", "CFG_MARKERS")
+        for m in (on, off):
+            if int(m[1]) in RESERVED_M_CODES:
+                bad(f"'M{m[1]:g}' collides with a standard M-code", "CFG_MARKERS")
+    if s.name == "load":
+        if not (_is_num(v["mass_kg"]) and v["mass_kg"] > 0):
+            bad("mass_kg must be a finite number > 0")
+        numbers(v["cog"], ("x", "y", "z"), "cog")
+        numbers(v["inertia"], ("x", "y", "z"), "inertia")
+    if s.name == "orientation" and not all(_is_num(v[k]) for k in ("a", "b", "c")):
+        bad("a, b, c must be finite numbers (degrees)")
+    if s.name == "home":
+        axes = v["axes"]
+        if not isinstance(axes, dict) or not axes or not set(axes) <= set(_HOME_AXES):
+            bad("axes must be a table with keys from a1..a6 (and e1..e6)")
+        elif not all(_is_num(x) for x in axes.values()):
+            bad("axes values must be finite numbers (degrees)")
+    if s.name == "speeds":
+        sp = {k: v[k] for k in _REQUIRED_KEYS["speeds"]}
+        if not all(_is_num(x) for x in sp.values()):
+            bad("all speeds must be finite numbers (m/s)")
+        elif any(x <= 0 for x in sp.values()):
+            bad("all speeds must be > 0", "CFG_SPEEDS")
+        else:
+            if sp["weld_min_m_s"] > sp["weld_max_m_s"]:
+                bad("weld_min_m_s > weld_max_m_s", "CFG_SPEEDS")
+            if sp["travel_m_s"] > sp["travel_max_m_s"]:
+                bad("travel_m_s > travel_max_m_s", "CFG_SPEEDS")
+    if s.name == "limits":
+        lo, hi = v["work_volume_min"], v["work_volume_max"]
+        if not all(isinstance(x, list) and len(x) == 3 for x in (lo, hi)):
+            bad("work_volume_min/max must be [x,y,z] with min < max", "CFG_LIMITS")
+        elif not all(_is_num(x) for x in lo + hi):
+            bad("work_volume_min/max values must be finite numbers")
+        elif any(a >= b for a, b in zip(lo, hi)):
+            bad("work_volume_min/max must be [x,y,z] with min < max", "CFG_LIMITS")
+    if s.name in _OPTIONAL_KEYS:
+        known = set(_REQUIRED_KEYS[s.name]) | set(_OPTIONAL_KEYS[s.name])
+        for k in v:
+            if k not in known:
+                bad(f"unknown key '{k}' (known: {', '.join(sorted(known))})", "CFG_UNKNOWN_KEY")
+    if s.name == "robot":
+        _validate_robot(v, bad, numbers)
+    if s.name == "cell":
+        boxes = v["boxes"]
+        if not isinstance(boxes, list):
+            bad("boxes must be a list of {name, min, max} tables")
+        else:
+            for i, b in enumerate(boxes):
+                if not isinstance(b, dict) or set(b) != {"name", "min", "max"} or not isinstance(b["name"], str):
+                    bad(f"boxes[{i}] needs exactly name (text), min [x,y,z], max [x,y,z]")
+                elif not all(isinstance(x, list) and len(x) == 3 and all(_is_num(c) for c in x) for x in (b["min"], b["max"])):
+                    bad(f"boxes[{i}] ({b['name']}) min/max must be [x,y,z] finite numbers")
+                elif any(lo >= hi for lo, hi in zip(b["min"], b["max"])):
+                    bad(f"boxes[{i}] ({b['name']}) needs min < max on every axis")
+    if s.name == "process":
+        w, h = v["bead_width_mm"], v["bead_height_mm"]
+        clearance = v.get("clearance_mm", DEFAULT_AS_BUILT_CLEARANCE_MM)
+        if not (_is_num(w) and _is_num(h) and 0 < h <= w <= 100):
+            bad("bead_width_mm and bead_height_mm must be numbers with 0 < height <= width <= 100")
+        if not (_is_num(clearance) and 0 <= clearance <= 50):
+            bad("clearance_mm must be a number from 0 to 50")
+    if s.name == "weld" and v["interface"] not in ("mock", "unknown"):
+        bad(
+            f"interface {v['interface']!r} is not implemented; only 'mock' exists until the "
+            "KUKA-Fronius interface is decided",
+            "CFG_WELD_INTERFACE",
+        )
+
+
+def _validate_robot(v: dict[str, Any], bad, numbers) -> None:
+    for k in ("name", "source"):
+        if not isinstance(v[k], str) or not v[k].strip():
+            bad(f"{k} must be non-empty text")
+    if numbers(v["dims"], ROBOT_DIM_KEYS, "dims"):
+        d = v["dims"]
+        if not (d["d1"] > 0 and d["a2"] > 0 and d["d4"] > 0 and d["a1"] >= 0 and d["d6"] >= 0):
+            bad("dims need d1, a2, d4 > 0 and a1, d6 >= 0 (a3 may be negative)")
+
+    def six(key: str) -> list | None:
+        x = v[key]
+        if not (isinstance(x, list) and len(x) == 6 and all(_is_num(c) for c in x)):
+            bad(f"{key} must be 6 finite numbers (A1..A6)")
+            return None
+        return x
+
+    limits = v["joint_limits_deg"]
+    limits_ok = (
+        isinstance(limits, list)
+        and len(limits) == 6
+        and all(isinstance(p, list) and len(p) == 2 and all(_is_num(c) for c in p) for p in limits)
+    )
+    if not limits_ok:
+        bad("joint_limits_deg must be 6 [min, max] pairs of finite numbers (A1..A6)")
+    elif not all(-720 <= lo < hi <= 720 for lo, hi in limits):
+        bad("joint_limits_deg needs min < max, within +-720 deg")
+        limits_ok = False
+    if "max_speed_deg_s" in v and (sp := six("max_speed_deg_s")) is not None and any(x <= 0 for x in sp):
+        bad("max_speed_deg_s must all be > 0")
+    if "home_joints" in v and (home := six("home_joints")) is not None and limits_ok:
+        outside = [f"A{i + 1}" for i, (h, (lo, hi)) in enumerate(zip(home, limits)) if not lo <= h <= hi]
+        if outside:
+            bad(f"home_joints outside joint_limits_deg: {', '.join(outside)}")
+    sing = v.get("wrist_singularity_deg", DEFAULT_WRIST_SINGULARITY_DEG)
+    warn = v.get("wrist_warning_deg", DEFAULT_WRIST_WARNING_DEG)
+    if not (_is_num(sing) and 0 < sing <= 30):
+        bad("wrist_singularity_deg must be a number in (0, 30]")
+    elif not (_is_num(warn) and sing <= warn <= 90):
+        bad("wrist_warning_deg must be a number from wrist_singularity_deg to 90")
+    radii = v.get("link_radius_mm", {})
+    if not isinstance(radii, dict) or not set(radii) <= set(ROBOT_LINKS):
+        bad(f"link_radius_mm keys must be from {', '.join(ROBOT_LINKS)}")
+    elif not all(_is_num(r) and r >= 0 for r in radii.values()):
+        bad("link_radius_mm values must be finite numbers >= 0")
+    margin = v.get("collision_margin_mm", DEFAULT_COLLISION_MARGIN_MM)
+    if not (_is_num(margin) and 0 <= margin <= 500):
+        bad("collision_margin_mm must be a number from 0 to 500")

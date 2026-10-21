@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <!-- "Laker Arc": a lightning bolt (the welding arc) striking the lake; where it lands,
+       a bead is being laid (orange). -->
+  <rect x="12" y="12" width="232" height="232" rx="56" fill="#00568F"/>
+  <g fill="none" stroke="#7FB2D6" stroke-width="9" stroke-linecap="round">
+    <path d="M52 200 q19 -12 38 0 t38 0 t38 0 t38 0"/>
+  </g>
+  <path d="M146 40 L96 128 H128 L108 176 L166 100 H134 L160 40 Z" fill="#FFC526" stroke="#FFC526" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M58 178 H106" stroke="#FF5A1F" stroke-width="12" stroke-linecap="round"/>
+</svg>

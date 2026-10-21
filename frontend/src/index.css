@@ -1,0 +1,237 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Design tokens. Every visual choice lives here, per theme, selected with
+ * <html data-theme="graphite | blueprint"> (dark | light). Colours are "r g b" triples so
+ * Tailwind can apply alpha. Palette is based on LSSU Laker Blue #00568F and Laker Gold
+ * #FFC526: gold is the UI accent only; welds use a hotter red-orange; "mock" status and
+ * warnings use a separate caution orange and always come with an icon and a label.
+ */
+@layer base {
+  /* Shared by both looks: type, sizes and density. Switching themes never moves anything. */
+  :root {
+    --font-sans: "IBM Plex Sans", "Segoe UI", sans-serif;
+    --font-mono: "IBM Plex Mono", Consolas, monospace;
+    --font-display: var(--font-sans);
+    --font-label: var(--font-mono);
+    --fs-2xs: 10.5px;
+    --fs-xs: 11.5px;
+    --fs-sm: 13px;
+    --fs-base: 13.5px;
+    --fs-lg: 15.5px;
+    --icon-stroke: 1.6;
+    --label-tracking: 0.08em;
+    --wordmark-case: none;
+    --wordmark-weight: 600;
+    --wordmark-tracking: 0;
+    --topbar-h: 50px;
+    --sidebar-w: 344px;
+  }
+
+  /* Dark: Graphite × Laker. Navy-tinted graphite, crisp 1px lines. */
+  :root,
+  [data-theme="graphite"] {
+    color-scheme: dark;
+    --bg: 16 19 24;
+    --panel: 21 26 33;
+    --raised: 27 33 42;
+    --sunken: 12 15 20;
+    --hover: 33 40 51;
+    --line: 35 43 54;
+    --line-strong: 50 60 74;
+    --rule: 58 70 87;
+    --fg: 228 232 238;
+    --muted: 141 151 166;
+    --faint: 99 110 126;
+    --heading: 141 151 166;
+    --accent: 255 197 38;
+    --accent-fg: 24 19 0;
+    --focus: 255 197 38;
+    --select: 96 172 234;
+    --info: 96 172 234;
+    --weld: 255 90 31;
+    --travel: 126 160 208;
+    --rapid: 112 124 142;
+    --on: 63 185 122;
+    --off: 242 95 92;
+    --bad: 242 95 92;
+    --warn: 242 153 74;
+    --good: 63 185 122;
+    --syn-kw: 120 176 236;
+    --syn-m: 196 160 255;
+    --syn-f: 110 205 190;
+    --syn-num: 214 220 228;
+    --syn-sys: 236 190 120;
+    --vp-bg: 14 17 22;
+    --vp-grid-cell: 27 34 43;
+    --vp-grid-section: 40 50 63;
+    --vp-table: 120 136 158;
+    --vp-table-alpha: 0.1;
+    --vp-volume: 99 110 126;
+    --robot: 150 160 173;
+    --robot-joint: 96 108 124;
+    --torch: 214 219 226;
+    --radius: 5px;
+    --radius-lg: 7px;
+    --shadow-overlay: 0 1px 2px rgb(0 0 0 / 0.35);
+    --shadow-pop: 0 12px 32px -12px rgb(0 0 0 / 0.6);
+  }
+
+  /* Light: Blueprint × Laker. Off-white paper, Laker Blue ink, fine grid, square corners. */
+  [data-theme="blueprint"] {
+    color-scheme: light;
+    --bg: 244 242 236;
+    --panel: 250 249 245;
+    --raised: 255 255 255;
+    --sunken: 239 237 230;
+    --hover: 232 236 240;
+    --line: 214 221 229;
+    --line-strong: 170 188 207;
+    --rule: 96 128 160;
+    --fg: 11 46 79;
+    --muted: 70 99 127;
+    --faint: 122 143 166;
+    --heading: 0 86 143;
+    --accent: 255 197 38;
+    --accent-fg: 11 46 79;
+    --focus: 0 86 143;
+    --select: 0 112 190;
+    --info: 0 86 143;
+    --weld: 232 89 12;
+    --travel: 98 142 190;
+    --rapid: 128 143 160;
+    --on: 30 138 87;
+    --off: 200 51 47;
+    --bad: 200 51 47;
+    --warn: 200 100 18;
+    --good: 30 132 82;
+    --syn-kw: 0 86 143;
+    --syn-m: 128 60 160;
+    --syn-f: 0 120 110;
+    --syn-num: 11 46 79;
+    --syn-sys: 170 90 0;
+    --vp-bg: 249 248 243;
+    --vp-grid-cell: 226 232 239;
+    --vp-grid-section: 190 205 221;
+    --vp-table: 0 86 143;
+    --vp-table-alpha: 0.035;
+    --vp-volume: 0 86 143;
+    --robot: 186 198 211;
+    --robot-joint: 112 134 158;
+    --torch: 74 96 120;
+    --radius: 2px;
+    --radius-lg: 3px;
+    --shadow-overlay: none;
+    --shadow-pop: 0 10px 30px -14px rgb(11 46 79 / 0.35);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+  body {
+    @apply bg-bg font-sans text-base text-fg antialiased;
+    min-width: 1180px;
+    min-height: 720px;
+    overflow: hidden;
+  }
+  * {
+    @apply border-line;
+  }
+  ::selection {
+    background: rgb(var(--select) / 0.3);
+  }
+  :focus-visible {
+    outline: 2px solid rgb(var(--focus));
+    outline-offset: 1px;
+    border-radius: 4px;
+  }
+  /* one icon stroke weight per theme */
+  svg.lucide {
+    stroke-width: var(--icon-stroke);
+  }
+}
+
+@layer components {
+  /* small uppercase labels and panel headings */
+  .caps {
+    font-family: var(--font-label);
+    font-size: var(--fs-2xs);
+    line-height: 14px;
+    font-weight: 600;
+    letter-spacing: var(--label-tracking);
+    text-transform: uppercase;
+    color: rgb(var(--heading));
+  }
+  .wordmark {
+    font-family: var(--font-display);
+    font-weight: var(--wordmark-weight);
+    letter-spacing: var(--wordmark-tracking);
+    text-transform: var(--wordmark-case);
+  }
+  .overlay {
+    background-color: rgb(var(--panel) / 0.94);
+    border: 1px solid rgb(var(--line));
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-overlay);
+  }
+}
+
+@layer utilities {
+  /* Code must show exactly what is in the file: no "->" → arrow ligatures. */
+  .font-mono {
+    font-variant-ligatures: none;
+  }
+  .tnum {
+    font-variant-numeric: tabular-nums;
+  }
+  .scrollbar-thin {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(var(--line-strong)) transparent;
+  }
+}
+
+/* Solid row tints for the code views (the sticky gutter inherits them). */
+@layer components {
+  .row {
+    background-color: rgb(var(--sunken));
+  }
+  .row:hover {
+    background-color: color-mix(in srgb, rgb(var(--hover)) 75%, rgb(var(--sunken)));
+  }
+  .row-sel,
+  .row-sel:hover {
+    background-color: color-mix(in srgb, rgb(var(--select)) 15%, rgb(var(--sunken)));
+  }
+  .row-sel > div:first-child {
+    box-shadow: inset 2px 0 0 rgb(var(--select));
+  }
+  .row-err {
+    background-color: color-mix(in srgb, rgb(var(--bad)) 8%, rgb(var(--sunken)));
+  }
+  .row-warn {
+    background-color: color-mix(in srgb, rgb(var(--warn)) 7%, rgb(var(--sunken)));
+  }
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgb(var(--line-strong));
+  border-radius: 8px;
+  border: 3px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgb(var(--faint));
+  background-clip: content-box;
+}
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
