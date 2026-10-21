@@ -161,7 +161,10 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         }
         if kind not in starts:
             raise SessionError(422, f"unknown dialog kind {kind!r}")
-        return {"path": desktop.dialog(kind, starts[kind])}
+        try:
+            return {"path": desktop.dialog(kind, starts[kind])}
+        except Exception as exc:  # a native dialog failure must read as a reason, not "Internal Server Error"
+            raise SessionError(500, f"the file dialog could not open: {exc}") from exc
 
     @app.post("/api/reveal")
     def reveal(body: dict = Body(...)):

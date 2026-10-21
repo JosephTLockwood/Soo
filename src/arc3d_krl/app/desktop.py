@@ -6,8 +6,10 @@ import os
 import subprocess
 from pathlib import Path
 
-_GCODE_TYPES = ("G-code (*.gcode;*.nc;*.ngc;*.tap;*.txt)", "All files (*.*)")
-_CONFIG_TYPES = ("ARC3D config (*.toml)", "All files (*.*)")
+_GCODE_TYPES = ("Toolpath files (*.gcode;*.nc;*.ngc;*.tap;*.txt)", "All files (*.*)")
+_CONFIG_TYPES = ("Soo cell config (*.toml)", "All files (*.*)")
+# pywebview only accepts letters, digits and spaces in a filter description (no "G-code").
+FILE_FILTERS = {"open_gcode": _GCODE_TYPES, "open_config": _CONFIG_TYPES, "save_config": _CONFIG_TYPES}
 
 
 class WebviewDesktop:

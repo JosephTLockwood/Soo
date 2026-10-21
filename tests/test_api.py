@@ -325,3 +325,23 @@ def test_served_notes_can_be_sent_back(client):
         body = {"status": s["status"], "values": s["values"], "note": s["note"]}
         r = client.put(f"/api/config/sections/{s['name']}", json=body, headers=H)
         assert r.status_code == 200, (s["name"], r.json())
+
+
+def test_dialog_failure_is_reported_readably():
+    class BrokenDesktop(FakeDesktop):
+        def dialog(self, kind, start_dir):
+            raise ValueError("bad filter")
+
+    c = TestClient(create_app(Session(settings_path=None), TOKEN, BrokenDesktop()))
+    r = c.post("/api/dialog", json={"kind": "open_gcode"}, headers=H)
+    assert r.status_code == 500 and "file dialog could not open: bad filter" in r.json()["detail"]
+
+
+def test_file_dialog_filters_are_valid_for_pywebview():
+    """pywebview rejects some filter descriptions (e.g. 'G-code' with a hyphen) at runtime."""
+    util = pytest.importorskip("webview.util")
+    from arc3d_krl.app.desktop import FILE_FILTERS
+
+    for kind, filters in FILE_FILTERS.items():
+        for f in filters:
+            util.parse_file_type(f)  # raises ValueError if pywebview would refuse it
