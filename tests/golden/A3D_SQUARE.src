@@ -15,7 +15,7 @@ DEF A3D_SQUARE( )
 ; Source : square.gcode
 ;          sha256 c8bb5d1183bc9d8180951e643424651bb70d07546336d1f4164574beb6c62cc8
 ; Config : mock_cell.toml
-;          sha256 3a5bca2e88ae3e709beb441581f06f6387577df43232c430590f235ff34601cd
+;          sha256 dece9752d407f892b11563b78bdb2cf8491b3e83601fe8b974cf3d0e2966a391
 ; By     : arc3d-krl 0.2.0 at 2000-01-01T00:00:00+00:00
 ; Beads 1, moves 7, weld 160.0 mm, travel 8.0 mm (travel excludes the unplanned approach)
 ; Trailing ';Lnn' on each LIN = source line in the G-code file.

@@ -49,7 +49,7 @@ Record answers in `config/cell.toml` with `status = "verified"`, plus who verifi
 ## 5. Cell & validation
 - [ ] Does the KR C5 run **KSS 8.x** (KUKA System Software) or **iiQKA.OS2**? The KRL dialect and the right simulator depend on it. **[blocks production]**
 - [ ] **iiQWorks.Sim** (available to us): which edition, Basic or Advanced? Is the **Virtual Robot Controller (VRC)** add-on licensed? Can it load our exported `.src/.dat`, and for which controller OS?
-- [ ] Read the KR 6 R1840-2 arc HW kinematics and joint limits from iiQWorks.Sim's robot model, and compare with the CAD-measured values in `docs/cell_cad_findings.md` §8.
+- [x] ~~Robot kinematics, motion ranges and speeds~~: confirmed by the KUKA datasheet 0000-355-822 V3.1 (see `docs/cell_cad_findings.md` §9). Still needed: the controller's **software** limits ($SOFTN_END / $SOFTP_END).
 - [ ] Bead width and layer height for our weld settings (used by the as-built collision check), at least nominal.
 
 Step-by-step for turning the mock config into the real one: `docs/MAKING_CONFIG_REAL.md`.

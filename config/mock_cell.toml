@@ -89,19 +89,22 @@ interface = "mock"
 
 [robot]
 status = "mock"
-note = """NOMINAL FROM CAD, NOT VERIFIED (docs/cell_cad_findings.md section 8): joint axes measured on
-the robot model in Cell_ASM.step (home pose). Not checked against the KUKA datasheet or the
-controller's machine data. Joint limits from a public listing, not the controller's software limits."""
+note = """Dimensions measured from the cell CAD (docs/cell_cad_findings.md section 8) and confirmed by
+the KUKA datasheet's workspace drawing (425/170/810/210/837/80 mm). Joint limits and speeds from the
+KUKA datasheet 0000-355-822 V3.1 (11.04.2023). Still MOCK: confirm the controller's software limits
+($SOFTN_END/$SOFTP_END), which may be tighter, and that this is the installed robot."""
 name = "KR 6 R1840-2 arc HW"
-source = "Measured from Cell_ASM.step robot model (home pose); reach cross-check 1842.9 vs KUKA 1843 mm; joint limits from public listing; NOT VERIFIED against KUKA datasheet or controller machine data"
+source = "Dims: Cell_ASM.step robot model, matching KUKA datasheet 0000-355-822 V3.1 workspace drawing; limits and speeds: same datasheet (mechanical ranges). NOT VERIFIED against the controller software limits"
 # mm. a3 = A4 axis 210 above the A3 axis at home. Home: A3 axis (170, 0, 1235), wrist centre
 # (1007, 0, 1445), flange face centre (1087, 0, 1445) with normal +X.
 dims = { d1 = 425.0, a1 = 170.0, a2 = 810.0, a3 = 210.0, d4 = 837.0, d6 = 80.0 }
-joint_limits_deg = [[-170, 170], [-195, 40], [-115, 150], [-185, 185], [-120, 120], [-350, 350]]
+# KUKA datasheet 0000-355-822 V3.1 motion ranges.
+joint_limits_deg = [[-170, 170], [-185, 65], [-119, 181], [-165, 165], [-115, 140], [-350, 350]]
 # The CAD model's pose. The check starts from the configuration nearest this, with A5 = 45
 # instead of 0 (A5 = 0 is the wrist singularity, where the wrist configuration is undefined).
 home_joints = [0, -90, 90, 0, 0, 0]
-# max_speed_deg_s = [?, ?, ?, ?, ?, ?]   # unknown: the joint speed check does not run
+# KUKA datasheet: speed with rated payload, deg/s.
+max_speed_deg_s = [220, 210, 270, 430, 430, 628]
 wrist_singularity_deg = 1.0    # |A5| below this is an error
 wrist_warning_deg = 5.0        # |A5| below this is a warning
 # Collision capsule radii about each link axis: envelope radii from the CAD (p95), deliberately

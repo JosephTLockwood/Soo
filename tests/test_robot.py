@@ -1,4 +1,5 @@
 import json
+import re
 import time
 
 import numpy as np
@@ -233,10 +234,8 @@ def test_unreachable_with_unknown_model_does_not_block():
 
 def test_joint_limit():
     limits = "[[-10, 10], [-195, 40], [-115, 150], [-185, 185], [-120, 120], [-350, 350]]"
-    text = mock_with_robot().raw_text.replace(
-        "joint_limits_deg = [[-170, 170], [-195, 40], [-115, 150], [-185, 185], [-120, 120], [-350, 350]]",
-        f"joint_limits_deg = {limits}",
-    )
+    text = re.sub(r"(?m)^joint_limits_deg = .*$", f"joint_limits_deg = {limits}", mock_with_robot().raw_text)
+    assert f"joint_limits_deg = {limits}" in text
     v = analyze(SQUARE.read_text(encoding="utf-8"), parse_config(text), None, "square.gcode", None)
     lim = issues(v, "joint_limit")
     assert lim and v["stage_failed"] == "robot"
@@ -400,8 +399,8 @@ def test_cell_section_validation(boxes):
 def test_mock_config_has_the_nominal_cad_robot(mock_cfg):
     m = mock_cfg.robot()
     assert m.status.value == "mock" and m.name == "KR 6 R1840-2 arc HW" and "NOT VERIFIED" in m.source
-    assert m.joint_limits_deg == ((-170, 170), (-195, 40), (-115, 150), (-185, 185), (-120, 120), (-350, 350))
-    assert m.max_speed_deg_s is None and m.home_joints == (0, -90, 90, 0, 0, 0)
+    assert m.joint_limits_deg == ((-170, 170), (-185, 65), (-119, 181), (-165, 165), (-115, 140), (-350, 350))  # KUKA datasheet
+    assert m.max_speed_deg_s == (220, 210, 270, 430, 430, 628) and m.home_joints == (0, -90, 90, 0, 0, 0)  # KUKA datasheet
     # CAD cross-check: home pose -> A3 axis (170, 0, 1235), wrist (1007, 0, 1445),
     # flange face (1087, 0, 1445) with normal +X.
     fk = forward(m.dims, [0, -90, 90, 0, 0, 0])

@@ -265,3 +265,28 @@ Notes:
 3. The A4 and A6 angles in the model are undetermined: A4 is 0 or 180, and A6 is unknown.
 4. Body6, Body7 and Body9 are unidentified base accessories. They matter for collision, not kinematics.
 5. Tolerance is ±0.5 mm from the grouping, and the CAD is nominal. The real robot has calibration offsets that this model does not capture.
+
+
+## 9. Confirmation from the KUKA datasheet (added 2026-10-21)
+
+KUKA's datasheet for the **KR 6 R1840-2 arc HW**, document **0000-355-822 V3.1 (11.04.2023)**, is
+for article 355822, the robot named in the brief. Its workspace drawing labels the arm dimensions
+425, 170, 810, 210, 837 and 80 mm: exactly d1, a1, a2, a3, d4 and d6 as measured from the CAD in §8.
+
+The same datasheet gives the motion ranges and speeds now used in `config/mock_cell.toml`:
+
+| Axis | Motion range | Speed (rated payload) |
+|---|---|---|
+| A1 | ±170° | 220 °/s |
+| A2 | −185° / +65° | 210 °/s |
+| A3 | −119° / +181° | 270 °/s |
+| A4 | ±165° | 430 °/s |
+| A5 | −115° / +140° | 430 °/s |
+| A6 | ±350° | 628 °/s |
+
+The joint limits used earlier (A2 −195/+40, A3 −115/+150, A4 ±185, A5 ±120) came from a reseller
+listing and were wrong. Other datasheet facts: rated payload 6 kg (max 12.6 kg with reduced load
+distances), repeatability ±0.04 mm, footprint 333.5 × 307 mm, approx. 175 kg, KR C5.
+
+Still to confirm on the controller: the **software** limits ($SOFTN_END / $SOFTP_END), which may be
+tighter than these mechanical ranges, and that the installed robot is this article.
