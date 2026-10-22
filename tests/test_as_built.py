@@ -163,3 +163,20 @@ def test_runs_split_when_a_different_bead_is_hit(mock_cfg):
     )
     hits = _issues(_run(mock_cfg, body))
     assert [(i["line"], i["bead"], "last_line" in i) for i in hits] == [(17, 1, False), (18, 2, False)]
+
+
+@pytest.mark.parametrize("b", [1.0, 12.0, 45.0])
+def test_torch_lying_in_the_part_is_rejected_fast(b):
+    """A torch tilted almost sideways drags through the part on every move. The check must stay
+    fast (it took minutes when one grid was sized for the forearm) and still fail loudly."""
+    import re
+    import time
+
+    from conftest import MOCK_CONFIG, ROOT
+
+    text = re.sub(r"(?m)^(\[orientation\][\s\S]*?^)b = [-0-9.]+", lambda m: m.group(1) + f"b = {b}", MOCK_CONFIG.read_text(encoding="utf-8"), count=1)
+    t0 = time.perf_counter()
+    v = analyze((ROOT / "examples" / "round_tube.gcode").read_text(encoding="utf-8"), parse_config(text), None, "rt", None)
+    assert time.perf_counter() - t0 < 10.0
+    assert not v["ok"] and v["stage_failed"] == "robot"
+    assert "ROBOT_COLLISION" in {d["code"] for d in v["diagnostics"]}

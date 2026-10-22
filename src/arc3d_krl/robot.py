@@ -37,6 +37,7 @@ through a uniform grid, so a large program stays fast.
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -64,6 +65,12 @@ AS_BUILT_JOIN_MM = 10.0  # a travel move's TCP may touch material this close to 
 AS_BUILT_STEP_MM = 2.0  # point spacing along links for the as-built check
 AS_BUILT_TCP_STEP_MM = 1.0  # point spacing along travel moves
 MAX_GRID_PAIRS = 2_000_000  # point/segment pairs evaluated per batch (memory bound)
+# The as-built check runs in chunks of samples along the path and stops early once the answer
+# is clear (the program already fails) or it runs too long; either way it says so with an error.
+AS_BUILT_CHUNK = 256  # samples per chunk
+AS_BUILT_STEP_PER_RADIUS = 10.0  # link point spacing is at most radius / this
+AS_BUILT_MAX_COLLIDING_MOVES = 10
+AS_BUILT_TIME_BUDGET_S = 20.0
 JOINT_FLIP_DEG = 90.0  # a joint moving more than this between samples <= 5 mm apart is a flip
 DEFAULT_REFERENCE = (0.0, -90.0, 90.0, 0.0, 45.0, 0.0)
 _UNWRAP = [0, 1, 3, 5]  # joints whose IK value is an angle modulo 360 (a list: numpy fancy index)
@@ -796,15 +803,26 @@ class _Checker:
         rot, off = _frame_matrix(self.to_work)
         pts = fk.points @ rot.T + off
         everywhere = np.ones(len(pts), dtype=bool)
-        segments = [
-            ("forearm", pts[:, 2], pts[:, 3], radius.get("forearm", 0.0), everywhere),
+        # Torch first: it is closest to the part, so collisions show up (and stop the check) early;
+        # the forearm's large envelope makes it the most expensive link, so it goes last.
+        segments = [(n, a @ rot.T + off, b @ rot.T + off, r, ok) for n, a, b, r, ok in self._torch_segments(fk, AS_BUILT_TORCH_TIP_MM)]
+        segments += [
             ("wrist", pts[:, 3], pts[:, 4], radius.get("wrist", 0.0), everywhere),
+            ("forearm", pts[:, 2], pts[:, 3], radius.get("forearm", 0.0), everywhere),
         ]
-        segments += [(n, a @ rot.T + off, b @ rot.T + off, r, ok) for n, a, b, r, ok in self._torch_segments(fk, AS_BUILT_TORCH_TIP_MM)]
-        reach = max(seg[3] for seg in segments) + proc.clearance_mm + AS_BUILT_STEP_MM
-        grid = BeadGrid(
-            self.starts_work[dep], self.ends_work[dep], np.flatnonzero(dep), proc.bead_width_mm, proc.bead_height_mm, reach
-        )
+        grids: dict[float, BeadGrid] = {}
+
+        def grid_for(reach: float) -> BeadGrid:
+            """A grid whose cells suit this query reach: one sized for the forearm's envelope would
+            put the whole part in one cell and compare every point with every bead piece."""
+            key = round(reach, 1)
+            if key not in grids:
+                grids[key] = BeadGrid(
+                    self.starts_work[dep], self.ends_work[dep], np.flatnonzero(dep), proc.bead_width_mm, proc.bead_height_mm, key
+                )
+            return grids[key]
+
+        grid = grid_for(proc.clearance_mm + AS_BUILT_TCP_STEP_MM)  # travel TCP check; also names beads
         # Highest deposited point before each move (the slab top is the programmed path).
         tops = np.where(dep, np.maximum(self.starts_work[:, 2], self.ends_work[:, 2]), -np.inf)
         top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)[:-1]])
@@ -825,22 +843,46 @@ class _Checker:
         hit_bead: dict[int, dict[str, int]] = {}
         hit_text: dict[int, str] = {}
         allowance = f"needs {proc.clearance_mm:g} mm clearance (checked with a {AS_BUILT_STEP_MM / 2:g} mm sampling allowance)"
+        started, stopped = time.perf_counter(), ""
         for link, a, b, r, usable in segments:
-            todo = valid[usable[valid]]
-            if not todo.size:
-                continue
-            limit = r + proc.clearance_mm + AS_BUILT_STEP_MM / 2.0  # half the spacing: never miss a hit
-            thr = top_before[self.move_of[todo]] + limit
-            p, k, _ = band_points(a[todo], b[todo], thr, AS_BUILT_STEP_MM)
-            sample = todo[k]
-            pi, si, dist = grid.nearest_hits(p, self.move_of[sample], np.full(len(p), limit))
-            for i, seg, d in zip(sample[pi], si, dist):
-                gap = d - r  # link surface to bead surface
-                if not hit[i] or gap < closest[i]:
-                    hit[i], closest[i] = True, gap
-                    info[int(i)] = f"{link} comes within {gap:.1f} mm of {bead_text(int(seg))}"
-                    hit_bead[int(i)] = bead_fields(int(seg))
-                    hit_text[int(i)] = bead_text(int(seg))
+            todo_all = valid[usable[valid]]
+            # Points along the link every `step` mm (coarser for fat links), with half the spacing
+            # added to the limit so a hit between two points is never missed.
+            step = max(AS_BUILT_STEP_MM, r / AS_BUILT_STEP_PER_RADIUS)
+            limit = r + proc.clearance_mm + step / 2.0
+            link_grid = grid_for(limit)
+            for c0 in range(0, todo_all.size, AS_BUILT_CHUNK):
+                todo = todo_all[c0 : c0 + AS_BUILT_CHUNK]
+                thr = top_before[self.move_of[todo]] + limit
+                p, k, _ = band_points(a[todo], b[todo], thr, step)
+                sample = todo[k]
+                pi, si, dist = link_grid.nearest_hits(p, self.move_of[sample], np.full(len(p), limit))
+                for i, seg, d in zip(sample[pi], si, dist):
+                    gap = d - r  # link surface to bead surface
+                    if not hit[i] or gap < closest[i]:
+                        hit[i], closest[i] = True, gap
+                        info[int(i)] = f"{link} comes within {gap:.1f} mm of {bead_text(int(seg))}"
+                        hit_bead[int(i)] = bead_fields(int(seg))
+                        hit_text[int(i)] = bead_text(int(seg))
+                colliding = np.unique(self.move_of[hit]).size
+                if colliding >= AS_BUILT_MAX_COLLIDING_MOVES:
+                    stopped = f"after collisions on {colliding} moves"
+                elif time.perf_counter() - started > AS_BUILT_TIME_BUDGET_S:
+                    stopped = f"after {AS_BUILT_TIME_BUDGET_S:g} s"
+                if stopped:
+                    break
+            if stopped:
+                break
+        if stopped:
+            self.failed.add("as_built")
+            self.diags.append(
+                Diagnostic(
+                    Severity.ERROR,
+                    "ROBOT_AS_BUILT_INCOMPLETE",
+                    f"as-built collision check stopped {stopped}: the rest of the path was not checked against "
+                    "the deposited part. Fix the reported collisions (often the torch orientation or tool) and check again",
+                )
+            )
         self._issue(
             "collision",
             Severity.ERROR,

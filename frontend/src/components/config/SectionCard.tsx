@@ -68,6 +68,8 @@ export const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u20
 
 type SaveState = "idle" | "pending" | "saving" | "saved" | "invalid" | "rejected";
 
+const EDIT_IDLE_MS = 1500;
+
 export function SectionCard({ section, open, onToggle }: { section: ConfigSection; open: boolean; onToggle: () => void }) {
   const editor = useMemo(() => editorFor({ name: section.name }), [section.name]);
   const [draft, setDraft] = useState<Draft>(() => mk(section, editor));
@@ -77,6 +79,7 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
   const editing = useRef(false);
   const seq = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>();
+  const pending = useRef<Draft | null>(null);
 
   // Server changes flow into the form unless the user has unsent edits.
   useEffect(() => {
@@ -121,6 +124,15 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
     return r.diagnostics;
   };
 
+  // Typing doesn't re-check on every keystroke ("1", "12", "120"): an edit applies when the
+  // field loses focus, on Enter, or after a pause.
+  const flush = () => {
+    clearTimeout(timer.current);
+    const next = pending.current;
+    pending.current = null;
+    if (next) void send(next);
+  };
+
   const edit = (patch: Partial<Draft>, immediate = false) => {
     const next = { ...draft, ...patch };
     setDraft(next);
@@ -128,8 +140,9 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
     seq.current++;
     setSave("pending");
     clearTimeout(timer.current);
-    if (immediate) void send(next);
-    else timer.current = setTimeout(() => void send(next), 650);
+    pending.current = next;
+    if (immediate) flush();
+    else timer.current = setTimeout(flush, EDIT_IDLE_MS);
   };
 
   const setStatus = (s: Status) => {
@@ -207,7 +220,17 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
             </p>
           )}
           {section.name === "robot" && <RobotLibraryBar section={section} />}
-          <editor.Render draft={draft.fields} readOnly={locked} errors={parsed.errors} onChange={(f) => edit({ fields: f })} />
+          <div
+            onBlur={flush}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") {
+                e.preventDefault();
+                flush();
+              }
+            }}
+          >
+            <editor.Render draft={draft.fields} readOnly={locked} errors={parsed.errors} onChange={(f) => edit({ fields: f })} />
+          </div>
           <div>
             <label className="mb-1 block text-xs font-medium text-muted" htmlFor={`note-${section.name}`}>
               Note
@@ -218,6 +241,7 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
               value={draft.note}
               // notes end up in KRL comments: one line, no control characters (the back end rejects them)
               onChange={(e) => edit({ note: e.target.value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ") })}
+              onBlur={flush}
               placeholder="Where the values came from"
               className="text-xs leading-relaxed"
             />
