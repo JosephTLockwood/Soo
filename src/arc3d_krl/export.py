@@ -18,7 +18,7 @@ from enum import Enum
 from pathlib import Path
 
 from . import __version__
-from .config import PRODUCTION_SECTIONS, CellConfig, Status, load_config
+from .config import PRODUCTION_SECTIONS, CellConfig, Status, load_config, write_config_text
 from .diagnostics import ConversionError, Diagnostic
 from .krl import OUTPUT_CLASS, HeaderInfo, KrlOutput, default_name, emit_mock, validate_name
 from .plan import Plan, check_mock_config, estimate_time_s, plan
@@ -171,7 +171,8 @@ def convert_text(
     files["config_used"] = target / f"{name}_config_used.toml"
     files["report_json"].write_text(json.dumps(report, indent=2), encoding="utf-8")
     files["report_md"].write_text(render_report_md(report), encoding="utf-8")
-    files["config_used"].write_text(cfg.raw_text, encoding="utf-8")
+    # byte for byte, so its sha256 is the one in the KRL header and the report
+    write_config_text(files["config_used"], cfg.raw_text)
     return ExportResult(mode, name, target, files, krl, report)
 
 

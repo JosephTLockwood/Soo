@@ -19,10 +19,10 @@ from pathlib import Path
 from typing import Any
 
 from .. import packs, robots
-from ..analysis import analyze
+from ..analysis import analyze, failed_view
 from ..robot import preview as robot_preview
-from ..config import PRODUCTION_SECTIONS, CellConfig, Status, parse_config
-from ..diagnostics import ConversionError, Diagnostic
+from ..config import PRODUCTION_SECTIONS, CellConfig, Status, parse_config, read_config_text, write_config_text
+from ..diagnostics import ConversionError, Diagnostic, Severity
 from ..plan import MOCK_REQUIRED
 from . import toml_writer
 
@@ -51,6 +51,8 @@ GCODE_DEFAULTS = {"assume_mm_if_no_units": False, "arc_chord_tolerance_mm": 0.05
 KRL_DEFAULTS = {"max_motions_per_module": 5000}
 _META_KEYS = ("status", "note", "verified_by", "verified_on")
 _MAX_TEXT = 500
+MAX_CONFIG_BYTES = 5_000_000
+MAX_GCODE_BYTES = 200 * 1024 * 1024  # the front end refuses larger files too
 
 
 def _clean_text(field: str, value: Any, max_len: int = _MAX_TEXT) -> str:
@@ -109,14 +111,26 @@ class Session:
 
         self.config_path: Path | None = None
         self.config_dirty = False
+        # Shown with the config's own warnings: why the last config was not reopened.
+        self.notices: list[Diagnostic] = []
         last = self.settings.get("last_config")
-        try:
-            if last and Path(last).is_file():
+        if isinstance(last, str) and last:
+            try:
                 self.open_config(last)
                 return
-        except SessionError:
-            pass
-        self._set_config_text((resource_root() / "config" / "mock_cell.toml").read_text(encoding="utf-8"), None)
+            except Exception as exc:  # whatever is wrong with that file, the app must still start
+                why = exc.detail if isinstance(exc, SessionError) else f"{type(exc).__name__}: {exc}"
+                if isinstance(exc, SessionError) and exc.diagnostics:
+                    why += ": " + "; ".join(d.message for d in exc.diagnostics[:3])
+                self.notices.append(
+                    Diagnostic(
+                        Severity.WARNING,
+                        "CFG_LAST_NOT_OPENED",
+                        f"the last config ({last}) could not be reopened ({why[:300]}); the built-in mock "
+                        "example is loaded instead",
+                    )
+                )
+        self._set_config_text(read_config_text(resource_root() / "config" / "mock_cell.toml"), None)
 
     # --- settings ------------------------------------------------------------
     def _load_settings(self) -> dict[str, Any]:
@@ -150,9 +164,18 @@ class Session:
         p = Path(path)
         if not p.is_file():
             raise SessionError(404, f"config file not found: {p}")
+        if p.stat().st_size > MAX_CONFIG_BYTES:
+            raise SessionError(422, f"{p.name} is {p.stat().st_size / 1e6:.1f} MB; a cell config is a few kB. Is it the right file?")
+        try:
+            text = read_config_text(p)
+        except ConversionError as exc:
+            raise SessionError(422, "config does not validate", exc.diagnostics) from exc
+        except OSError as exc:
+            raise SessionError(422, f"could not read {p}: {exc}") from exc
         with self.lock:
-            self._set_config_text(p.read_text(encoding="utf-8"), p)
+            self._set_config_text(text, p)
             self.config_dirty = False
+            self.notices = []
             self.remember(last_config=str(p))
 
     def _apply_data(self, data: dict[str, Any]) -> None:
@@ -217,6 +240,8 @@ class Session:
             data = copy.deepcopy(self.cfg.data)
             for group, defaults in (("gcode", GCODE_DEFAULTS), ("krl", KRL_DEFAULTS)):
                 incoming = body.get(group) or {}
+                if not isinstance(incoming, dict):
+                    raise SessionError(422, f"'{group}' must be an object of settings")
                 unknown = [k for k in incoming if k not in defaults]
                 if unknown:
                     raise SessionError(422, f"unknown [{group}] setting(s): {', '.join(unknown)}")
@@ -226,13 +251,21 @@ class Session:
 
     def save_config(self, path: str | None) -> None:
         with self.lock:
+            if path is not None and not isinstance(path, str):
+                raise SessionError(422, "'path' must be text")
             target = Path(path) if path else self.config_path
             if target is None:
                 raise SessionError(422, "this config has no file yet; choose where to save it")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(self.cfg.raw_text, encoding="utf-8")
+            if target.is_dir():
+                raise SessionError(422, f"{target} is a folder; choose a file name ending in .toml")
+            try:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                write_config_text(target, self.cfg.raw_text)
+            except OSError as exc:
+                raise SessionError(422, f"could not save the config to {target}: {exc.strerror or exc}") from exc
             self._set_config_text(self.cfg.raw_text, target)
             self.config_dirty = False
+            self.notices = []
             self.remember(last_config=str(target))
 
     def config_view(self) -> dict[str, Any]:
@@ -263,7 +296,7 @@ class Session:
             "sections": sections,
             "gcode": {**GCODE_DEFAULTS, **{k: v for k, v in data.get("gcode", {}).items() if k in GCODE_DEFAULTS}},
             "krl": {**KRL_DEFAULTS, **{k: v for k, v in data.get("krl", {}).items() if k in KRL_DEFAULTS}},
-            "diagnostics": [{**d.to_dict(), "stage": "config"} for d in cfg.warnings],
+            "diagnostics": [{**d.to_dict(), "stage": "config"} for d in self.notices + cfg.warnings],
         }
 
     # --- program -------------------------------------------------------------
@@ -271,7 +304,14 @@ class Session:
         p = Path(path)
         if not p.is_file():
             raise SessionError(404, f"G-code file not found: {p}")
-        self.set_program(p.name, _decode(p.read_bytes(), p.name), str(p))
+        try:
+            size = p.stat().st_size
+            if size > MAX_GCODE_BYTES:
+                raise SessionError(422, f"{p.name} is {size / 1e6:.0f} MB; the limit is {MAX_GCODE_BYTES / 1e6:.0f} MB")
+            data = p.read_bytes()
+        except OSError as exc:
+            raise SessionError(422, f"could not read {p}: {exc.strerror or exc}") from exc
+        self.set_program(p.name, _decode(data, p.name), str(p))
         self.remember(last_gcode_dir=str(p.parent))
 
     def set_program(self, name: str, text: str, path: str | None = None) -> None:
@@ -290,7 +330,8 @@ class Session:
             try:
                 view = analyze(self.program.text, self.cfg, None, self.program.name, self.program.path)
             except Exception as exc:  # analyze() must not raise; never let one file break the session
-                view = _failed_view(self.program, f"{type(exc).__name__}: {exc}")
+                view = failed_view(self.program.text, self.program.name, self.program.path,
+                                   f"internal error while analysing: {type(exc).__name__}: {exc}")
             self._program_cache = (key, view)
             return view
 
@@ -378,33 +419,6 @@ class Session:
         note = head + " ".join(str(m["source"]).split())[: _MAX_TEXT - len(head)]
         values = {"boxes": m["cell"]["boxes"], "pack_id": pack_id}
         self.update_section("cell", {"status": Status.MOCK.value, "values": values, "note": note})
-
-
-def _failed_view(program: Program, reason: str) -> dict[str, Any]:
-    """A ProgramView for an internal failure: nothing drawn, export blocked, reason shown."""
-    text = program.text
-    return {
-        "name": program.name,
-        "path": program.path,
-        "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        "text": text,
-        "line_count": len(text.splitlines()),
-        "ok": False,
-        "stage_failed": "gcode",
-        "diagnostics": [
-            {"severity": "error", "code": "INTERNAL", "message": f"internal error while analysing: {reason}",
-             "line": None, "text": None, "stage": "gcode"}
-        ],
-        "moves": [],
-        "events": [],
-        "layers": [],
-        "stats": {"moves": 0, "beads": 0, "layers": 0, "weld_length_mm": 0.0, "travel_length_mm": 0.0, "est_time_s": None},
-        "bounds": None,
-        "scene": {"work_volume": None, "robot_base_in_work": None, "torch_axis_in_work": None},
-        "krl": None,
-        "checks": {},
-        "production_blockers": [],
-    }
 
 
 def _decode(data: bytes, name: str) -> str:

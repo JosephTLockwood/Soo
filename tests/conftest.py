@@ -60,6 +60,17 @@ def _isolated_user_data(monkeypatch, _user_data):
     monkeypatch.setattr(robots, "_custom", None)
 
 
+@pytest.fixture(autouse=True)
+def _fresh_toolpath_cache():
+    """analysis reuses the last toolpath; tests that patch the G-code stage must not get another
+    test's cached one."""
+    from arc3d_krl import analysis
+
+    analysis._TOOLPATH_CACHE.clear()
+    yield
+    analysis._TOOLPATH_CACHE.clear()
+
+
 @pytest.fixture
 def mock_cfg():
     """The mock cell as most tests were written for it: straight placeholder torch, A = 0.

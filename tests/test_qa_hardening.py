@@ -222,3 +222,130 @@ def test_overlong_path_is_a_robot_error_not_a_memory_blowup(monkeypatch):
     assert not v["ok"] and v["stage_failed"] == "robot" and "ROBOT_PATH_TOO_LONG" in _codes(v)
     assert v["robot"]["status"] == "not_checked" and v["krl"] is None
     assert v["checks"]["reachability"].startswith("NOT CHECKED (the path is too long")
+
+
+# --- Files and the session --------------------------------------------------------------------
+
+import hashlib  # noqa: E402
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from arc3d_krl.app.server import create_app  # noqa: E402
+from arc3d_krl.app.session import Session  # noqa: E402
+
+from conftest import SQUARE  # noqa: E402
+
+TOKEN = "t"
+H = {"X-Arc3d-Token": TOKEN}
+
+
+def _client(tmp_path, settings=None):
+    sp = tmp_path / "settings.json"
+    if settings is not None:
+        sp.write_text(json.dumps(settings), encoding="utf-8")
+    session = Session(settings_path=sp)
+    return TestClient(create_app(session, TOKEN), raise_server_exceptions=False), session
+
+
+def test_inf_coordinate_no_longer_breaks_every_response(tmp_path):
+    c, _ = _client(tmp_path)
+    r = c.post("/api/program/text", json={"name": "a.gcode", "text": HEADER + "G0 X" + "9" * 400 + " Y0 Z5\n"}, headers=H)
+    assert r.status_code == 200 and "LEX_NUMBER_RANGE" in _codes(r.json()["program"])
+    assert c.get("/api/session", headers=H).status_code == 200
+
+
+def test_saved_config_and_config_used_hash_match_the_header(tmp_path):
+    # Path.write_text turned LF into CRLF on Windows: the file's sha256 was not the one in the
+    # KRL header / report, breaking traceability.
+    c, s = _client(tmp_path)
+    assert c.post("/api/config/save", json={"path": str(tmp_path / "c.toml")}, headers=H).status_code == 200
+    on_disk = (tmp_path / "c.toml").read_bytes()
+    assert hashlib.sha256(on_disk).hexdigest() == s.cfg.sha256 and b"\r\n" not in on_disk
+    c.post("/api/program/text", json={"name": "sq.gcode", "text": SQUARE.read_text(encoding="utf-8")}, headers=H)
+    r = c.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path / "out")}, headers=H)
+    assert r.status_code == 200
+    used = next((tmp_path / "out").rglob("*_config_used.toml")).read_bytes()
+    src = next((tmp_path / "out").rglob("A3D_SQ*.src")).read_text(encoding="utf-8")
+    header_sha = [ln for ln in src.splitlines() if "sha256" in ln][1].split()[-1]
+    assert header_sha == hashlib.sha256(used).hexdigest() == r.json()["report"]["config"]["sha256"]
+
+
+def test_crlf_config_keeps_its_bytes_and_hash(tmp_path):
+    crlf = MOCK_CONFIG.read_bytes().replace(b"\n", b"\r\n")
+    (tmp_path / "crlf.toml").write_bytes(crlf)
+    c, s = _client(tmp_path)
+    assert c.post("/api/config/open", json={"path": str(tmp_path / "crlf.toml")}, headers=H).status_code == 200
+    assert s.cfg.sha256 == hashlib.sha256(crlf).hexdigest()
+
+
+def test_config_with_a_byte_order_mark_opens(tmp_path):
+    (tmp_path / "bom.toml").write_bytes(b"\xef\xbb\xbf" + MOCK_CONFIG.read_bytes())
+    c, _ = _client(tmp_path)
+    assert c.post("/api/config/open", json={"path": str(tmp_path / "bom.toml")}, headers=H).status_code == 200
+
+
+@pytest.mark.parametrize("data, hint", [(b"\xff\xfe[\x00m\x00", "UTF-16"), (b"\x00\x01\x02\xff" * 10, "UTF-8")])
+def test_non_utf8_config_is_a_clear_422(tmp_path, data, hint):
+    (tmp_path / "bad.toml").write_bytes(data)
+    c, _ = _client(tmp_path)
+    r = c.post("/api/config/open", json={"path": str(tmp_path / "bad.toml")}, headers=H)
+    assert r.status_code == 422 and hint in r.json()["diagnostics"][0]["message"]
+
+
+def test_app_starts_when_the_last_config_is_unreadable(tmp_path):
+    # Startup crashed (UnicodeDecodeError) when settings.json pointed at a non-UTF-8 config.
+    (tmp_path / "bad.toml").write_bytes(b"\xff\xfe[\x00m\x00")
+    c, s = _client(tmp_path, {"last_config": str(tmp_path / "bad.toml")})
+    cfg = c.get("/api/session", headers=H).json()["config"]
+    assert cfg["path"] is None  # the built-in mock example
+    (notice,) = [d for d in cfg["diagnostics"] if d["code"] == "CFG_LAST_NOT_OPENED"]
+    assert notice["severity"] == "warning" and "bad.toml" in notice["message"] and "UTF-16" in notice["message"]
+
+
+@pytest.mark.parametrize("last", [123, ["x"], "", "C:/does/not/exist.toml"])
+def test_odd_settings_values_do_not_stop_startup(tmp_path, last):
+    c, _ = _client(tmp_path, {"last_config": last})
+    assert c.get("/api/session", headers=H).status_code == 200
+
+
+def test_saving_onto_a_folder_or_bad_path_is_a_422(tmp_path):
+    c, _ = _client(tmp_path)
+    r = c.post("/api/config/save", json={"path": str(tmp_path)}, headers=H)
+    assert r.status_code == 422 and "folder" in r.json()["detail"]
+    r = c.post("/api/config/save", json={"path": 5}, headers=H)
+    assert r.status_code == 422
+    r = c.post("/api/config/save", json={"path": "Z:\\x00bad\c.toml"}, headers=H)
+    assert r.status_code == 422
+
+
+@pytest.mark.parametrize("body", [{"gcode": [{"a": 1}]}, {"gcode": "abc"}, {"krl": 5}])
+def test_malformed_settings_bodies_are_422(tmp_path, body):
+    c, _ = _client(tmp_path)
+    r = c.put("/api/config/settings", json=body, headers=H)
+    assert r.status_code == 422 and "must be an object" in r.json()["detail"]
+
+
+def test_internal_failure_view_is_complete(tmp_path, monkeypatch):
+    from arc3d_krl.app import session as session_mod
+
+    def boom(*a, **kw):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(session_mod, "analyze", boom)
+    c, _ = _client(tmp_path)
+    r = c.post("/api/program/text", json={"name": "sq.gcode", "text": SQUARE.read_text(encoding="utf-8")}, headers=H)
+    p = r.json()["program"]
+    assert r.status_code == 200 and not p["ok"] and p["robot"]["status"] == "not_checked"
+    assert p["production_blockers"] and all(v.startswith("NOT RUN") for v in p["checks"].values())
+    assert "boom" in p["diagnostics"][0]["message"]
+
+
+def test_toolpath_cache_follows_markers_and_gcode_settings():
+    text = HEADER + "G1 Z1 F600\nM100\nG1 X40 F600\nM101\nG0 Z5\n"
+    assert analyze(text, CFG, None, "a.gcode")["ok"]
+    other = _variant(('deposit_on = "M100"', 'deposit_on = "M110"'))
+    assert "GC_UNSUPPORTED_M" in _codes(analyze(text, other, None, "a.gcode"))
+    no_units = text.replace("G21\n", "")
+    assert "GC_NO_UNITS" in _codes(analyze(no_units, CFG, None, "a.gcode"))
+    assume = _variant(("assume_mm_if_no_units = false", "assume_mm_if_no_units = true"))
+    assert analyze(no_units, assume, None, "a.gcode")["ok"]

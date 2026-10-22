@@ -59,18 +59,28 @@ def analyze(
     try:
         return _analyze(text, cfg, config_error, name, path)
     except Exception as exc:  # last resort: the view itself could not be built
-        sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
-        return {
-            "name": name, "path": path, "sha256": sha, "text": text, "line_count": len(split_lines(text)),
-            "ok": False, "stage_failed": "plan",
-            "diagnostics": [{**_internal("analysis", exc).to_dict(), "stage": "plan"}],
-            "moves": [], "events": [], "layers": [],
-            "stats": {"moves": 0, "beads": 0, "layers": 0, "weld_length_mm": 0.0, "travel_length_mm": 0.0,
-                      "est_time_s": None},
-            "bounds": None, "scene": {"work_volume": None, "robot_base_in_work": None, "torch_axis_in_work": None},
-            "krl": None, "checks": {}, "production_blockers": list(NOT_IMPLEMENTED_BLOCKERS),
-            "robot": not_checked(None, "internal error").view,
-        }  # fmt: skip
+        return failed_view(text, name, path, _internal("analysis", exc).message)
+
+
+def failed_view(text: str, name: str, path: str | None, message: str) -> dict[str, Any]:
+    """A complete ProgramView for an internal failure: nothing drawn, export blocked, the reason shown."""
+    sha = hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()
+    not_run = "NOT RUN (internal error)"
+    return {
+        "name": name, "path": path, "sha256": sha, "text": text, "line_count": len(split_lines(text)),
+        "ok": False, "stage_failed": "plan",
+        "diagnostics": [{"severity": "error", "code": "INTERNAL", "message": message, "line": None, "text": None,
+                         "stage": "plan"}],
+        "moves": [], "events": [], "layers": [],
+        "stats": {"moves": 0, "beads": 0, "layers": 0, "weld_length_mm": 0.0, "travel_length_mm": 0.0,
+                  "est_time_s": None},
+        "bounds": None, "scene": {"work_volume": None, "robot_base_in_work": None, "torch_axis_in_work": None},
+        "krl": None,
+        "checks": {k: not_run for k in ("gcode_parse", "speed_limits", "work_volume", "reachability", "singularities",
+                                        "collisions", "as_built_collisions", "joint_speed")},
+        "production_blockers": ["the program could not be analysed (internal error)", *NOT_IMPLEMENTED_BLOCKERS],
+        "robot": not_checked(None, "internal error").view,
+    }  # fmt: skip
 
 
 def _analyze(

@@ -323,10 +323,36 @@ _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
 }
 
 
+def read_config_text(path: Path | str) -> str:
+    """A config file's text exactly as stored (line endings kept, so the sha256 written into the
+    KRL header matches the file), minus a UTF-8 byte order mark (Notepad writes one). Raises
+    ConversionError(stage='config') if it is not UTF-8 text."""
+    data = Path(path).read_bytes()
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        d = Diagnostics()
+        hint = " (it looks like UTF-16: save it as UTF-8)" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else ""
+        d.error("CFG_ENCODING", f"config is not UTF-8 text (byte {exc.start}){hint}")
+        d.raise_if_errors("config")
+        raise  # unreachable
+
+
+def write_config_text(path: Path | str, text: str) -> None:
+    """Write a config byte for byte (no newline translation, so its sha256 is the one Soo used),
+    via a temporary file, so a failed write never leaves a half-written config behind."""
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.tmp")
+    try:
+        tmp.write_bytes(text.encode("utf-8"))
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def load_config(path: Path | str, diags: Diagnostics | None = None) -> CellConfig:
     path = Path(path)
-    text = path.read_text(encoding="utf-8")
-    return parse_config(text, path, diags)
+    return parse_config(read_config_text(path), path, diags)
 
 
 def parse_config(text: str, path: Path | None = None, diags: Diagnostics | None = None) -> CellConfig:
