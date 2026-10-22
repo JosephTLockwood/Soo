@@ -117,8 +117,9 @@ def test_process_validation(mock_cfg, change):
 
 
 def test_bead_slab_geometry():
-    # One bead along X, top at z=0: width 6, height 2.
-    g = BeadGrid(np.array([[0.0, 0, 0]]), np.array([[10.0, 0, 0]]), np.array([0]), 6.0, 2.0, reach=3.0)
+    # One bead along X, top at z=0: width 6, height 2. Reach 10 keeps it one grid piece, so
+    # segment index 0 is the whole bead (shorter cells split it: test_qa_hardening).
+    g = BeadGrid(np.array([[0.0, 0, 0]]), np.array([[10.0, 0, 0]]), np.array([0]), 6.0, 2.0, reach=10.0)
     seg = np.zeros(5, dtype=int)
     pts = np.array([[5, 0, 1.0], [5, 4, -1.0], [5, 3, 0.0], [12, 0, -1.0], [5, 0, -1.0]])
     assert g.distance(pts, seg) == pytest.approx([1.0, 1.0, np.sqrt(2) - 1, 1.0, -1.0])

@@ -26,6 +26,9 @@ from .toolpath import DepositEvent, DwellEvent, Move, Toolpath, build_toolpath_f
 STAGES = ("config", "gcode", "plan", "robot")
 _SPEED_CODES = {"PLAN_WELD_SPEED", "PLAN_TRAVEL_SPEED"}
 _VOLUME_CODES = {"PLAN_OUT_OF_VOLUME"}
+# The view lists at most this many diagnostics of one code per stage (a file with an error on
+# every line would otherwise send and draw hundreds of thousands); the rest are counted.
+MAX_DIAGNOSTICS_PER_CODE = 200
 
 
 def _r(v: float, nd: int = 4) -> float:
@@ -75,12 +78,16 @@ def _analyze(
 ) -> dict[str, Any]:
     diagnostics: list[dict] = []
     failed: set[str] = set()
+    per_code: dict[tuple[str, str, str], int] = {}  # (stage, code, severity) -> count
 
     def add(items: list[Diagnostic], stage: str) -> None:
         for d in items:
-            diagnostics.append({**d.to_dict(), "stage": stage})
             if d.severity is Severity.ERROR:
                 failed.add(stage)
+            key = (stage, d.code, d.severity.value)
+            per_code[key] = per_code.get(key, 0) + 1
+            if per_code[key] <= MAX_DIAGNOSTICS_PER_CODE:
+                diagnostics.append({**d.to_dict(), "stage": stage})
 
     # --- config ---------------------------------------------------------------
     if config_error:
@@ -98,7 +105,7 @@ def _analyze(
 
     # --- G-code (always, best effort) ------------------------------------------
     try:
-        toolpath = build_toolpath_for(text, cfg, partial=True)
+        toolpath = _toolpath(text, cfg)
         add(toolpath.diagnostics, "gcode")
     except Exception as exc:
         toolpath = Toolpath()
@@ -157,6 +164,14 @@ def _analyze(
         scene = {"work_volume": None, "robot_base_in_work": None, "torch_axis_in_work": None}
         add([_internal("config", exc)], "config")
 
+    for (stage, code, severity), count in per_code.items():
+        if count > MAX_DIAGNOSTICS_PER_CODE:
+            diagnostics.append(
+                {"severity": severity, "code": "DIAGNOSTICS_TRUNCATED", "line": None, "text": None, "stage": stage,
+                 "message": f"{count - MAX_DIAGNOSTICS_PER_CODE:,} more {severity}s [{code}] like the ones above are "
+                            f"not listed ({count:,} in all)"}
+            )  # fmt: skip
+
     stage_failed = next((s for s in STAGES if s in failed), None)
 
     def plan_check(codes: set[str]) -> str:
@@ -197,6 +212,24 @@ def _analyze(
         if cfg is not None
         else ["config could not be loaded", *NOT_IMPLEMENTED_BLOCKERS],
     }
+
+
+# The last toolpath built, keyed on everything it depends on. A config edit re-analyses the
+# program, and most edits (frames, speeds, robot, cell) leave the toolpath as it was; on a
+# large program lexing and interpreting it again is a good part of the time.
+_TOOLPATH_CACHE: dict[tuple, Toolpath] = {}
+
+
+def _toolpath(text: str, cfg: CellConfig | None) -> Toolpath:
+    markers = cfg.markers() if cfg is not None and cfg.section("markers").usable else None
+    settings = (
+        None if cfg is None else (cfg.assume_mm_if_no_units, cfg.arc_chord_tolerance_mm, cfg.dwell_p_units)
+    )
+    key = (hashlib.sha256(text.encode("utf-8")).hexdigest(), len(text), markers, settings)
+    if key not in _TOOLPATH_CACHE:
+        _TOOLPATH_CACHE.clear()
+        _TOOLPATH_CACHE[key] = build_toolpath_for(text, cfg, partial=True)
+    return _TOOLPATH_CACHE[key]
 
 
 def _moves(toolpath: Toolpath, planned: Plan | None) -> list[dict]:

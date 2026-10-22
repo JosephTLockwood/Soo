@@ -56,6 +56,7 @@ from .toolpath import Toolpath
 JOINT_SIGN = np.array([-1.0, 1.0, 1.0, -1.0, 1.0, -1.0])
 
 SAMPLE_MM = 5.0
+MAX_CHECK_SAMPLES = 2_000_000  # beyond this the check would need gigabytes: an error instead
 MAX_SAMPLES_OUT = 20_000
 MAX_ISSUES = 1000
 TORCH_TIP_EXCLUDED_MM = 40.0  # torch within this of the TCP is not checked against [cell]
@@ -65,12 +66,13 @@ AS_BUILT_JOIN_MM = 10.0  # a travel move's TCP may touch material this close to 
 AS_BUILT_STEP_MM = 2.0  # point spacing along links for the as-built check
 AS_BUILT_TCP_STEP_MM = 1.0  # point spacing along travel moves
 MAX_GRID_PAIRS = 2_000_000  # point/segment pairs evaluated per batch (memory bound)
+GRID_CELL_PER_REACH = 1.0  # bead grid cell size / (half the bead width + query reach)
 # The as-built check runs in chunks of samples along the path and stops early once the answer
 # is clear (the program already fails) or it runs too long; either way it says so with an error.
 AS_BUILT_CHUNK = 256  # samples per chunk
 AS_BUILT_STEP_PER_RADIUS = 10.0  # link point spacing is at most radius / this
 AS_BUILT_MAX_COLLIDING_MOVES = 10
-AS_BUILT_TIME_BUDGET_S = 20.0
+AS_BUILT_TIME_BUDGET_S = 10.0
 JOINT_FLIP_DEG = 90.0  # a joint moving more than this between samples <= 5 mm apart is a flip
 DEFAULT_REFERENCE = (0.0, -90.0, 90.0, 0.0, 45.0, 0.0)
 _UNWRAP = [0, 1, 3, 5]  # joints whose IK value is an angle modulo 360 (a list: numpy fancy index)
@@ -273,8 +275,19 @@ class BeadGrid:
 
     def __init__(self, a: np.ndarray, b: np.ndarray, order: np.ndarray, width: float, height: float, reach: float):
         lowered = np.array([0.0, 0.0, height / 2.0])
+        grow = width / 2.0 + reach
+        cell = max(GRID_CELL_PER_REACH * grow, 5.0)
+        # A segment goes into every cell its grown bounding box touches, so a long diagonal bead
+        # would fill a whole square of cells it never comes near (memory, and many needless
+        # point/segment pairs). Collinear pieces no longer than a cell have the same union.
+        n = np.maximum(1, np.ceil(np.linalg.norm(b - a, axis=1) / cell)).astype(np.int64)
+        if (n > 1).any():
+            idx = np.repeat(np.arange(len(a)), n)
+            k = (np.arange(idx.size) - np.repeat(np.cumsum(n) - n, n))[:, None]
+            d = (b - a)[idx]
+            a, b, order = a[idx] + d * (k / n[idx][:, None]), a[idx] + d * ((k + 1) / n[idx][:, None]), order[idx]
         self.a, self.b = a - lowered, b - lowered
-        self.order = order  # program position (move index) that deposited each segment
+        self.order = order  # program position (move index) that deposited each segment (piece)
         self.r, self.half_flat = height / 2.0, (width - height) / 2.0
         d = self.b - self.a
         self.len = np.linalg.norm(d, axis=1)
@@ -284,8 +297,7 @@ class BeadGrid:
         self.v = np.where(nv[:, None] > 1e-9, v / np.maximum(nv, 1e-12)[:, None], [0.0, 1.0, 0.0])
         # Each segment goes into every cell its slab + query reach can touch, so a query
         # only looks at the cell its point is in.
-        grow = self.half_flat + self.r + reach
-        self.cell = max(2.0 * grow, 5.0)
+        self.cell = cell
         lo = np.floor((np.minimum(self.a, self.b) - grow) / self.cell).astype(np.int64)
         hi = np.floor((np.maximum(self.a, self.b) + grow) / self.cell).astype(np.int64)
         span = hi - lo + 1
@@ -525,6 +537,19 @@ def check_path(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> RobotCheck
     model = cfg.robot()
     if not planned.moves:
         return not_checked(cfg, "no motion")
+    samples = 1 + sum(max(1, math.ceil(p.move.length / SAMPLE_MM - 1e-9)) for p in planned.moves[1:])
+    if samples > MAX_CHECK_SAMPLES:
+        check = not_checked(cfg, f"the path is too long to check ({samples:,} samples)")
+        check.diagnostics.append(
+            Diagnostic(
+                Severity.ERROR,
+                "ROBOT_PATH_TOO_LONG",
+                f"the robot check samples every {SAMPLE_MM:g} mm and this path needs {samples:,} samples, more "
+                f"than {MAX_CHECK_SAMPLES:,} ({MAX_CHECK_SAMPLES * SAMPLE_MM / 1e6:g} km of path): it was not "
+                "checked. Split the program, or check [limits] (the work volume allows very long moves)",
+            )
+        )
+        return check
     return _Checker(toolpath, planned, cfg, model).run()
 
 
@@ -896,16 +921,17 @@ class _Checker:
                 )
             return grids[key]
 
-        grid = grid_for(proc.clearance_mm + AS_BUILT_TCP_STEP_MM)  # travel TCP check; also names beads
         # Highest deposited point before each move (the slab top is the programmed path).
         tops = np.where(dep, np.maximum(self.starts_work[:, 2], self.ends_work[:, 2]), -np.inf)
         top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)[:-1]])
 
-        def bead_text(seg: int) -> str:
+        # Grids are built only when a query needs one: usually no link comes near the part, and
+        # building them was most of the check's time. Segment indices are per grid (pieces).
+        def bead_text(grid: BeadGrid, seg: int) -> str:
             m = self.moves[int(grid.order[seg])]
             return f"bead {m.bead} (layer {m.layer}, deposited at G-code L{m.source.line})"
 
-        def bead_fields(seg: int) -> dict[str, int]:
+        def bead_fields(grid: BeadGrid, seg: int) -> dict[str, int]:
             m = self.moves[int(grid.order[seg])]
             return {"bead": int(m.bead), "layer": int(m.layer)}  # type: ignore[arg-type]
 
@@ -924,20 +950,22 @@ class _Checker:
             # added to the limit so a hit between two points is never missed.
             step = max(AS_BUILT_STEP_MM, r / AS_BUILT_STEP_PER_RADIUS)
             limit = r + proc.clearance_mm + step / 2.0
-            link_grid = grid_for(limit)
             for c0 in range(0, todo_all.size, AS_BUILT_CHUNK):
                 todo = todo_all[c0 : c0 + AS_BUILT_CHUNK]
                 thr = top_before[self.move_of[todo]] + limit
                 p, k, _ = band_points(a[todo], b[todo], thr, step)
                 sample = todo[k]
+                if not len(p):
+                    continue
+                link_grid = grid_for(limit)
                 pi, si, dist = link_grid.nearest_hits(p, self.move_of[sample], np.full(len(p), limit))
                 for i, seg, d in zip(sample[pi], si, dist):
                     gap = d - r  # link surface to bead surface
                     if not hit[i] or gap < closest[i]:
                         hit[i], closest[i] = True, gap
-                        info[int(i)] = f"{link} comes within {gap:.1f} mm of {bead_text(int(seg))}"
-                        hit_bead[int(i)] = bead_fields(int(seg))
-                        hit_text[int(i)] = bead_text(int(seg))
+                        info[int(i)] = f"{link} comes within {gap:.1f} mm of {bead_text(link_grid, int(seg))}"
+                        hit_bead[int(i)] = bead_fields(link_grid, int(seg))
+                        hit_text[int(i)] = bead_text(link_grid, int(seg))
                 colliding = np.unique(self.move_of[hit]).size
                 if colliding >= AS_BUILT_MAX_COLLIDING_MOVES:
                     stopped = f"after collisions on {colliding} moves"
@@ -947,16 +975,6 @@ class _Checker:
                     break
             if stopped:
                 break
-        if stopped:
-            self.failed.add("as_built")
-            self.diags.append(
-                Diagnostic(
-                    Severity.ERROR,
-                    "ROBOT_AS_BUILT_INCOMPLETE",
-                    f"as-built collision check stopped {stopped}: the rest of the path was not checked against "
-                    "the deposited part. Fix the reported collisions (often the torch orientation or tool) and check again",
-                )
-            )
         self._issue(
             "collision",
             Severity.ERROR,
@@ -966,29 +984,32 @@ class _Checker:
             extra=hit_bead.__getitem__,
         )
 
-        # The TCP of travel moves (the first move starts at the unknown pose: skipped).
+        # The TCP of travel moves (the first move starts at the unknown pose: skipped), in chunks
+        # of moves under the same budget and early stop as the links.
         travel = np.flatnonzero(~np.array([m.deposit for m in self.moves]) & (np.arange(len(self.moves)) > 0))
         travel = travel[top_before[travel] > -np.inf]
         tcp_hit = np.zeros(len(tcp), dtype=bool)
         tcp_info: dict[int, str] = {}
         tcp_bead: dict[int, dict[str, int]] = {}
         tcp_text: dict[int, str] = {}
-        if travel.size:
-            limit = proc.clearance_mm + AS_BUILT_TCP_STEP_MM / 2.0
-            p, k, t = band_points(
-                self.starts_work[travel], self.ends_work[travel], top_before[travel] + limit, AS_BUILT_TCP_STEP_MM
-            )
-            move = travel[k]
+        limit = proc.clearance_mm + AS_BUILT_TCP_STEP_MM / 2.0
+        sample_key = self.move_of + self.s * 0.999
+        for c0 in range(0, 0 if stopped else travel.size, AS_BUILT_CHUNK):
+            chunk = travel[c0 : c0 + AS_BUILT_CHUNK]
+            p, k, t = band_points(self.starts_work[chunk], self.ends_work[chunk], top_before[chunk] + limit, AS_BUILT_TCP_STEP_MM)
+            move = chunk[k]
             along = t * self.lengths[move]
             after_bead = np.array([self.moves[m - 1].deposit for m in move], dtype=bool)
             before_bead = np.array([m + 1 < len(self.moves) and self.moves[m + 1].deposit for m in move], dtype=bool)
             keep = ~(after_bead & (along < AS_BUILT_JOIN_MM)) & ~(before_bead & (self.lengths[move] - along < AS_BUILT_JOIN_MM))
             p, move, t = p[keep], move[keep], t[keep]
+            if not len(p):
+                continue
+            grid = grid_for(limit)
             pi, si, dist = grid.nearest_hits(p, move, np.full(len(p), limit))
             # Report each move once, at its closest point, on the robot sample nearest to it.
             nearest = np.lexsort((dist, move[pi]))
             pi, si, dist = pi[nearest], si[nearest], dist[nearest]
-            sample_key = self.move_of + self.s * 0.999
             for m, first in zip(*np.unique(move[pi], return_index=True)):
                 target = m + t[pi[first]] * 0.999
                 pos = np.clip(np.searchsorted(sample_key, target), 1, len(sample_key) - 1)
@@ -996,9 +1017,16 @@ class _Checker:
                 if self.move_of[i] != m:
                     i = pos if self.move_of[pos] == m else pos - 1
                 tcp_hit[i] = True
-                tcp_info[int(i)] = f"travel TCP passes {dist[first]:.1f} mm from {bead_text(int(si[first]))}"
-                tcp_bead[int(i)] = bead_fields(int(si[first]))
-                tcp_text[int(i)] = bead_text(int(si[first]))
+                tcp_info[int(i)] = f"travel TCP passes {dist[first]:.1f} mm from {bead_text(grid, int(si[first]))}"
+                tcp_bead[int(i)] = bead_fields(grid, int(si[first]))
+                tcp_text[int(i)] = bead_text(grid, int(si[first]))
+            colliding = np.unique(self.move_of[hit | tcp_hit]).size
+            if colliding >= AS_BUILT_MAX_COLLIDING_MOVES:
+                stopped = f"after collisions on {colliding} moves"
+            elif time.perf_counter() - started > AS_BUILT_TIME_BUDGET_S:
+                stopped = f"after {AS_BUILT_TIME_BUDGET_S:g} s"
+            if stopped:
+                break
         self._issue(
             "collision",
             Severity.ERROR,
@@ -1009,6 +1037,16 @@ class _Checker:
             f"{proc.clearance_mm:g} mm clearance",
             extra=tcp_bead.__getitem__,
         )
+        if stopped:
+            self.failed.add("as_built")
+            self.diags.append(
+                Diagnostic(
+                    Severity.ERROR,
+                    "ROBOT_AS_BUILT_INCOMPLETE",
+                    f"as-built collision check stopped {stopped}: the rest of the path was not checked against "
+                    "the deposited part. Fix the reported collisions (often the torch orientation or tool) and check again",
+                )
+            )
         if hit.any() or tcp_hit.any():
             self.failed.add("as_built")
 

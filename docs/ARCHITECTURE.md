@@ -97,8 +97,12 @@ G-code text
   The forearm, wrist and torch (minus its last 15 mm) must keep clearance_mm from it, and so
   must the TCP of travel moves, except 10 mm next to a bead start/end; welding moves are not
   checked (contact is expected). Only link points low enough to reach the top of the
-  material are generated, and they're looked up in a uniform 3D grid, so the cost stays
-  small (100k moves, 50 layers: about 5 s for the whole analysis). Points are spaced 2 mm
+  material are generated, and they're looked up in a uniform 3D grid (built only when some
+  point needs it; long beads are split into cell-sized pieces), so the cost stays small
+  (100k moves, 50 layers: about 5 s for the whole analysis). The check runs in chunks and stops
+  with an error (`ROBOT_AS_BUILT_INCOMPLETE`) after collisions on 10 moves or 10 s.
+- The whole robot check refuses paths needing more than 2,000,000 samples (10 km of path):
+  `ROBOT_PATH_TOO_LONG`, an error. Points are spaced 2 mm
   (TCP 1 mm), and half that spacing is added to the clearance so no contact is missed.
   `[process]` unknown: "as-built collision: NOT CHECKED".
 - Known gaps, listed in every report: guarding walls not modelled; fixtures, clamps and

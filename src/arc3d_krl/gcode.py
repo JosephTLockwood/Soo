@@ -8,11 +8,17 @@ later by the interpreter (toolpath.py); this module only splits text.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 
 from .diagnostics import Diagnostics, SourceRef
 
 _WORD = re.compile(r"([A-Za-z])[ \t]*([+-]?(?:\d+\.?\d*|\.\d+))", re.ASCII)
+# No G-code word has a meaningful value this large (1000 km in mm). A longer digit string
+# would overflow to inf, which no later stage can handle, so it is an error here.
+MAX_WORD_ABS = 1e9
+# "X1e3": the lexer reads X1 then E3. Exponent notation is not G-code, so say that.
+_EXPONENT = re.compile(r"[0-9.][eE][+-]?\d", re.ASCII)
 # Lines end at CR LF, CR or LF only. str.splitlines() would also split on FF, VT,
 # NEL, U+2028 etc., which shifts every line number after it.
 _NEWLINE = re.compile(r"\r\n|\r|\n")
@@ -125,7 +131,20 @@ def lex_line(text: str, line_no: int, diags: Diagnostics) -> Block | None:
             diags.error("LEX_BAD_TOKEN", f"cannot read '{snippet}' as a G-code word", src)
             return None
         letter = m.group(1).upper()
-        block.words.append(Word(letter, float(m.group(2)), m.group(0)))
+        value = float(m.group(2))
+        if not abs(value) < MAX_WORD_ABS:
+            shown = m.group(0) if len(m.group(0)) <= 20 else m.group(0)[:17] + "..."
+            diags.error("LEX_NUMBER_RANGE", f"'{shown}': the number is out of range (|value| must be < {MAX_WORD_ABS:g})", src)
+            return None
+        if letter == "E" and pos > 0 and _EXPONENT.match(code, pos - 1):
+            diags.error(
+                "LEX_EXPONENT",
+                f"'{code[pos - 1 : m.end()]}' looks like exponent notation, which G-code does not have; "
+                "write the number out in full (e.g. 1000, not 1e3)",
+                src,
+            )
+            return None
+        block.words.append(Word(letter, value, m.group(0)))
         pos = m.end()
 
     if not block.words and not comment:
@@ -133,12 +152,15 @@ def lex_line(text: str, line_no: int, diags: Diagnostics) -> Block | None:
     return block
 
 
-def lex(text: str, diags: Diagnostics) -> list[Block]:
-    blocks: list[Block] = []
+def iter_blocks(text: str, diags: Diagnostics) -> Iterator[Block]:
+    """Blocks one at a time, so a reader that stops early (too many moves) stops lexing too."""
     if text.startswith("\ufeff"):  # UTF-8 byte order mark, not content
         text = text[1:]
     for i, line in enumerate(split_lines(text), start=1):
         block = lex_line(line, i, diags)
         if block is not None and block.words:
-            blocks.append(block)
-    return blocks
+            yield block
+
+
+def lex(text: str, diags: Diagnostics) -> list[Block]:
+    return list(iter_blocks(text, diags))

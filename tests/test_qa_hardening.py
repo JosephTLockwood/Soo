@@ -1,0 +1,224 @@
+"""Regression tests for the QA / hardening pass (docs/QA_REPORT.md), one section per finding."""
+
+import json
+import random
+
+import pytest
+
+from arc3d_krl import toolpath as toolpath_mod
+from arc3d_krl.analysis import MAX_DIAGNOSTICS_PER_CODE, analyze
+from arc3d_krl.config import load_config
+from arc3d_krl.toolpath import build_toolpath
+
+from conftest import HEADER, MARKERS, MOCK_CONFIG
+
+CFG = load_config(MOCK_CONFIG)
+
+
+def _codes(v, severity="error"):
+    return [d["code"] for d in v["diagnostics"] if d["severity"] == severity]
+
+
+def _strict_json(v):
+    """The view must survive the API's JSON encoder (no NaN / inf anywhere)."""
+    return json.dumps(v, allow_nan=False)
+
+
+# --- G-code numbers out of range -------------------------------------------------------------
+# A 400-digit number parsed to inf: G/M words crashed the G-code stage (OverflowError), and an
+# inf coordinate made every API response a 500 until another file was loaded.
+
+
+@pytest.mark.parametrize("word", ["G", "M", "X", "F", "P", "N"])
+def test_huge_numbers_are_a_line_error_not_a_crash(word):
+    text = HEADER + f"G0 X0 Y0 Z5\n{word}{'9' * 400}\n"
+    v = analyze(text, CFG, None, "huge.gcode")
+    _strict_json(v)
+    errors = [d for d in v["diagnostics"] if d["severity"] == "error"]
+    assert [d["code"] for d in errors] == ["LEX_NUMBER_RANGE"]
+    assert errors[0]["line"] == 5 and len(errors[0]["message"]) < 120
+
+
+def test_largest_plain_number_still_reads():
+    blocks = build_toolpath(HEADER + "G0 X999999999 Y0 Z5\n", MARKERS, partial=True)
+    assert "LEX_NUMBER_RANGE" not in [d.code for d in blocks.diagnostics]
+
+
+@pytest.mark.parametrize("text", ["G0 X1e3 Y0 Z5", "G0 X1.5E+2 Y0 Z5", "G0 X.5e1 Y0 Z5"])
+def test_exponent_notation_says_so(text):
+    v = analyze(HEADER + text + "\n", CFG, None, "e.gcode")
+    assert _codes(v)[0] == "LEX_EXPONENT"
+    assert "exponent" in v["diagnostics"][0]["message"]
+
+
+def test_a_real_e_word_is_still_the_extruder_error():
+    v = analyze(HEADER + "G0 X1 Y0 Z5 E3\n", CFG, None, "e.gcode")
+    assert _codes(v)[0] == "GC_UNSUPPORTED_WORD"
+
+
+@pytest.mark.parametrize(
+    "line, expected",
+    [("G0 X-0 Y-0.0 Z5", (0.0, 0.0, 5.0)), ("G0 X.5 Y+.5 Z5.", (0.5, 0.5, 5.0)), ("g0 x00010 y0 z5", (10.0, 0.0, 5.0))],
+)
+def test_odd_but_valid_number_forms(line, expected):
+    tp = build_toolpath(HEADER + line + "\n", MARKERS)
+    assert tp.moves[-1].end == expected
+
+
+# --- Too many moves --------------------------------------------------------------------------
+# Arcs make up to 10k pieces each, so a modest file could build millions of moves (minutes, GBs).
+
+
+def test_move_cap_stops_reading_at_the_line_that_crosses_it(monkeypatch):
+    monkeypatch.setattr(toolpath_mod, "MAX_MOVES", 50)
+    lines = [f"G1 X{i % 7} Y0 Z5 F600" for i in range(100)]
+    tp = build_toolpath(HEADER + "G0 X0 Y0 Z5\n" + "\n".join(lines) + "\n", MARKERS, partial=True)
+    errors = [d for d in tp.diagnostics if d.severity.value == "error"]
+    assert [d.code for d in errors] == ["GC_TOO_MANY_MOVES"]
+    assert errors[0].source.line == 4 + 49  # move 51: HEADER and the G0 are moves 1-2
+    assert len(tp.moves) == 50
+
+
+def test_move_cap_counts_arc_pieces(monkeypatch):
+    monkeypatch.setattr(toolpath_mod, "MAX_MOVES", 100)
+    text = HEADER + "G17\nG0 X100 Y0 Z5\n" + "G3 X100 Y0 I-100 J0 F600\n" * 3
+    tp = build_toolpath(text, MARKERS, partial=True)
+    assert [d.code for d in tp.diagnostics if d.severity.value == "error"] == ["GC_TOO_MANY_MOVES"]
+    assert len(tp.moves) <= 100
+
+
+def test_move_cap_default_is_documented():
+    assert toolpath_mod.MAX_MOVES == 500_000
+
+
+# --- Diagnostic floods -----------------------------------------------------------------------
+# 50k out-of-volume moves produced 150k diagnostics (40 MB of JSON) for the Problems panel.
+
+
+def test_repeated_diagnostics_are_capped_and_counted():
+    n = 3 * MAX_DIAGNOSTICS_PER_CODE
+    text = HEADER + "G0 X0 Y0 Z5\n" + "".join(f"G0 X{5000 + i % 3} Y0 Z5\n" for i in range(n))
+    v = analyze(text, CFG, None, "out.gcode")
+    assert not v["ok"] and v["stage_failed"] == "plan"
+    listed = [d for d in v["diagnostics"] if d["code"] == "PLAN_OUT_OF_VOLUME"]
+    assert len(listed) == MAX_DIAGNOSTICS_PER_CODE
+    summary = [d for d in v["diagnostics"] if d["code"] == "DIAGNOSTICS_TRUNCATED"]
+    assert len(summary) == 1 and summary[0]["severity"] == "error" and f"{n:,} in all" in summary[0]["message"]
+
+
+def test_garbage_file_is_bounded_and_fast():
+    rng = random.Random(1)
+    lines = ["".join(chr(rng.randrange(33, 127)) for _ in range(rng.randrange(1, 40))) for _ in range(20_000)]
+    v = analyze("\n".join(lines), CFG, None, "junk.gcode")
+    _strict_json(v)
+    assert not v["ok"] and len(v["diagnostics"]) < 10 * MAX_DIAGNOSTICS_PER_CODE
+
+
+# --- As-built check: slow cases ------------------------------------------------------------------
+# A 45-degree raster with a rotated tool frame took 23-56 s (20 s budget, plus an unbudgeted
+# travel-TCP query that took 93 s with a 100 mm bead). Grids are now built lazily, long beads are
+# split into cell-sized pieces, and the travel TCP check runs in budgeted chunks.
+
+import numpy as np  # noqa: E402
+
+from arc3d_krl import robot as robot_mod  # noqa: E402
+from arc3d_krl.config import parse_config  # noqa: E402
+from arc3d_krl.robot import BeadGrid  # noqa: E402
+
+
+def test_split_bead_grid_finds_the_same_nearest_distances():
+    rng = np.random.default_rng(3)
+    a = rng.uniform(-200, 200, (40, 3)) * [1, 1, 0.05]
+    b = a + rng.uniform(-300, 300, (40, 3)) * [1, 1, 0]  # long beads, many cells each
+    order = np.arange(40)
+    fine = BeadGrid(a, b, order, 6.0, 2.0, reach=3.0)  # cell 6 mm: every bead split
+    whole = BeadGrid(a, b, order, 6.0, 2.0, reach=400.0)  # cell > every bead: no split
+    assert len(fine.a) > 5 * len(a) and len(whole.a) == len(a)
+    p = rng.uniform(-200, 200, (3000, 3)) * [1, 1, 0.05]
+    at = np.full(len(p), 40)
+    limit = np.full(len(p), 3.0)
+    fp, fs, fd = fine.nearest_hits(p, at, limit)
+    wp, ws, wd = whole.nearest_hits(p, at, limit)
+    assert fp.tolist() == wp.tolist() and len(fp) > 20
+    assert fd == pytest.approx(wd, abs=1e-9)
+    assert fine.order[fs].tolist() == whole.order[ws].tolist()  # same bead named
+
+
+def _raster(layers, lines, half=140.0):
+    out = ["G21", "G90", "G0 X-140 Y-140 Z20"]
+    for layer in range(layers):
+        z = 1.0 + layer * 1.5
+        for i in range(lines):
+            d = 2 * half * i / lines
+            out += [f"G0 X{-half + d:.3f} Y{-half:.3f} Z{z + 8:.3f}", f"G1 Z{z:.3f} F600", "M100",
+                    f"G1 X{half:.3f} Y{half - d:.3f} F600", "M101", f"G0 Z{z + 8:.3f}"]  # fmt: skip
+    return "\n".join(out) + "\n"
+
+
+def _variant(*replacements):
+    text = MOCK_CONFIG.read_text(encoding="utf-8")
+    for old, new in replacements:
+        assert old in text, old
+        text = text.replace(old, new)
+    return parse_config(text)
+
+
+TOOL_FRAME = "frame = { x = 107.0, y = 0.0, z = 306.6, a = 0.0, b = -45.0, c = 0.0 }"
+
+
+@pytest.mark.parametrize(
+    "replacements",
+    [
+        # a 100 mm bead: the travel TCP query alone took 93 s
+        [("bead_width_mm = 6.0", "bead_width_mm = 100.0"), ("bead_height_mm = 2.0", "bead_height_mm = 100.0"),
+         ("clearance_mm = 2.0 ", "clearance_mm = 50.0 ")],
+        # the torch rotated into the part: 23 s at the old 20 s budget
+        [(TOOL_FRAME, TOOL_FRAME.replace("a = 0.0, b = -45.0, c = 0.0", "a = 90.0, b = 45.0, c = 30.0"))],
+    ],
+    ids=["huge_bead", "rotated_tool"],
+)
+def test_pathological_as_built_cases_stop_within_the_budget(replacements):
+    import time
+
+    cfg = _variant(*replacements)
+    t = time.perf_counter()
+    v = analyze(_raster(20, 60), cfg, None, "raster.gcode")
+    elapsed = time.perf_counter() - t
+    assert not v["ok"] and "ROBOT_COLLISION" in _codes(v)
+    # the budget plus one chunk and the rest of the analysis, with room for a loaded machine
+    assert elapsed < robot_mod.AS_BUILT_TIME_BUDGET_S + 15, f"{elapsed:.1f} s"
+
+
+def test_budget_stop_is_an_error_naming_the_cause(monkeypatch):
+    monkeypatch.setattr(robot_mod, "AS_BUILT_TIME_BUDGET_S", 0.0)
+    cfg = _variant((TOOL_FRAME, TOOL_FRAME.replace("a = 0.0, b = -45.0, c = 0.0", "a = 90.0, b = 45.0, c = 30.0")))
+    v = analyze(_raster(4, 20), cfg, None, "raster.gcode")
+    (d,) = [d for d in v["diagnostics"] if d["code"] == "ROBOT_AS_BUILT_INCOMPLETE"]
+    assert d["severity"] == "error" and "stopped" in d["message"] and "not checked" in d["message"]
+    assert v["checks"]["as_built_collisions"].startswith("FAILED")
+
+
+def test_normal_programs_build_no_bead_grid(monkeypatch):
+    built = []
+    orig = BeadGrid.__init__
+
+    def counting(self, *a, **kw):
+        built.append(1)
+        orig(self, *a, **kw)
+
+    monkeypatch.setattr(BeadGrid, "__init__", counting)
+    v = analyze(_raster(5, 20), CFG, None, "raster.gcode")
+    assert v["ok"] and v["robot"]["summary"]["as_built"] == "checked" and built == []
+
+
+# --- Robot check sample cap -------------------------------------------------------------------
+# Samples every 5 mm with no cap: a wide [limits] and long moves meant unbounded memory.
+
+
+def test_overlong_path_is_a_robot_error_not_a_memory_blowup(monkeypatch):
+    monkeypatch.setattr(robot_mod, "MAX_CHECK_SAMPLES", 100)
+    text = HEADER.replace("X10 Y10", "X-200 Y-200") + "G0 X200 Y200 Z5\nG0 X-200 Y200 Z5\n"
+    v = analyze(text, CFG, None, "long.gcode")
+    assert not v["ok"] and v["stage_failed"] == "robot" and "ROBOT_PATH_TOO_LONG" in _codes(v)
+    assert v["robot"]["status"] == "not_checked" and v["krl"] is None
+    assert v["checks"]["reachability"].startswith("NOT CHECKED (the path is too long")

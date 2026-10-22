@@ -29,7 +29,7 @@ from enum import Enum
 from .config import DEFAULT_ARC_CHORD_TOLERANCE_MM, CellConfig, Markers
 from .diagnostics import Diagnostic, Diagnostics, SourceRef
 from .frames import Vec3
-from .gcode import Block, Word, lex
+from .gcode import Block, Word, iter_blocks
 
 
 class MoveKind(str, Enum):
@@ -96,21 +96,37 @@ class Toolpath:
     diagnostics: list[Diagnostic] = field(default_factory=list)
     layers: list[Layer] = field(default_factory=list)
 
+    # Derived lists and sums, cached: every stage asks for them, and on a 100k-move program
+    # rebuilding them each time cost seconds. Keyed on the items list, so replacing or
+    # appending to items recomputes them.
+    _cache: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def _cached(self, name: str, compute):
+        key = (id(self.items), len(self.items))
+        if self._cache.get("key") != key:
+            self._cache.clear()
+            self._cache["key"] = key
+        if name not in self._cache:
+            self._cache[name] = compute()
+        return self._cache[name]
+
     @property
     def moves(self) -> list[Move]:
-        return [i for i in self.items if isinstance(i, Move)]
+        return self._cached("moves", lambda: [i for i in self.items if isinstance(i, Move)])
 
     @property
     def bead_count(self) -> int:
-        return sum(1 for i in self.items if isinstance(i, DepositEvent) and i.kind is EventKind.DEPOSIT_ON)
+        return self._cached(
+            "beads", lambda: sum(1 for i in self.items if isinstance(i, DepositEvent) and i.kind is EventKind.DEPOSIT_ON)
+        )
 
     @property
     def weld_length_mm(self) -> float:
-        return sum(m.length for m in self.moves if m.deposit)
+        return self._cached("weld", lambda: sum(m.length for m in self.moves if m.deposit))
 
     @property
     def travel_length_mm(self) -> float:
-        return sum(m.length for m in self.moves if not m.deposit)
+        return self._cached("travel", lambda: sum(m.length for m in self.moves if not m.deposit))
 
     @property
     def dwell_s(self) -> float:
@@ -161,6 +177,10 @@ _ARC_MAX_PIECE_RAD = math.pi / 2  # never more than 90 deg per piece, however lo
 _SAME_POINT_MM = 1e-6
 _ARC_AMBIGUOUS_END_MM = 0.001  # an arc ending this close to (but not on) its start is ambiguous
 ARC_MAX_PIECES = 10_000
+# Most motions (arc pieces included) one program may have. The KRL side tops out at 99 part
+# modules of [krl] max_motions_per_module, and the app has to draw and check every move, so a
+# file beyond this stops at the line that crosses it instead of exhausting memory.
+MAX_MOVES = 500_000
 SHORT_BEAD_WARN_MM = 0.5
 _DWELL_MIN_S = 0.001  # KRL WAIT SEC is written with 3 decimals
 _DWELL_WARN_S = 60.0  # longer is legal but often means the P units are wrong
@@ -210,6 +230,8 @@ class _Interpreter:
         self.items: list[Item] = []
         self.last_source: SourceRef | None = None
         self.warned_assumed_units = False
+        self.move_count = 0
+        self.stopped = False  # MAX_MOVES reached: the rest of the file is not interpreted
 
     # --- helpers -----------------------------------------------------------
     def _scale(self, src: SourceRef) -> float | None:
@@ -238,8 +260,24 @@ class _Interpreter:
         return None
 
     # --- block processing --------------------------------------------------
+    def _room(self, n: int, src: SourceRef) -> bool:
+        """False (after reporting it once) when n more moves would pass MAX_MOVES."""
+        if self.move_count + n <= MAX_MOVES:
+            self.move_count += n
+            return True
+        self.d.error(
+            "GC_TOO_MANY_MOVES",
+            f"the program has more than {MAX_MOVES:,} motions (arc pieces included); the rest of the file "
+            "from this line on was not read. Split the part into several programs",
+            src,
+        )
+        self.stopped = True
+        return False
+
     def block(self, b: Block) -> None:
         src = b.source
+        if self.stopped:
+            return
         self.last_source = src
         if self.ended_at is not None:
             self.d.error("GC_AFTER_END", f"content after program end (line {self.ended_at.line})", src)
@@ -436,6 +474,8 @@ class _Interpreter:
                 return
             kind, feed = MoveKind.LINEAR, self.feed
 
+        if not self._room(1, src):
+            return
         move = Move(kind, start, end, feed, self.deposit, self.bead if self.deposit else None, src)
         if start is not None and move.length < 1e-9:
             self.d.warning("GC_ZERO_LENGTH", "move has zero length (kept, emitted as-is)", src)
@@ -508,6 +548,8 @@ class _Interpreter:
                 f"[gcode] arc_chord_tolerance_mm={self.chord_tol_mm:g}",
                 src,
             )
+            return
+        if not self._room(n, src):
             return
         prev = start
         for k in range(1, n + 1):
@@ -588,6 +630,8 @@ class _Interpreter:
             self.items.append(DepositEvent(EventKind.DEPOSIT_OFF, self.bead, src))
 
     def finish(self) -> None:
+        if self.stopped:
+            return  # GC_TOO_MANY_MOVES already says the file was not read to its end
         if self.deposit:
             self.d.error("GC_DEPOSIT_LEFT_ON", "file ends with deposition still ON (missing stop marker)", self.last_source)
         if not any(isinstance(i, Move) for i in self.items):
@@ -667,10 +711,11 @@ def build_toolpath(
     than M2/M30 is then an error and nothing is deposited.
     """
     diags = Diagnostics()
-    blocks = lex(text, diags)
     interp = _Interpreter(markers, assume_mm, arc_chord_tolerance_mm, dwell_p_units, diags)
-    for b in blocks:
+    for b in iter_blocks(text, diags):
         interp.block(b)
+        if interp.stopped:
+            break
     interp.finish()
     items, layers = _assign_layers(interp.items, diags)
     if not partial:

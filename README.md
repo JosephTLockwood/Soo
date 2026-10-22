@@ -128,7 +128,9 @@ spindle codes.
   `arc_chord_tolerance_mm` must be 0.001–5; an arc ending within 0.001 mm of (but not on)
   its start is ambiguous; after a `G20`/`G21` change, `F` must be restated before the next
   feed move; `M2`/`M30` must be alone on their line; lines end only at CR/LF, and any other
-  control character in a line is an error.
+  control character in a line is an error; a number must be under 1e9 in size and written out
+  (`1e3` is an error, not 1000); a program may have at most 500,000 motions (arc pieces
+  included): reading stops with an error at the line that crosses that.
 
 `examples/` has `square.gcode` (the brief), `two_layer_arcs.gcode` (two layers with
 arcs) and `errors.gcode` (deliberate mistakes, one per marked line).
