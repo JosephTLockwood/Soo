@@ -91,6 +91,26 @@ def cone() -> str:
     return p.finish()
 
 
+def cone_point() -> str:
+    """Hollow cone closing to a point. The base is sized so the wall leans ~31 deg (about the
+    limit with a vertical torch); the last layers are circles too small to shrink further
+    (a bead is ~6 mm wide), so the tip is a small nub about one bead across."""
+    r0, r_min = 30.0, 1.0
+    lean = math.degrees(math.atan(r0 / HEIGHT_MM))
+    p = Program(
+        f"ARC3D test part: hollow cone to a point, base radius {r0:g} mm, 2 in tall, single-bead wall",
+        [
+            f"{LAYERS} layers x {LAYER_MM:.3f} mm; wall leans inward {lean:.1f} deg from vertical; the tip closes as",
+            f"circles of at least {r_min:g} mm radius (a bead can't be narrower than itself); weld F{WELD_F:g} mm/min.",
+            "The last layers are tiny and heat up fast: on the real cell they need cooling time between layers.",
+        ],
+    )
+    for i in range(LAYERS):
+        z = (i + 1) * LAYER_MM
+        circle_layer(p, max(r0 * (1 - z / HEIGHT_MM), r_min), z, i)
+    return p.finish()
+
+
 def square_tube() -> str:
     half, rc = 50.0, 10.0  # 100 x 100 mm centre line, 10 mm corner radius
     s = half - rc
@@ -130,7 +150,8 @@ def square_tube() -> str:
 def main() -> None:
     out = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "examples"
     out.mkdir(parents=True, exist_ok=True)
-    for name, text in (("round_tube.gcode", round_tube()), ("square_tube.gcode", square_tube()), ("cone.gcode", cone())):
+    for name, text in (("round_tube.gcode", round_tube()), ("square_tube.gcode", square_tube()), ("cone.gcode", cone()),
+                       ("cone_point.gcode", cone_point())):
         (out / name).write_bytes(text.encode("ascii"))
         print(f"wrote {out / name} ({text.count(chr(10))} lines)")
 

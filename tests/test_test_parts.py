@@ -11,7 +11,7 @@ from arc3d_krl.analysis import analyze
 from conftest import ROOT
 
 
-@pytest.mark.parametrize("name", ["round_tube", "square_tube", "cone"])
+@pytest.mark.parametrize("name", ["round_tube", "square_tube", "cone", "cone_point"])
 def test_test_part_passes_every_stage(name, mock_cfg):
     v = analyze((ROOT / "examples" / f"{name}.gcode").read_text(encoding="utf-8"), mock_cfg, None, name, None)
     assert v["ok"], [d for d in v["diagnostics"] if d["severity"] == "error"][:3]
@@ -23,5 +23,5 @@ def test_test_part_passes_every_stage(name, mock_cfg):
 
 def test_generator_reproduces_the_committed_files(tmp_path):
     subprocess.run([sys.executable, str(ROOT / "tools" / "make_test_parts.py"), str(tmp_path)], check=True, capture_output=True)
-    for name in ("round_tube", "square_tube", "cone"):
+    for name in ("round_tube", "square_tube", "cone", "cone_point"):
         assert (tmp_path / f"{name}.gcode").read_bytes() == (ROOT / "examples" / f"{name}.gcode").read_bytes()
