@@ -21,7 +21,7 @@ arc3d-app = "arc3d_krl.app.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-arc3d_krl = ["robots/catalog.json", "robots/LICENSE", "robots/meshes/*/*.glb"]
+arc3d_krl = ["robots/catalog.json", "robots/torches.json", "robots/LICENSE", "robots/meshes/*/*.glb"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]

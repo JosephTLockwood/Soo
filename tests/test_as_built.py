@@ -66,7 +66,8 @@ def test_travel_next_to_a_bead_end_or_start_is_allowed(mock_cfg):
     assert not _issues(_run(mock_cfg, body))  # bead 2 overlaps bead 1 (normal), descent at 6 mm
 
 
-def test_torch_hits_an_earlier_wall_when_tilted(mock_cfg):
+def test_torch_hits_an_earlier_wall_when_tilted(centreline_cfg):
+    mock_cfg = centreline_cfg  # the torch as its centre line (flange -> TCP)
     tilted = parse_config(mock_cfg.raw_text.replace("a = 0.0\nb = 90.0\nc = 0.0", "a = 0.0\nb = 45.0\nc = 0.0"))
     body = (
         "G1 Z10 F600\nM100\nG1 Y200 F480\nM101\nG0 Z40\n"  # a tall bead (wall) at X100, top Z10 (lines 4-8)
@@ -134,7 +135,8 @@ def test_band_points_cover_only_the_low_part():
     assert band_points(a + 50, b + 50, np.array([10.0]), 2.0)[0].size == 0
 
 
-def test_as_built_issues_name_the_bead_and_layer(mock_cfg):
+def test_as_built_issues_name_the_bead_and_layer(centreline_cfg):
+    mock_cfg = centreline_cfg  # the torch as its centre line (flange -> TCP)
     v = _run(mock_cfg, BEAD + "G0 Z10\nG0 X125 Y80\nG1 Z1 F600\nG1 Y120\nG0 Z10\n")
     (issue,) = _issues(v)
     assert issue["bead"] == 1 and issue["layer"] == 0

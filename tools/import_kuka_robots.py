@@ -1000,18 +1000,27 @@ def urdf_export(kin: Kinematics) -> dict:
     }
 
 
-def cell_robot_entry() -> dict:
+CELL_ID = "kr6_r1840_2_arc_hw_cell"
+# Mesh-run results of the cell robot written by tools/import_cell_cad.py (from the cell CAD, not
+# from KUKA's repo). This importer keeps them while the config dims still match.
+CELL_MESH_KEYS = ("meshes", "urdf", "validation", "notes", "mesh_source")
+
+
+def cell_robot_entry(previous: dict | None = None) -> dict:
     """The user's own robot from config/mock_cell.toml [robot], values as they are today
-    (speeds too, when the config has them: choosing the entry must not drop them)."""
+    (speeds too, when the config has them: choosing the entry must not drop them).
+    Meshes / URDF chain come from the previous catalog's entry (tools/import_cell_cad.py),
+    kept only while its .glb exists and its dims equal the config's."""
     v = tomllib.loads(CELL_CONFIG.read_text(encoding="utf-8"))["robot"]
-    return {
-        "id": "kr6_r1840_2_arc_hw_cell",
+    dims = {k: float(x) for k, x in v["dims"].items()}
+    entry = {
+        "id": CELL_ID,
         "name": v["name"],
         "family": "ARC3D cell",
         "official": False,
         "arc": True,
         "reach_mm": rated_reach_mm("kr6_r1840_2_arc_hw"),
-        "dims_mm": {k: float(x) for k, x in v["dims"].items()},
+        "dims_mm": dims,
         "joint_limits_deg": [[float(a), float(b)] for a, b in v["joint_limits_deg"]],
         "max_speed_deg_s": [float(x) for x in v["max_speed_deg_s"]] if "max_speed_deg_s" in v else None,
         "home_joints": [float(x) for x in v["home_joints"]] if "home_joints" in v else None,
@@ -1022,6 +1031,29 @@ def cell_robot_entry() -> dict:
         "validation": None,
         "urdf": None,
     }
+    old = next((r for r in (previous or {}).get("robots", []) if r["id"] == CELL_ID), None)
+    glb = DEFAULT_OUT / "meshes" / CELL_ID / "visual.glb"
+    if old and old.get("meshes") and glb.is_file():
+        if old.get("dims_mm") == dims:
+            entry.update({k: old[k] for k in CELL_MESH_KEYS if k in old})
+            entry["source"] = old.get("source", CELL_SOURCE)
+        else:
+            entry["notes"] = ["no meshes: [robot] dims differ from the cell CAD the meshes were made from; "
+                              "re-run tools/import_cell_cad.py"]
+    return entry
+
+
+def write_catalog(catalog: dict, out_dir: Path) -> None:
+    """catalog.json with the innermost lists on one line (reviewable diffs)."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(catalog, indent=1)
+    text = re.sub(r"\[\s+([^\[\]{}]*?)\s+\]", lambda m: "[" + re.sub(r"\s*\n\s*", " ", m.group(1)) + "]", text)
+    (out_dir / "catalog.json").write_text(text + "\n", encoding="utf-8")
+
+
+def _torches(out_dir: Path) -> list[dict]:
+    f = out_dir / "torches.json"
+    return json.loads(f.read_text(encoding="utf-8")).get("torches", []) if f.is_file() else []
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1046,7 +1078,12 @@ def main(argv: list[str] | None = None) -> int:
     previous = json.loads(old_file.read_text(encoding="utf-8")) if old_file.is_file() else {}
     mesh_dir = args.out / "meshes"
     if not args.no_meshes and mesh_dir.exists() and not args.only:
-        shutil.rmtree(mesh_dir)
+        # Only KUKA's models are rebuilt here: keep the folders tools/import_cell_cad.py made
+        # (the cell robot and the torches, see torches.json).
+        keep = {CELL_ID} | {t["id"] for t in _torches(args.out)}
+        for sub in mesh_dir.iterdir():
+            if sub.is_dir() and sub.name not in keep:
+                shutil.rmtree(sub)
     for macro in macros:
         package = macro.split("/")[0]
         model_id = Path(macro).name.removesuffix("_macro.xacro")
@@ -1138,14 +1175,10 @@ def main(argv: list[str] | None = None) -> int:
         "conventions": "joint values are KUKA axis values in degrees; URDF joint value (rad) = KUKA value, proven "
                        "per model by comparing Soo's FK with the URDF flange pose (validation)",
         "link_radius_method": RADIUS_METHOD,
-        "robots": [cell_robot_entry()] + robots,
+        "robots": [cell_robot_entry(previous)] + robots,
         "excluded": excluded,
     }
-    args.out.mkdir(parents=True, exist_ok=True)
-    text = json.dumps(catalog, indent=1)
-    # innermost lists (numbers, pairs) on one line: the file stays reviewable in a diff
-    text = re.sub(r"\[\s+([^\[\]{}]*?)\s+\]", lambda m: "[" + re.sub(r"\s*\n\s*", " ", m.group(1)) + "]", text)
-    (args.out / "catalog.json").write_text(text + "\n", encoding="utf-8")
+    write_catalog(catalog, args.out)
     shutil.copyfile(src.path("LICENSE"), args.out / "LICENSE")
     for extra in ("NOTICE", "NOTICE.txt", "NOTICE.md"):
         if extra in src.files:

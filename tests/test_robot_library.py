@@ -168,11 +168,10 @@ def test_catalog_schema_and_every_entry_is_a_valid_robot_section():
 def test_the_cells_own_robot_is_the_current_mock_values_and_says_so():
     e = robots.entry("kr6_r1840_2_arc_hw_cell")
     cfg = tomllib.loads(MOCK_CONFIG.read_text(encoding="utf-8"))["robot"]
-    assert e["source"] == (
-        "Dims: cell CAD, matching KUKA datasheet 0000-355-822 V3.1; limits and speeds: same datasheet. "
-        "Not in KUKA's ROS descriptions, so no meshes"
-    )
-    assert e["official"] is False and e["meshes"] is None and e["urdf"] is None
+    assert e["source"].startswith("Dims and meshes: cell CAD (KR_6_R1840-2_arc_HW_V01.step")
+    assert e["source"].endswith("NOT VERIFIED on the cell")
+    assert e["official"] is False and e["meshes"]["file"] == "visual.glb" and e["urdf"]["root"] == "base_link"
+    assert robots.has_meshes(e["id"]) and cfg["catalog_id"] == e["id"]
     assert e["dims_mm"] == cfg["dims"] and e["joint_limits_deg"] == cfg["joint_limits_deg"]
     assert e["max_speed_deg_s"] == cfg.get("max_speed_deg_s")  # choosing it must not drop the config's speeds
     assert e["link_radius_mm"] == cfg["link_radius_mm"]
@@ -245,7 +244,8 @@ def test_robot_list_and_entry(client):
         "id": ARC, "name": "KR 8 R1440-2 arc HW", "family": "KR CYBERTECH", "official": True, "arc": True,
         "reach_mm": 1440, "source": robots.entry(ARC)["source"], "has_meshes": True,
     }
-    assert listed["kr6_r1840_2_arc_hw_cell"]["has_meshes"] is False
+    assert listed["kr6_r1840_2_arc_hw_cell"]["has_meshes"] is True  # from the cell CAD
+    assert listed["kr560_r3100_2"]["has_meshes"] is False
     full = client.get(f"/api/robots/{ARC}", headers=H).json()
     assert full["mesh_base_url"] == f"/robot-assets/{ARC}/" and full["urdf"]["joints"][0]["name"] == "joint_1"
     assert client.get("/api/robots/kr9_nope", headers=H).status_code == 404
@@ -265,7 +265,8 @@ def test_robot_assets_are_public_and_traversal_safe(client):
         f"/robot-assets/{ARC}/%2Fetc%2Fpasswd",
         "/robot-assets/../src/arc3d_krl/robots/catalog.json",
         "/robot-assets/..%2F..%2Fconfig/mock_cell.toml",
-        "/robot-assets/kr6_r1840_2_arc_hw_cell/visual.glb",  # no meshes
+        "/robot-assets/kr560_r3100_2/visual.glb",  # no meshes
+        "/robot-assets/fronius_mtb500i_w_r45_l209_h107/visual.glb",  # a torch, not a robot
         "/robot-assets/kr9_nope/visual.glb",
         f"/robot-assets/{ARC}/.hidden",
         f"/robot-assets/{ARC}/",
@@ -298,7 +299,7 @@ def _choose(client, robot_id, **override):
 def test_choosing_a_library_robot_enables_the_joint_speed_check(client):
     client.post("/api/program/text", json={"name": "square.gcode", "text": SQUARE.read_text()}, headers=H)
     # a hand-entered robot without speeds: no speed check, no library link, no meshes
-    hand = {k: v for k, v in _robot_section(client)["values"].items() if k != "max_speed_deg_s"}
+    hand = {k: v for k, v in _robot_section(client)["values"].items() if k not in ("max_speed_deg_s", "catalog_id")}
     r = client.put("/api/config/sections/robot", json={"status": "mock", "values": hand}, headers=H)
     before = r.json()["program"]
     assert before["checks"]["joint_speed"].startswith("NOT CHECKED")
@@ -313,9 +314,8 @@ def test_choosing_a_library_robot_enables_the_joint_speed_check(client):
     assert model["max_speed_deg_s"] == robots.entry("kr8_r2100_2_arc_hw")["max_speed_deg_s"]
     assert not prog["checks"]["joint_speed"].startswith("NOT CHECKED")
     assert _robot_section(client)["values"]["catalog_id"] == "kr8_r2100_2_arc_hw"
-    # the library's collision radii come along: only the torch is checked as a centre line
-    (note,) = [d["message"] for d in prog["diagnostics"] if d["code"] == "ROBOT_LINK_RADIUS"]
-    assert note.startswith("torch has no radius")
+    # the library's collision radii come along, and the torch is the [tool] capsules: no centre lines left
+    assert not [d for d in prog["diagnostics"] if d["code"] == "ROBOT_LINK_RADIUS"]
     # the samples' flange matches the library's URDF chain (what the viewer draws)
     kin = imp.derive(_urdf_from_entry(robots.entry("kr8_r2100_2_arc_hw")))
     s = prog["robot"]["samples"][0]

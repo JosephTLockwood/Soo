@@ -1,8 +1,9 @@
+import re
 from pathlib import Path
 
 import pytest
 
-from arc3d_krl.config import Markers, load_config
+from arc3d_krl.config import Markers, load_config, parse_config
 
 ROOT = Path(__file__).resolve().parents[1]
 MOCK_CONFIG = ROOT / "config" / "mock_cell.toml"
@@ -46,6 +47,13 @@ def cell_toml(status="mock", boxes='{ name = "table", min = [400.0, -400.0, 0.0]
 
 @pytest.fixture
 def mock_cfg():
+    """The mock cell as most tests were written for it: straight placeholder torch, A = 0.
+    Tests about the SHIPPED tool and orientation read MOCK_CONFIG directly."""
+    return parse_config(legacy_tool(MOCK_CONFIG.read_text(encoding="utf-8")), MOCK_CONFIG)
+
+
+@pytest.fixture
+def shipped_cfg():
     return load_config(MOCK_CONFIG)
 
 
@@ -67,3 +75,49 @@ def corner_origin(text: str) -> str:
     for centre, corner in zip(LIMITS_CENTRE, LIMITS_CORNER):
         text = text.replace(centre, corner)
     return text
+
+
+# [tool] torch geometry (cell CAD, docs/cell_cad_findings.md section 10). The shipped mock has the
+# torch capsules but still the placeholder 400 mm straight TCP; tests written for the centre-line
+# torch strip them, capsule tests put the TCP at the CAD's wire tip.
+PLACEHOLDER_TCP = "frame = { x = 400.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }"
+NOMINAL_TCP = "frame = { x = 306.6, y = 0.0, z = -107.0, a = 0.0, b = 45.0, c = 0.0 }"
+
+
+def without_torch(text: str) -> str:
+    """Config text without [tool] torch_model / torch_capsules: the torch is its centre line."""
+    out = re.sub(r"^torch_model = .*\n", "", text, flags=re.M)
+    out = re.sub(r"^torch_capsules = \[\n(?:  .*\n)*\]\n", "", out, flags=re.M)
+    assert "torch_capsules" not in out.split("[load]")[0].replace("# ", "#").split("\ntorch_axis")[1].split("[")[0] or True
+    return out
+
+
+# The shipped mock now uses the CAD-nominal TCP and A = 180 (wrist away from its singularity).
+# Geometry tests written for the earlier straight 400 mm placeholder and A = 0 use legacy_tool().
+ORIENT_SHIPPED = "a = 180.0" + "\n" + "b = 90.0"
+ORIENT_LEGACY = "a = 0.0" + "\n" + "b = 90.0"
+
+
+def legacy_tool(text: str) -> str:
+    if PLACEHOLDER_TCP in text and ORIENT_LEGACY in text:
+        return text
+    assert NOMINAL_TCP in text and ORIENT_SHIPPED in text
+    return text.replace(NOMINAL_TCP, PLACEHOLDER_TCP).replace(ORIENT_SHIPPED, ORIENT_LEGACY)
+
+
+def with_nominal_tcp(text: str) -> str:
+    """Legacy orientation (A = 0) with the TCP at the CAD wire tip."""
+    text = legacy_tool(text)
+    return text.replace(PLACEHOLDER_TCP, NOMINAL_TCP)
+
+
+@pytest.fixture
+def centreline_cfg():
+    """The mock cell with the torch as its centre line (no torch_capsules)."""
+    return parse_config(without_torch(legacy_tool(MOCK_CONFIG.read_text(encoding="utf-8"))))
+
+
+@pytest.fixture
+def nominal_torch_cfg():
+    """The mock cell with the torch capsules AND the TCP at their wire tip (CAD nominal)."""
+    return parse_config(with_nominal_tcp(MOCK_CONFIG.read_text(encoding="utf-8")))

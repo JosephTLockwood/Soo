@@ -6,7 +6,9 @@ from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).parent
 dist = ROOT / "frontend" / "dist"
-# Robot library (tools/import_kuka_robots.py): catalog, KUKA's Apache-2.0 LICENSE, ~10 MB of .glb meshes.
+# Robot library (tools/import_kuka_robots.py): catalog, KUKA's Apache-2.0 LICENSE, ~10 MB of .glb meshes;
+# plus the cell robot's and the torch's meshes from the cell CAD (tools/import_cell_cad.py, ~0.3 MB).
+# gmsh (used only by that dev tool) is never imported by the app, so it is not bundled.
 robots = ROOT / "src" / "arc3d_krl" / "robots"
 if not (dist / "index.html").is_file():
     raise SystemExit("frontend/dist is missing: run `npm run build` in frontend/ first")
@@ -20,6 +22,7 @@ a = Analysis(
         (str(ROOT / "config" / "cell.template.toml"), "config"),
         (str(ROOT / "examples"), "examples"),
         (str(robots / "catalog.json"), "arc3d_krl/robots"),
+        (str(robots / "torches.json"), "arc3d_krl/robots"),  # torch library (tools/import_cell_cad.py)
         (str(robots / "LICENSE"), "arc3d_krl/robots"),
         (str(robots / "meshes"), "arc3d_krl/robots/meshes"),
     ],

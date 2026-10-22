@@ -159,7 +159,7 @@ The robot is one rigid part, and the STEP has no joints. §8 recovers the joint 
 2. **Robot pose.** The model is one rigid part with no joint data, and the solids are unnamed. The pose and the body roles in §8 are inferred from geometry only. A4 and A6 angles cannot be determined (see §8).
 3. **$ROBROOT.** The CAD origin matches KUKA's $ROBROOT convention (base underside, on A1, Z up, X forward) only by geometric inference. Whether the vendor model's origin equals KUKA's $ROBROOT is unknown.
 4. **Robot vs pedestal.** The robot is 1.53 mm off the pedestal centre. Treat the cell placement as a designer's nominal value, not as-built.
-5. **Torch at the flange.** It is offset 14.57 mm axially and 0.7 mm laterally, and overlaps the flange model by about 22.6 mm. The CAD mating is not exact. Whether a CrashBox is modelled is unknown.
+5. **Torch at the flange.** It is offset 14.57 mm axially and 0.7 mm laterally, and overlaps the flange model by about 22.6 mm. The CAD mating is not exact. *Resolved in §10 from the torch's own mounting features: the torch frame origin belongs on the flange face.* Whether a CrashBox is modelled is unknown.
 6. **Torch stack identity.** The Z-number parts are not identified. They are probably the Fronius MTB 500i stack, but nothing in the file names them as Fronius.
 7. **Wire stick-out rod.** Its 17 mm length and its end point are CAD values only. They are **NOT a TCP**.
 8. **Unknown items.** `260911_181514` (AE0021_S, AID016_S, COORDSYS_S), `ax0025` (1120 × 693 × 1395, outside the guarding) and the contents of `Robot_Controller` (47 bodies, 1558 × 1301 × 1043) are all unknown.
@@ -290,3 +290,98 @@ distances), repeatability ±0.04 mm, footprint 333.5 × 307 mm, approx. 175 kg, 
 
 Still to confirm on the controller: the **software** limits ($SOFTN_END / $SOFTP_END), which may be
 tighter than these mechanical ranges, and that the installed robot is this article.
+
+## 10. Torch geometry from `Weld_Torch.step` (added 2026-10-21)
+
+> **NOMINAL FROM CAD — NOT A MEASURED TCP.** The TCP below is the end of a wire *modelled* in the
+> CAD. The brief requires a measured TCP (4-point XYZ + ABC on the robot). Use these values only
+> as a starting point and as a cross-check.
+
+**Source.** `Weld_Torch.step` is in mm. It is the same torch stack as `260911_181116 (1)` in `Cell_ASM.step`, with the same part frame and identical child placements. It was read with `tools/step_inventory.py --axes` and meshed with `tools/import_cell_cad.py`. The user identified it as a Fronius MTB 500i W R/45°/L209/H107 with CrashBox /i PAP XL, 1.2 mm contact tip and 1.2 mm wire. The STEP part numbers (Z0158881_S, Z0146436_S, …) are not mapped to Fronius article names in the file.
+
+**Torch frame.** X runs along the torch body away from the robot. The neck bends towards −Y; Z is normal to the bend plane.
+
+| Feature | Part | Evidence | Torch frame (mm) |
+|---|---|---|---|
+| Mounting face to the robot flange | `Z0158881_S` (adapter, Ø89.5) | Same pattern as the flange (Body5): 6 × Ø4 dowel pins protruding 4 mm on a Ø58 pitch circle (flange: 12 × Ø4 holes on Ø58), and a Ø65 × 4 mm counterbore (r 32.5) over the flange's r 32.5 spigot | adapter face x = −4.0; counterbore floor **x = 0** (the torch frame origin), on the X axis |
+| Neck clamping shoulder | `Z0134684_3D_EXPORT_S` (neck) | Ø35 shoulder plane at its local z = 12 | x = 97.60 |
+| Gas nozzle | `Z0146786_S` | Ø25 tube, Ø17 bore, 61 mm long, on the 45° axis | front face centre (294.58, −94.98, 0) |
+| Contact tip (holder) | `Z0212469_SLEEVE_M8X1_5_S` | Tapers to the tip; ends at local x = 40.0 | front (294.58, −94.98, 0): **flush with the nozzle** |
+| Wire | `260911_181116` | Ø1.20 × **17.00** mm rod, starting at the nozzle / contact-tip front | free end **(306.60, −107.00, 0)**, direction (0.7071, −0.7071, 0) |
+
+**Catalogue cross-check.** From the neck shoulder plane (x 97.60) to the wire end, the distance is **209.00 mm along the torch axis** and **107.00 mm across it**. This matches the designation L209 / H107 exactly, with the wire's 17 mm stick-out included. The neck angle is 45°, matching R/45°.
+
+**Stick-out.** The modelled wire is 17.0 mm long, from a contact tip that is flush with the nozzle. That makes the contact-tip-to-work distance 17 mm, and the nozzle-to-work distance also 17 mm (zero tip recess). Both are modelled values, not weld parameters.
+
+**Torch on the flange, and the 14.57 mm offset in `Cell_ASM.step`.** The cell CAD places the torch frame origin 14.57 mm *behind* the flange face, and 0.69 mm / 0.26 mm off the A6 axis (§6). That makes the adapter overlap the flange body by about 22.6 mm. The torch's own mating features show where it belongs:
+- the counterbore floor (torch x = 0) seats on the flange face (spigot top, robot x 1087 at HOME);
+- the pins sit in the flange holes;
+- the adapter axis is the A6 axis.
+
+I therefore put the torch frame origin at the flange face centre, with torch X = flange X, and treat the cell assembly's 14.57 mm as an assembly error in `Cell_ASM.step`.
+- The clocking about X is taken from the cell CAD at A6 = 0. Its torch axes in the robot frame are exactly x = +X, y = +Z, z = −Y, so the torch frame in the flange frame is **{X 0, Y 0, Z 0, A 0, B 0, C 90}** and the neck points to flange −Z.
+- The 6-pin pattern is 60° symmetric, so the clocking is a CAD choice. Check it on the robot.
+- A1 = 0 and the flange frame = ROBROOT axes at HOME (Soo's FK, validated against KUKA's URDFs).
+
+**Nominal TCP (wire tip) relative to the FLANGE**, KUKA tool frame, tool +X = wire working direction (out of the contact tip), tool Y = flange Y:
+
+| X | Y | Z | A | B | C |
+|---|---|---|---|---|---|
+| **306.60** | **0.00** | **−107.00** | **0.0** | **45.0** | **0.0** |
+
+How the frame is built:
+- Tool X = (0.7071, 0, −0.7071) in the flange frame, which is B = +45°.
+- The rotation about the wire (C, together with the choice of tool Y) is a convention, not a measurement.
+- Check against `Cell_ASM.step`: there the wire tip sits at robot (1379.03, −0.69, 1338.26) at HOME. That is flange-relative (292.03, −0.69, −106.74), which is the value above minus the 14.57 mm assembly offset and 0.69 / 0.26 mm lateral.
+
+**Not applied.** `config/mock_cell.toml [tool] frame` is still the 400 mm straight placeholder. The robot check now warns **ROBOT_TORCH_TCP** while the TCP is more than 50 mm from the torch capsules (it is about 121 mm away).
+
+**Collision capsules** (`[tool] torch_capsules`, flange frame, mm):
+- **Radius:** the largest distance of the meshed vertices of the listed parts from the segment, rounded up to 1 mm.
+- **Excluded:**
+  - vertices behind the flange face (inside the hollow wrist);
+  - the wire itself.
+
+| Capsule | Parts | a | b | Radius (p95) |
+|---|---|---|---|---|
+| body (adapter, CrashBox?, torch body, neck nut) | Z0158881_S, Z0146436_S (Ø115), Z0175000_S, BZ0009_MUTTER_S | (0, 0, 0) | (100, 0, 0) | **58** (57.5) |
+| neck (straight part, 75 mm-radius 45° bend, tube) | Z0134684_3D_EXPORT_S | (100, 0, 0) | (251.45, 0, −51.85) | **36** (26.5) |
+| nozzle (+ contact tip) | Z0146786_S, Z0212469_SLEEVE_M8X1_5_S | (251.45, 0, −51.85) | (294.58, 0, −94.98) | **13** (12.4) |
+
+How the robot check uses them:
+- Each capsule is posed by the flange frame.
+- The part of each capsule axis within 40 mm (cell boxes) or 15 mm (deposited beads) of the TCP is not checked, as before for the centre line.
+- Without `torch_capsules`, the torch is still checked as its flange → TCP centre line.
+
+**Uncertain / needs confirmation (torch)**
+1. The TCP must be measured on the robot. These numbers only say where the CAD's modelled wire ends.
+2. Clocking about the flange axis (C 90 of the torch on the flange): CAD assembly choice, check on the robot.
+3. Which part is the CrashBox /i PAP XL is not stated in the file (Z0146436_S, Ø115, is the largest).
+4. Part `Z0175000_S` extends 65 mm behind the flange face, into the hollow wrist. It is not in any capsule, and is left to the wrist capsule.
+5. Stick-out, tip recess and wire diameter are modelled values, not weld parameters.
+
+## 11. Robot 3D model for Soo (added 2026-10-21)
+
+`tools/import_cell_cad.py` (dev-only, uses gmsh) builds the cell robot's catalog meshes from `KR_6_R1840-2_arc_HW_V01.step`, which is the same part as in `Cell_ASM.step`, in mm, HOME pose, with the same 10 solids.
+
+**Link assignment** (from the joint axes on each solid, §8):
+
+| Link | Solids |
+|---|---|
+| base | Body8 + Body6, Body7, Body9 |
+| A1 | Body1 |
+| A2 (upper arm) | Body3 |
+| A3 (arm housing) | Body2 |
+| A4 (forearm tube, turns with A4) | Body10 |
+| A5 | Body4 |
+| A6 (flange) | Body5 |
+
+**Kinematic chain.** It is checked like KUKA's own models: it gives exactly d1 425, a1 170, a2 810, a3 210, d4 837, d6 80, and reproduces Soo's FK at 204 poses (max error 1e-12 mm / 2e-6°).
+
+**Mesh.**
+- 380,849 → **23,486 triangles**, 240 kB.
+- Decimated by vertex clustering on a 16 mm grid (KUKA's models: about 8–10 mm), within the library's 24,000-triangle budget. Small details (screws, cable clips) are coarse.
+
+**Torch mesh.** 322,522 → **3,971 triangles**, 36 kB, in the flange frame.
+
+**Visual check.** In the app at HOME and at two path poses, the link meshes coincide with the capsule chain.

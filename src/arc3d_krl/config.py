@@ -66,6 +66,10 @@ DEFAULT_COLLISION_MARGIN_MM = 10.0
 DEFAULT_AS_BUILT_CLEARANCE_MM = 2.0
 ROBOT_DIM_KEYS = ("d1", "a1", "a2", "a3", "d4", "d6")
 ROBOT_LINKS = ("base", "upper_arm", "forearm", "wrist", "torch")
+# [tool] torch_capsules: collision capsules of the torch in the FLANGE frame (mm).
+MAX_TORCH_CAPSULES = 8
+TORCH_CAPSULE_MAX_RADIUS_MM = 300.0
+TORCH_CAPSULE_MAX_REACH_MM = 2000.0  # every capsule end within this distance of the flange
 
 
 @dataclass(frozen=True)
@@ -133,6 +137,16 @@ class RobotModel:
 
 
 @dataclass(frozen=True)
+class TorchCapsule:
+    """Collision capsule of the torch: segment a -> b in the FLANGE frame (mm), radius (mm)."""
+
+    name: str
+    a: tuple[float, float, float]
+    b: tuple[float, float, float]
+    radius: float
+
+
+@dataclass(frozen=True)
 class CellBox:
     """Axis-aligned box in ROBROOT (= WORLD, assumed) coordinates, mm."""
 
@@ -182,6 +196,21 @@ class CellConfig:
 
     def torch_axis(self) -> str:
         return self.section("tool").values["torch_axis"]
+
+    def torch_capsules(self) -> tuple[TorchCapsule, ...] | None:
+        """[tool] torch_capsules, or None (unknown [tool] or no capsules: centre-line torch)."""
+        s = self.section("tool")
+        if not s.usable or "torch_capsules" not in s.values:
+            return None
+        return tuple(
+            TorchCapsule(c["name"], tuple(map(float, c["a"])), tuple(map(float, c["b"])), float(c["radius"]))  # type: ignore[arg-type]
+            for c in s.values["torch_capsules"]
+        )
+
+    def torch_model(self) -> str | None:
+        """[tool] torch_model: the torch library entry (robots/torches.json) drawn in the viewer."""
+        s = self.section("tool")
+        return s.values.get("torch_model") if s.usable else None
 
     def speeds(self) -> Speeds:
         v = self.section("speeds").values
@@ -263,6 +292,7 @@ _REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
 # Sections that reject keys they don't know (a typo in an optional key would
 # otherwise silently switch a check off).
 _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
+    "tool": ("torch_model", "torch_capsules"),
     "robot": (
         "max_speed_deg_s",
         "home_joints",
@@ -397,8 +427,10 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
 
     if "frame" in v:
         numbers(v["frame"], _FRAME_KEYS, "frame", "CFG_FRAME")
-    if s.name == "tool" and v["torch_axis"] not in _TORCH_AXES:
-        bad(f"torch_axis must be one of {', '.join(_TORCH_AXES)}", "CFG_TORCH_AXIS")
+    if s.name == "tool":
+        if v["torch_axis"] not in _TORCH_AXES:
+            bad(f"torch_axis must be one of {', '.join(_TORCH_AXES)}", "CFG_TORCH_AXIS")
+        _validate_torch(v, bad)
     if s.name == "markers":
         try:
             on, off = _parse_marker(v["deposit_on"]), _parse_marker(v["deposit_off"])
@@ -474,6 +506,32 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
             "KUKA-Fronius interface is decided",
             "CFG_WELD_INTERFACE",
         )
+
+
+def _validate_torch(v: dict[str, Any], bad) -> None:
+    if "torch_model" in v and v["torch_model"] not in robots.torch_ids():
+        bad(f"torch_model {v['torch_model']!r} is not in the torch library (robots/torches.json)", "CFG_TORCH")
+    if "torch_capsules" not in v:
+        return
+    caps = v["torch_capsules"]
+    if not (isinstance(caps, list) and 1 <= len(caps) <= MAX_TORCH_CAPSULES):
+        bad(f"torch_capsules must be a list of 1 to {MAX_TORCH_CAPSULES} {{name, a, b, radius}} tables", "CFG_TORCH")
+        return
+    names = set()
+    for i, c in enumerate(caps):
+        what = f"torch_capsules[{i}]"
+        if not isinstance(c, dict) or set(c) != {"name", "a", "b", "radius"}:
+            bad(f"{what} needs exactly name (text), a [x,y,z], b [x,y,z], radius (mm)", "CFG_TORCH")
+            continue
+        if not isinstance(c["name"], str) or not c["name"].strip() or c["name"] in names:
+            bad(f"{what} name must be non-empty text, unique", "CFG_TORCH")
+        names.add(c["name"])
+        if not all(isinstance(x, list) and len(x) == 3 and all(_is_num(q) for q in x) for x in (c["a"], c["b"])):
+            bad(f"{what} a and b must be [x,y,z] finite numbers (flange frame, mm)", "CFG_TORCH")
+        elif any(math.hypot(*x) > TORCH_CAPSULE_MAX_REACH_MM for x in (c["a"], c["b"])):
+            bad(f"{what} ends must lie within {TORCH_CAPSULE_MAX_REACH_MM:g} mm of the flange", "CFG_TORCH")
+        if not (_is_num(c["radius"]) and 0 <= c["radius"] <= TORCH_CAPSULE_MAX_RADIUS_MM):
+            bad(f"{what} radius must be a number from 0 to {TORCH_CAPSULE_MAX_RADIUS_MM:g} mm", "CFG_TORCH")
 
 
 def _validate_robot(v: dict[str, Any], bad, numbers) -> None:

@@ -91,6 +91,14 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         media = "model/gltf-binary" if path.suffix == ".glb" else None
         return FileResponse(path, media_type=media, headers={"Cache-Control": "max-age=86400"})
 
+    # Torch meshes (cell CAD, tools/import_cell_cad.py): same rules as the robot meshes.
+    @app.get(robots.TORCH_ASSET_ROUTE + "/{torch_id}/{name:path}", include_in_schema=False)
+    def torch_asset(torch_id: str, name: str):
+        path = robots.torch_asset_path(torch_id, name)
+        if path is None:
+            return JSONResponse({"detail": "not found"}, status_code=404)
+        return FileResponse(path, media_type="model/gltf-binary", headers={"Cache-Control": "max-age=86400"})
+
     @app.post("/api/config/open")
     def config_open(body: dict = Body(...)):
         session.open_config(_need(body, "path"))

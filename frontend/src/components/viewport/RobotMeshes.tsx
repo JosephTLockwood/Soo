@@ -1,53 +1,17 @@
 import { useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import * as THREE from "three";
-import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { toCreasedNormals } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { ProgramView, RobotEntry, RobotSample, Vec3 } from "@/api/types";
 import { abcQuaternion, linkPoses, movableJoints, rpyQuaternion, urdfJointValues } from "@/lib/robotLibrary";
+import { torchMode } from "@/lib/torch";
 import { useRobotEntry } from "@/store/robotLibrary";
 import { usePlayback } from "@/store/playback";
+import { type LinkPart, loadLinkParts } from "./meshParts";
 import { RobotArm, useRobotColors } from "./Robot";
+import { TorchMesh, useTorchParts } from "./Torch";
 
 /** The meshes must put the flange where the back end's kinematics does, within this (mm). */
 const FLANGE_CHECK_MM = 1;
-const CREASE = (35 * Math.PI) / 180;
-
-interface LinkPart {
-  cls: string; // "shell" | "dark" (material name in the .glb)
-  geometry: THREE.BufferGeometry;
-  matrix: THREE.Matrix4; // relative to the link frame
-}
-
-// Link geometry per .glb URL; static library data, kept for the session.
-const meshCache = new Map<string, Promise<Map<string, LinkPart[]>>>();
-
-function loadLinkParts(url: string): Promise<Map<string, LinkPart[]>> {
-  let p = meshCache.get(url);
-  if (!p) {
-    p = new GLTFLoader().loadAsync(url).then((gltf) => {
-      const out = new Map<string, LinkPart[]>();
-      gltf.scene.updateMatrixWorld(true);
-      for (const link of gltf.scene.children) {
-        const inv = link.matrixWorld.clone().invert();
-        const parts: LinkPart[] = [];
-        link.traverse((o) => {
-          const mesh = o as THREE.Mesh;
-          if (!mesh.isMesh) return;
-          const mat = mesh.material as THREE.Material;
-          // the .glb has no normals (smaller); creased normals keep CAD edges sharp
-          parts.push({ cls: mat.name, geometry: toCreasedNormals(mesh.geometry, CREASE), matrix: inv.clone().multiply(mesh.matrixWorld) });
-          mesh.geometry.dispose();
-        });
-        out.set(link.name, parts);
-      }
-      return out;
-    });
-    p.catch(() => meshCache.delete(url));
-    meshCache.set(url, p);
-  }
-  return p;
-}
 
 function baseMatrix(program: ProgramView): THREE.Matrix4 | null {
   const b = program.robot?.base_in_work;
@@ -72,9 +36,22 @@ export function flangeMismatch(entry: RobotEntry, base: THREE.Matrix4, samples: 
 /**
  * The robot: KUKA's link meshes posed with each sample's joint angles when the library has
  * meshes for the configured model, else (or while loading, or if anything doesn't add up)
- * the capsule stand-in.
+ * the capsule stand-in. The torch: its CAD mesh at the flange when [tool] names one and it
+ * loaded, else the flange -> TCP line.
  */
 export function RobotBody({ program }: { program: ProgramView }) {
+  const torchUrl = program.robot?.model?.torch_mesh_url ?? null;
+  const torch = useTorchParts(torchUrl);
+  const meshTorch = torchMode(torchUrl, torch) === "mesh" && torch?.parts ? torch.parts : null;
+  return (
+    <>
+      <ArmBody program={program} torchLine={!meshTorch} />
+      {meshTorch && <TorchMesh program={program} parts={meshTorch} />}
+    </>
+  );
+}
+
+function ArmBody({ program, torchLine }: { program: ProgramView; torchLine: boolean }) {
   const model = program.robot?.model;
   const base = model?.mesh_base_url ?? null;
   const { entry } = useRobotEntry(base ? model?.catalog_id : null);
@@ -105,13 +82,13 @@ export function RobotBody({ program }: { program: ProgramView }) {
     return true;
   }, [program, entry, parts, url]);
 
-  if (!usable || !entry || !parts) return <RobotArm program={program} />;
-  return <MeshArm program={program} entry={entry} links={parts.links} />;
+  if (!usable || !entry || !parts) return <RobotArm program={program} torchLine={torchLine} />;
+  return <MeshArm program={program} entry={entry} links={parts.links} torchLine={torchLine} />;
 }
 
 const UP = new THREE.Vector3(0, 1, 0);
 
-function MeshArm({ program, entry, links }: { program: ProgramView; entry: RobotEntry; links: Map<string, LinkPart[]> }) {
+function MeshArm({ program, entry, links, torchLine }: { program: ProgramView; entry: RobotEntry; links: Map<string, LinkPart[]>; torchLine: boolean }) {
   const robot = program.robot!;
   const colors = useRobotColors();
   const invalidate = useThree((s) => s.invalidate);
@@ -201,7 +178,7 @@ function MeshArm({ program, entry, links }: { program: ProgramView; entry: Robot
   return (
     <group>
       <primitive object={rig.root} />
-      <primitive object={rig.torch} />
+      {torchLine && <primitive object={rig.torch} />}
     </group>
   );
 }

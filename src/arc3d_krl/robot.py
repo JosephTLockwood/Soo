@@ -24,9 +24,13 @@ ROBROOT is assumed to equal WORLD (not checked on the controller).
 As-built check ([process]): at every sample the part deposited so far is an
 obstacle. Each deposit move is a rounded slab, bead_width wide and bead_height
 tall, with its top on the programmed path (work-frame Z is the build direction).
-The forearm, wrist and torch (minus its last 15 mm) must keep clearance_mm from
-it, and so must the TCP of every travel move (except 10 mm next to a bead start
-or end). Only link points within reach of the top of the material are queried,
+The forearm, wrist and torch (minus the 15 mm around the TCP) must keep clearance_mm
+from it, and so must the TCP of every travel move (except 10 mm next to a bead start
+or end).
+
+Torch: with [tool] torch_capsules (flange frame, from the cell CAD) the torch is those
+capsules; without, its centre line flange -> TCP. Either way the part within
+TORCH_TIP_EXCLUDED_MM (cell) / AS_BUILT_TORCH_TIP_MM (beads) of the TCP is not checked. Only link points within reach of the top of the material are queried,
 through a uniform grid, so a large program stays fast.
 """
 
@@ -53,8 +57,9 @@ JOINT_SIGN = np.array([-1.0, 1.0, 1.0, -1.0, 1.0, -1.0])
 SAMPLE_MM = 5.0
 MAX_SAMPLES_OUT = 20_000
 MAX_ISSUES = 1000
-TORCH_TIP_EXCLUDED_MM = 40.0  # last part of the torch near the TCP is not checked against [cell]
-AS_BUILT_TORCH_TIP_MM = 15.0  # ... nor this much against deposited beads
+TORCH_TIP_EXCLUDED_MM = 40.0  # torch within this of the TCP is not checked against [cell]
+AS_BUILT_TORCH_TIP_MM = 15.0  # ... nor within this against deposited beads
+TORCH_TCP_MISMATCH_MM = 50.0  # [tool] TCP further than this from the torch capsules' surface: warn
 AS_BUILT_JOIN_MM = 10.0  # a travel move's TCP may touch material this close to a bead start/end
 AS_BUILT_STEP_MM = 2.0  # point spacing along links for the as-built check
 AS_BUILT_TCP_STEP_MM = 1.0  # point spacing along travel moves
@@ -200,6 +205,34 @@ def segment_box_distance(a: np.ndarray, b: np.ndarray, lo: np.ndarray, hi: np.nd
     return np.maximum(best - (x1 - x0) * seg_len, 0.0)
 
 
+def clip_outside_sphere(a: np.ndarray, b: np.ndarray, c: np.ndarray, r: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The part of segments a-b (K,3) outside the spheres (c (K,3), radius r): the longer
+    piece when the sphere cuts the segment in two. Returns (a, b, usable); usable is False
+    where the whole segment is inside its sphere."""
+    d = b - a
+    f = a - c
+    A = np.maximum((d * d).sum(1), 1e-18)
+    B = (f * d).sum(1)
+    C = (f * f).sum(1) - r * r
+    disc = B * B - A * C
+    root = np.sqrt(np.maximum(disc, 0.0))
+    t0, t1 = (-B - root) / A, (-B + root) / A
+    cuts = (disc > 0) & (t1 > 0.0) & (t0 < 1.0)
+    before = np.clip(t0, 0.0, 1.0)  # piece [0, t0]
+    after = 1.0 - np.clip(t1, 0.0, 1.0)  # piece [t1, 1]
+    use_after = after > before
+    lo = np.where(cuts & use_after, np.clip(t1, 0.0, 1.0), 0.0)
+    hi = np.where(cuts & ~use_after, np.clip(t0, 0.0, 1.0), 1.0)
+    usable = ~cuts | (np.maximum(before, after) > 1e-9)
+    return a + lo[:, None] * d, a + hi[:, None] * d, usable
+
+
+def point_segment_distance(x: np.ndarray, a: np.ndarray, b: np.ndarray) -> float:
+    d = b - a
+    t = float(np.clip((x - a) @ d / max(float(d @ d), 1e-12), 0.0, 1.0))
+    return float(np.linalg.norm(x - (a + t * d)))
+
+
 # --- the path check -------------------------------------------------------------------------
 
 
@@ -331,7 +364,7 @@ def robot_to_work(cfg: CellConfig) -> Frame | None:
     return cfg.frame("base").compose(cfg.frame("work_frame")).inverse()
 
 
-def _model_dict(m: RobotModel) -> dict[str, Any]:
+def _model_dict(m: RobotModel, cfg: CellConfig | None = None) -> dict[str, Any]:
     return {
         "name": m.name,
         "status": m.status.value,
@@ -342,6 +375,8 @@ def _model_dict(m: RobotModel) -> dict[str, Any]:
         "catalog_id": m.catalog_id,
         # meshes only while the dims are still the library's (else they would not fit the model)
         "mesh_base_url": robots.mesh_base_url(m.catalog_id, asdict(m.dims)),
+        # torch mesh (flange frame) drawn at the flange: [tool] torch_model, from the cell CAD
+        "torch_mesh_url": robots.torch_mesh_url(cfg.torch_model()) if cfg is not None else None,
     }
 
 
@@ -373,7 +408,7 @@ def not_checked(cfg: CellConfig | None, reason: str) -> RobotCheck:
     view = {
         "status": "not_checked",
         "reason": reason,
-        "model": _model_dict(model) if model else None,
+        "model": _model_dict(model, cfg) if model else None,
         "base_in_work": _frame_dict(to_work) if to_work else None,
         "home_joints": list(model.home_joints) if model and model.home_joints else None,
         "samples": [],
@@ -404,6 +439,7 @@ class _Checker:
         self.dropped = 0
         self.failed: set[str] = set()
         self.as_built = "not_checked"
+        self.capsules = cfg.torch_capsules()
 
     # --- sampling ------------------------------------------------------------------------
     def _samples(self) -> None:
@@ -621,6 +657,40 @@ class _Checker:
                 Diagnostic(Severity.INFO, "ROBOT_SPEED_NOT_CHECKED", "joint speed not checked: [robot] has no max_speed_deg_s")
             )
 
+    def _torch_segments(self, fk: FkResult, exclude_mm: float) -> list[tuple[str, np.ndarray, np.ndarray, float, np.ndarray]]:
+        """Torch collision segments in ROBROOT: (label, a, b, radius, usable per sample), the
+        part within exclude_mm of the TCP left out."""
+        flange = fk.points[:, 4]
+        if not self.capsules:
+            a, b, ok = clip_outside_sphere(flange, self.tcp, self.tcp, exclude_mm)
+            return [("torch", a, b, self.m.link_radius_mm.get("torch", 0.0), ok)]
+        out = []
+        for c in self.capsules:
+            a = flange + fk.rotation @ np.array(c.a)
+            b = flange + fk.rotation @ np.array(c.b)
+            a, b, ok = clip_outside_sphere(a, b, self.tcp, exclude_mm)
+            out.append((f"torch {c.name}", a, b, c.radius, ok))
+        return out
+
+    def _check_tool_geometry(self) -> None:
+        """The capsules come from the real torch, the TCP from [tool] frame: they must agree,
+        else the torch is checked somewhere it isn't."""
+        if not self.capsules:
+            return
+        tcp = np.array([self.cfg.frame("tool").x, self.cfg.frame("tool").y, self.cfg.frame("tool").z])
+        gaps = [(point_segment_distance(tcp, np.array(c.a), np.array(c.b)) - c.radius, c.name) for c in self.capsules]
+        gap, name = min(gaps)
+        if gap > TORCH_TCP_MISMATCH_MM:
+            self.diags.append(
+                Diagnostic(
+                    Severity.WARNING,
+                    "ROBOT_TORCH_TCP",
+                    f"the [tool] TCP is {gap:.0f} mm from the torch ([tool] torch_capsules, nearest: {name}); a TCP "
+                    "at the wire tip is a stick-out (~10-25 mm) beyond the nozzle. The TCP frame and the torch "
+                    "geometry disagree, so the torch collision check is not where the real torch is",
+                )
+            )
+
     def _check_collisions(self, fk: FkResult) -> None:
         if not self.cfg.section("cell").usable:
             self.diags.append(Diagnostic(Severity.INFO, "ROBOT_CELL_UNKNOWN", "collisions not checked: [cell] is unknown"))
@@ -629,11 +699,13 @@ class _Checker:
         if not boxes:
             return
         radius = self.m.link_radius_mm
-        missing = [k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in radius]
+        missing = [
+            k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in radius and not (k == "torch" and self.capsules)
+        ]
         if missing:
             words = [k.replace("_", " ") for k in missing]  # "base, upper arm, forearm, wrist and torch"
             names = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
-            why = " (its 45° neck isn't modelled)" if missing == ["torch"] else ""
+            why = " and no [tool] torch_capsules" if missing == ["torch"] else ""
             self.diags.append(
                 Diagnostic(
                     Severity.INFO,
@@ -645,17 +717,12 @@ class _Checker:
             )
         pts = fk.points  # origin, A2, A3, wrist, flange
         tcp = self.tcp
-        torch_vec = tcp - pts[:, 4]
-        torch_len = np.linalg.norm(torch_vec, axis=1)
-        keep = np.clip((torch_len - TORCH_TIP_EXCLUDED_MM) / np.maximum(torch_len, 1e-9), 0.0, 1.0)
-        torch_end = pts[:, 4] + torch_vec * keep[:, None]
+        everywhere = np.ones(len(tcp), dtype=bool)
         segments = [
-            ("base", pts[:, 0], pts[:, 1]),
-            ("upper_arm", pts[:, 1], pts[:, 2]),
-            ("forearm", pts[:, 2], pts[:, 3]),
-            ("wrist", pts[:, 3], pts[:, 4]),
-            ("torch", pts[:, 4], torch_end),
+            (link, pts[:, i], pts[:, j], radius.get(link, 0.0), everywhere)
+            for link, i, j in (("base", 0, 1), ("upper_arm", 1, 2), ("forearm", 2, 3), ("wrist", 3, 4))
         ]
+        segments += self._torch_segments(fk, TORCH_TIP_EXCLUDED_MM)
         margin = self.m.collision_margin_mm
         hit = np.zeros(len(tcp), dtype=bool)
         what = np.full(len(tcp), "", dtype=object)
@@ -664,14 +731,14 @@ class _Checker:
             lo, hi = np.array(box.min_xyz), np.array(box.max_xyz)
             # The base stands on whatever box holds ROBROOT (the pedestal): not a collision.
             under_base = bool(np.all(lo - margin <= 0.0) and np.all(0.0 <= hi + margin))
-            for link, a, b in segments:
+            for link, a, b, r, usable in segments:
                 if link == "base" and under_base:
                     continue
-                limit = radius.get(link, 0.0) + margin
+                limit = r + margin
                 # Prefilter: the segment's bounding box, grown by the limit, must overlap the box
                 # (the distance between the two boxes is a lower bound of the true distance).
                 near = np.all((np.minimum(a, b) - limit <= hi) & (np.maximum(a, b) + limit >= lo), axis=1)
-                cand = valid & near
+                cand = valid & near & usable
                 idx = np.flatnonzero(cand & ~hit)
                 if not idx.size:
                     continue
@@ -703,8 +770,16 @@ class _Checker:
         if not dep.any():
             return
         radius = self.m.link_radius_mm
-        links = ("forearm", "wrist", "torch")
-        reach = max(radius.get(link, 0.0) for link in links) + proc.clearance_mm + AS_BUILT_STEP_MM
+        # Robot links, per sample, in the work frame (the beads' frame).
+        rot, off = _frame_matrix(self.to_work)
+        pts = fk.points @ rot.T + off
+        everywhere = np.ones(len(pts), dtype=bool)
+        segments = [
+            ("forearm", pts[:, 2], pts[:, 3], radius.get("forearm", 0.0), everywhere),
+            ("wrist", pts[:, 3], pts[:, 4], radius.get("wrist", 0.0), everywhere),
+        ]
+        segments += [(n, a @ rot.T + off, b @ rot.T + off, r, ok) for n, a, b, r, ok in self._torch_segments(fk, AS_BUILT_TORCH_TIP_MM)]
+        reach = max(seg[3] for seg in segments) + proc.clearance_mm + AS_BUILT_STEP_MM
         grid = BeadGrid(
             self.starts_work[dep], self.ends_work[dep], np.flatnonzero(dep), proc.bead_width_mm, proc.bead_height_mm, reach
         )
@@ -720,14 +795,7 @@ class _Checker:
             m = self.moves[int(grid.order[seg])]
             return {"bead": int(m.bead), "layer": int(m.layer)}  # type: ignore[arg-type]
 
-        # Robot links, per sample.
-        rot, off = _frame_matrix(self.to_work)
-        pts = fk.points @ rot.T + off
         tcp = self.tcp_work
-        flange = pts[:, 4]
-        torch = tcp - flange
-        torch_len = np.linalg.norm(torch, axis=1)
-        torch_end = flange + torch * np.clip(1.0 - AS_BUILT_TORCH_TIP_MM / np.maximum(torch_len, 1e-9), 0.0, 1.0)[:, None]
         valid = np.flatnonzero(self.reach & (top_before[self.move_of] > -np.inf))
         hit = np.zeros(len(tcp), dtype=bool)
         closest = np.full(len(tcp), np.inf)
@@ -735,14 +803,14 @@ class _Checker:
         hit_bead: dict[int, dict[str, int]] = {}
         hit_text: dict[int, str] = {}
         allowance = f"needs {proc.clearance_mm:g} mm clearance (checked with a {AS_BUILT_STEP_MM / 2:g} mm sampling allowance)"
-        for link, a, b in (("forearm", pts[:, 2], pts[:, 3]), ("wrist", pts[:, 3], pts[:, 4]), ("torch", flange, torch_end)):
-            if not valid.size:
-                break
-            r = radius.get(link, 0.0)
+        for link, a, b, r, usable in segments:
+            todo = valid[usable[valid]]
+            if not todo.size:
+                continue
             limit = r + proc.clearance_mm + AS_BUILT_STEP_MM / 2.0  # half the spacing: never miss a hit
-            thr = top_before[self.move_of[valid]] + limit
-            p, k, _ = band_points(a[valid], b[valid], thr, AS_BUILT_STEP_MM)
-            sample = valid[k]
+            thr = top_before[self.move_of[todo]] + limit
+            p, k, _ = band_points(a[todo], b[todo], thr, AS_BUILT_STEP_MM)
+            sample = todo[k]
             pi, si, dist = grid.nearest_hits(p, self.move_of[sample], np.full(len(p), limit))
             for i, seg, d in zip(sample[pi], si, dist):
                 gap = d - r  # link surface to bead surface
@@ -811,6 +879,7 @@ class _Checker:
         self._samples()
         self._solve()
         self._check_joints()
+        self._check_tool_geometry()
         fk = forward(self.m.dims, self.q)
         self._check_collisions(fk)
         self._check_as_built(fk)
@@ -871,7 +940,7 @@ class _Checker:
         return {
             "status": "checked",
             "reason": None,
-            "model": _model_dict(self.m),
+            "model": _model_dict(self.m, self.cfg),
             "base_in_work": _frame_dict(self.to_work),
             "home_joints": list(self.m.home_joints) if self.m.home_joints else None,
             "samples": samples,

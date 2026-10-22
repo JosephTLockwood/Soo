@@ -41,11 +41,127 @@
     "forearm": 275.0,
     "wrist": 56.0
    },
-   "meshes": null,
-   "source": "Dims: cell CAD, matching KUKA datasheet 0000-355-822 V3.1; limits and speeds: same datasheet. Not in KUKA's ROS descriptions, so no meshes",
+   "meshes": {
+    "file": "visual.glb",
+    "triangles": 23486,
+    "bytes": 240008,
+    "cell_mm": 15.98
+   },
+   "source": "Dims and meshes: cell CAD (KR_6_R1840-2_arc_HW_V01.step, docs/cell_cad_findings.md section 8), dims matching KUKA datasheet 0000-355-822 V3.1; limits and speeds: same datasheet. NOT VERIFIED on the cell",
    "source_url": null,
-   "validation": null,
-   "urdf": null
+   "validation": {
+    "poses": 204,
+    "max_position_error_mm": 9.09e-13,
+    "max_rotation_error_deg": 1.71e-06,
+    "passed": true
+   },
+   "urdf": {
+    "root": "base_link",
+    "root_in_base": {
+     "xyz_mm": [0.0, 0.0, 0.0],
+     "rpy": [0.0, 0.0, 0.0]
+    },
+    "joints": [
+     {
+      "name": "joint_1",
+      "parent": "base_link",
+      "child": "link_1",
+      "xyz_mm": [0.0, 0.0, 0.0],
+      "rpy": [0.0, 0.0, 0.0],
+      "axis": [0.0, 0.0, -1.0]
+     },
+     {
+      "name": "joint_2",
+      "parent": "link_1",
+      "child": "link_2",
+      "xyz_mm": [170.0, 0.0, 425.0],
+      "rpy": [0.0, 0.0, 0.0],
+      "axis": [0.0, 1.0, 0.0]
+     },
+     {
+      "name": "joint_3",
+      "parent": "link_2",
+      "child": "link_3",
+      "xyz_mm": [810.0, 0.0, 0.0],
+      "rpy": [0.0, 0.0, 0.0],
+      "axis": [0.0, 1.0, 0.0]
+     },
+     {
+      "name": "joint_4",
+      "parent": "link_3",
+      "child": "link_4",
+      "xyz_mm": [0.0, 0.0, 210.0],
+      "rpy": [0.0, 0.0, 0.0],
+      "axis": [-1.0, 0.0, 0.0]
+     },
+     {
+      "name": "joint_5",
+      "parent": "link_4",
+      "child": "link_5",
+      "xyz_mm": [837.0, 0.0, 0.0],
+      "rpy": [0.0, 0.0, 0.0],
+      "axis": [0.0, 1.0, 0.0]
+     },
+     {
+      "name": "joint_6",
+      "parent": "link_5",
+      "child": "link_6",
+      "xyz_mm": [80.0, 0.0, 0.0],
+      "rpy": [0.0, 0.0, 0.0],
+      "axis": [-1.0, 0.0, 0.0]
+     },
+     {
+      "name": "link6-flange",
+      "parent": "link_6",
+      "child": "flange",
+      "xyz_mm": [0.0, 0.0, 0.0],
+      "rpy": [0.0, 0.0, 0.0],
+      "axis": null
+     }
+    ],
+    "joint_map": [
+     {
+      "sign": 1,
+      "offset_deg": 0
+     },
+     {
+      "sign": 1,
+      "offset_deg": 0
+     },
+     {
+      "sign": 1,
+      "offset_deg": 0
+     },
+     {
+      "sign": 1,
+      "offset_deg": 0
+     },
+     {
+      "sign": 1,
+      "offset_deg": 0
+     },
+     {
+      "sign": 1,
+      "offset_deg": 0
+     }
+    ]
+   },
+   "notes": [],
+   "mesh_source": {
+    "file": "KR_6_R1840-2_arc_HW_V01.step",
+    "sha256": "1eccf94c972e02ef9bd616e0fdb123b1bddf65981f7a15f3a867b3b2e8bc4af8",
+    "generated_by": "tools/import_cell_cad.py",
+    "link_bodies": {
+     "base_link": ["Body8", "Body6", "Body7", "Body9"],
+     "link_1": ["Body1"],
+     "link_2": ["Body3"],
+     "link_3": ["Body2"],
+     "link_4": ["Body10"],
+     "link_5": ["Body4"],
+     "link_6": ["Body5"]
+    },
+    "dense_triangles": 380849
+   }
   },
   {
    "id": "kr4_r600",

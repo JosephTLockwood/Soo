@@ -56,7 +56,13 @@ def robot_check_gaps(cfg: CellConfig) -> list[str]:
     gaps = list(ROBOT_CHECK_GAPS)
     if cfg.section("robot").usable:
         missing = [k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in cfg.robot().link_radius_mm]
-        if "torch" in missing:
+        if cfg.torch_capsules():
+            missing = [k for k in missing if k != "torch"]
+            gaps.append(
+                "the torch is checked as [tool] torch_capsules (nominal from the cell CAD, not measured); "
+                "they only sit where the real torch is while the [tool] TCP is at their wire tip"
+            )
+        elif "torch" in missing:
             gaps.append(
                 "the torch geometry (45 deg neck) is not modelled: it is checked as its centre line "
                 "(flange -> TCP) plus collision_margin_mm"

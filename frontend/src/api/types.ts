@@ -221,6 +221,8 @@ export interface RobotModel {
   catalog_id?: string | null;
   /** "/robot-assets/<id>/" when the library has meshes for it and the dims are still the library's */
   mesh_base_url?: string | null;
+  /** "/torch-assets/<id>/visual.glb": [tool] torch_model's mesh in the flange frame (mm); null = draw the flange -> TCP line */
+  torch_mesh_url?: string | null;
 }
 
 // ---- Robot library (docs/API.md "Robot library")

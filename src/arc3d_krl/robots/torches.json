@@ -1,0 +1,125 @@
+{
+ "schema": 1,
+ "generated_by": "tools/import_cell_cad.py",
+ "torches": [
+  {
+   "id": "fronius_mtb500i_w_r45_l209_h107",
+   "name": "Fronius MTB 500i W R/45°/L209/H107, CrashBox /i PAP XL",
+   "status": "NOMINAL FROM CAD - NOT A MEASURED TCP",
+   "source": {
+    "file": "Weld_Torch.step",
+    "sha256": "1188287c771b67ccf57c2d580dc8ea5f65592dd1bf283f717f333bf6e6ebca5d",
+    "generated_by": "tools/import_cell_cad.py"
+   },
+   "frame": "flange",
+   "torch_frame_in_flange": {
+    "x": 0.0,
+    "y": 0.0,
+    "z": 0.0,
+    "a": 0.0,
+    "b": 0.0,
+    "c": 90.0
+   },
+   "mount": "torch frame origin = flange face centre: adapter Z0158881_S counterbore (dia 65 x 4) over the flange spigot, 6 x dia 4 pins in the flange's dia 58 holes; clocking from Cell_ASM.step (neck to flange -Z at A6 = 0)",
+   "tcp_nominal": {
+    "x": 306.6,
+    "y": 0.0,
+    "z": -107.0,
+    "a": 0.0,
+    "b": 45.0,
+    "c": 0.0
+   },
+   "wire": {
+    "diameter_mm": 1.2,
+    "stickout_mm": 17.0,
+    "direction_in_flange": [
+     0.7071,
+     0.0,
+     -0.7071
+    ]
+   },
+   "nozzle_front_in_flange": [
+    294.58,
+    0.0,
+    -94.98
+   ],
+   "contact_tip_front_in_flange": [
+    294.58,
+    0.0,
+    -94.98
+   ],
+   "catalogue_check": {
+    "L_mm": 209.0,
+    "H_mm": 107.0,
+    "from": "neck shoulder plane (Z0134684_3D_EXPORT_S z = 12)"
+   },
+   "capsules": [
+    {
+     "name": "body",
+     "a": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "b": [
+      100.0,
+      0.0,
+      0.0
+     ],
+     "radius": 58.0
+    },
+    {
+     "name": "neck",
+     "a": [
+      100.0,
+      0.0,
+      0.0
+     ],
+     "b": [
+      251.45,
+      0.0,
+      -51.85
+     ],
+     "radius": 36.0
+    },
+    {
+     "name": "nozzle",
+     "a": [
+      251.45,
+      0.0,
+      -51.85
+     ],
+     "b": [
+      294.58,
+      0.0,
+      -94.98
+     ],
+     "radius": 13.0
+    }
+   ],
+   "capsule_method": "radius = max distance of the mesh vertices of the capsule's parts (x >= 0 in the flange frame) from its segment, rounded up to 1 mm",
+   "capsule_parts": {
+    "body": [
+     "Z0158881_S",
+     "Z0146436_S",
+     "Z0175000_S",
+     "BZ0009_MUTTER_S"
+    ],
+    "neck": [
+     "Z0134684_3D_EXPORT_S"
+    ],
+    "nozzle": [
+     "Z0146786_S",
+     "Z0212469_SLEEVE_M8X1_5_S"
+    ]
+   },
+   "meshes": {
+    "file": "visual.glb",
+    "triangles": 3971,
+    "bytes": 35976,
+    "cell_mm": 9.83,
+    "dense_triangles": 322522
+   }
+  }
+ ]
+}

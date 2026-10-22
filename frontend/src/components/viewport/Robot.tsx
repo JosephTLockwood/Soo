@@ -54,7 +54,7 @@ function withColumnTop(s: RobotSample): Vec3[] {
  * discs on the A2/A3 axes, a ball at the wrist and the torch from flange to TCP.
  * Updated imperatively from the playback store, so playing never re-renders React.
  */
-export function RobotArm({ program }: { program: ProgramView }) {
+export function RobotArm({ program, torchLine = true }: { program: ProgramView; torchLine?: boolean }) {
   const robot = program.robot!;
   const colors = useRobotColors();
   const invalidate = useThree((s) => s.invalidate);
@@ -138,7 +138,7 @@ export function RobotArm({ program }: { program: ProgramView }) {
       ))}
       <primitive object={parts.wrist} />
       <primitive object={parts.flange} />
-      <primitive object={parts.torchMesh} />
+      {torchLine && <primitive object={parts.torchMesh} />}
       <primitive object={parts.baseDisc} />
     </group>
   );

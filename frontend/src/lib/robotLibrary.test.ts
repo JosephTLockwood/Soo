@@ -94,7 +94,7 @@ describe("robot picker: the values a choice writes", () => {
     const c = robotSectionValues({ ...cell, max_speed_deg_s: null }, { max_speed_deg_s: [1, 2, 3, 4, 5, 6] });
     expect(c).not.toHaveProperty("max_speed_deg_s"); // never another robot's speeds
     expect(c.link_radius_mm).toEqual(cell.link_radius_mm);
-    expect(c.source).toMatch(/^Dims: cell CAD, matching KUKA datasheet/);
+    expect(c.source).toMatch(/^Dims and meshes: cell CAD \(KR_6_R1840-2_arc_HW_V01\.step/);
   });
 
   it("says what a choice replaces and what is still unconfirmed", () => {

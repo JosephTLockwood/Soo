@@ -33,11 +33,22 @@ deposit_off = "M101"
 
 [tool]
 status = "mock"
-note = """Placeholder TCP: a straight torch 400 mm out of the flange face. The real TCP must be measured
-on the robot (not derived from catalogue 209 mm / 45 deg); the real torch has a 45 deg neck."""
-# KUKA convention: tool +X is the working direction (along the wire), here also the flange +X.
+note = """NOMINAL FROM CAD, NOT MEASURED: wire tip of the Fronius MTB 500i W R/45/L209/H107 + CrashBox
+from Weld_Torch.step (docs/cell_cad_findings.md section 10), 17 mm stick-out. The real TCP must be
+measured on the robot (XYZ 4-point + ABC 2-point); mounting, clocking and stick-out will differ."""
+# KUKA convention: tool +X is the working direction (along the wire); B 45 = the 45 deg neck.
 torch_axis = "+X"
-frame = { x = 400.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }
+frame = { x = 306.6, y = 0.0, z = -107.0, a = 0.0, b = 45.0, c = 0.0 }
+# The torch on the flange, NOMINAL FROM CAD (docs/cell_cad_findings.md section 10; Weld_Torch.step
+# via tools/import_cell_cad.py): Fronius MTB 500i W R/45/L209/H107 + CrashBox /i PAP XL. The viewer
+# draws torch_model at the flange; the robot check uses torch_capsules (flange frame, mm) instead of
+# the flange -> TCP centre line. The frame above is the CAD's wire tip; replace it with the measured TCP.
+torch_model = "fronius_mtb500i_w_r45_l209_h107"
+torch_capsules = [
+  { name = "body", a = [0.0, 0.0, 0.0], b = [100.0, 0.0, 0.0], radius = 58.0 },
+  { name = "neck", a = [100.0, 0.0, 0.0], b = [251.45, 0.0, -51.85], radius = 36.0 },
+  { name = "nozzle", a = [251.45, 0.0, -51.85], b = [294.58, 0.0, -94.98], radius = 13.0 },
+]
 
 [load]
 status = "unknown"
@@ -59,8 +70,8 @@ frame = { x = 304.8, y = 457.2, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }
 
 [orientation]
 status = "mock"
-note = "Torch orientation in the work frame, KUKA A/B/C (deg). B=90 turns tool +X to point straight down."
-a = 0.0
+note = "Torch orientation in the work frame, KUKA A/B/C (deg). B=90 turns tool +X to point straight down; A=180 turns the 45 deg torch about the vertical so the wrist stays far from its singularity (|A5| ~96 deg vs ~14 deg at A=0, with the CAD-nominal TCP). Example choice: confirm with the weld procedure."
+a = 180.0
 b = 90.0
 c = 0.0
 
@@ -94,6 +105,8 @@ the KUKA datasheet's workspace drawing (425/170/810/210/837/80 mm). Joint limits
 KUKA datasheet 0000-355-822 V3.1 (11.04.2023). Still MOCK: confirm the controller's software limits
 ($SOFTN_END/$SOFTP_END), which may be tighter, and that this is the installed robot."""
 name = "KR 6 R1840-2 arc HW"
+# robot library entry with these values and the 3D model made from the cell CAD (tools/import_cell_cad.py)
+catalog_id = "kr6_r1840_2_arc_hw_cell"
 source = "Dims: Cell_ASM.step robot model, matching KUKA datasheet 0000-355-822 V3.1 workspace drawing; limits and speeds: same datasheet (mechanical ranges). NOT VERIFIED against the controller software limits"
 # mm. a3 = A4 axis 210 above the A3 axis at home. Home: A3 axis (170, 0, 1235), wrist centre
 # (1007, 0, 1445), flange face centre (1087, 0, 1445) with normal +X.
@@ -109,8 +122,8 @@ wrist_singularity_deg = 1.0    # |A5| below this is an error
 wrist_warning_deg = 5.0        # |A5| below this is a warning
 # Collision capsule radii about each link axis: envelope radii from the CAD (p95), deliberately
 # conservative (upper arm: arm offset to one side; forearm: includes the A3 housing ~210 mm
-# below A4), NOT VERIFIED. No torch radius: the 45 deg neck isn't modelled, so the torch is
-# checked as its centre line (flange -> TCP) plus collision_margin_mm.
+# below A4), NOT VERIFIED. No torch radius here: the torch is [tool] torch_capsules (body, 45 deg
+# neck, nozzle from the CAD); without them it would be checked as its centre line flange -> TCP.
 link_radius_mm = { base = 236.0, upper_arm = 221.0, forearm = 275.0, wrist = 56.0 }
 collision_margin_mm = 10.0
 

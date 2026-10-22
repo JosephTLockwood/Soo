@@ -13,11 +13,12 @@ from arc3d_krl.export import convert_text, production_blockers
 from arc3d_krl.frames import matrix_to_abc
 from arc3d_krl.robot import BRANCHES, JOINT_SIGN, branch_name, forward, inverse, inverse_all, segment_box_distance
 
-from conftest import ERRORS, MOCK_CONFIG, SQUARE, SYNTH_DIMS, cell_toml, corner_origin, robot_toml
+from conftest import ERRORS, MOCK_CONFIG, SQUARE, SYNTH_DIMS, cell_toml, corner_origin, legacy_tool, robot_toml, without_torch
 
 DIMS = RobotDims(**SYNTH_DIMS)
 PEDESTAL = '{ name = "pedestal", min = [-300.0, -300.0, -600.0], max = [300.0, 300.0, 0.0] }'
-MOCK_NO_ROBOT = corner_origin(MOCK_CONFIG.read_text(encoding="utf-8")).split("[robot]")[0]
+# The arm tests use the centre-line torch (no [tool] torch_capsules): their TCP is not the real torch's.
+MOCK_NO_ROBOT = without_torch(legacy_tool(corner_origin(MOCK_CONFIG.read_text(encoding="utf-8")))).split("[robot]")[0]
 
 
 def mock_with_robot(robot_extra="", cell=PEDESTAL, robot_status="mock", process=None):
@@ -456,16 +457,23 @@ def test_mock_link_radii_and_torch_gap_in_report(mock_cfg, tmp_path):
     r = convert_text(SQUARE.read_text(encoding="utf-8"), "square.gcode", mock_cfg, tmp_path)
     gaps = r.report["robot"]["known_gaps"]
     assert "guarding walls are not modelled" in gaps
-    assert any("torch geometry (45 deg neck) is not modelled" in g for g in gaps)
+    assert any("torch is checked as [tool] torch_capsules" in g for g in gaps)
+    assert not any("45 deg neck" in g for g in gaps)
     assert any("work Z=0 touches it" in g for g in gaps)
-    assert "45 deg neck" in r.files["report_md"].read_text(encoding="utf-8")
+    assert "torch_capsules" in r.files["report_md"].read_text(encoding="utf-8")
+    # without capsules the report still says the torch is only its centre line
+    r = convert_text(SQUARE.read_text(encoding="utf-8"), "square.gcode", parse_config(without_torch(mock_cfg.raw_text)), tmp_path / "c")
+    assert any("torch geometry (45 deg neck) is not modelled" in g for g in r.report["robot"]["known_gaps"])
 
 
 def test_link_radius_note_names_the_missing_links(mock_cfg):
+    # the mock has every link radius and the torch capsules: no note
     v = analyze(SQUARE.read_text(encoding="utf-8"), mock_cfg, None, "square.gcode", None)
+    assert not [d for d in v["diagnostics"] if d["code"] == "ROBOT_LINK_RADIUS"]
+    v = analyze(SQUARE.read_text(encoding="utf-8"), parse_config(without_torch(mock_cfg.raw_text)), None, "square.gcode", None)
     (note,) = [d["message"] for d in v["diagnostics"] if d["code"] == "ROBOT_LINK_RADIUS"]
     assert note == (
-        "torch has no radius in [robot] link_radius_mm (its 45° neck isn't modelled): "
+        "torch has no radius in [robot] link_radius_mm and no [tool] torch_capsules: "
         "checked as its centre line plus the 10 mm margin"
     )
     v = analyze(SQUARE.read_text(encoding="utf-8"), mock_with_robot(), None, "square.gcode", None)

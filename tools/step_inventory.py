@@ -662,8 +662,11 @@ class Analyzer:
             self.nauo[eid] = rec
             self.children[rec["parent"]].append(eid)
             related.add(rec["child"])
-        self.roots = [pd for pd in self.pd_product if pd not in related and self.children.get(pd)]
-        self.orphans = [pd for pd in self.pd_product if pd not in related and not self.children.get(pd)]
+        # Every definition that is nobody's child is a root: the top assembly, or the part
+        # itself in a single-part file. Childless roots next to an assembly are unused parts.
+        self.roots = [pd for pd in self.pd_product if pd not in related]
+        has_assembly = any(self.children.get(pd) for pd in self.roots)
+        self.orphans = [pd for pd in self.roots if has_assembly and not self.children.get(pd)]
 
     def pd_label(self, pd):
         """Product name, plus the product id when it differs from the name."""

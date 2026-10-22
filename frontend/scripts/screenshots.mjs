@@ -18,7 +18,7 @@ mkdirSync(outDir, { recursive: true });
 
 // preview serves dist/ and proxies /api to the back end on 8765 (vite.config.ts), for --real
 const server = await preview({
-  preview: { port: 4179, strictPort: true, host: "127.0.0.1", proxy: { "/api": { target: "http://127.0.0.1:8765" }, "/robot-assets": { target: "http://127.0.0.1:8765" } } },
+  preview: { port: 4179, strictPort: true, host: "127.0.0.1", proxy: { "/api": { target: "http://127.0.0.1:8765" }, "/robot-assets": { target: "http://127.0.0.1:8765" }, "/torch-assets": { target: "http://127.0.0.1:8765" } } },
   logLevel: "warn",
 });
 const base = "http://127.0.0.1:4179/";

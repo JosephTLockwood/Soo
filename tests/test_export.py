@@ -155,7 +155,7 @@ def test_velocity_is_m_per_s(tmp_path):
 def test_points_are_in_base_with_configured_orientation(tmp_path):
     src = _convert(tmp_path).krl.main.src
     # mock work_frame puts G-code 0,0 at the table centre: BASE = G-code + (304.8, 457.2, 0)
-    assert "LIN {X 354.800,Y 467.200,Z 1.000,A 0.000,B 90.000,C 0.000}" in src
+    assert "LIN {X 354.800,Y 467.200,Z 1.000,A 180.000,B 90.000,C 0.000}" in src
 
 
 def test_report(tmp_path):

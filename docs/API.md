@@ -300,3 +300,11 @@ interface RobotEntry extends RobotSummary {
   are served (anything else, including `..`, encoded separators and hidden files, is a 404).
   The viewer draws them only when the URDF chain puts the flange within 1 mm of the samples'
   flange, else it falls back to the capsule robot.
+
+## Torch (v1.2 addition)
+
+`[tool]` may name a library torch (`torch_model`, from `src/arc3d_krl/robots/torches.json`) and
+carry `torch_capsules` (list of {name, a: Vec3, b: Vec3, radius} in the flange frame, mm) used by the
+robot check instead of the flange→TCP centre line. `ProgramView.robot.model.torch_mesh_url` is the
+torch mesh (flange frame) or null; meshes are served without a token under `/torch-assets/<id>/`,
+with the same path rules as `/robot-assets`.

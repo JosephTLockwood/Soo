@@ -34,7 +34,8 @@ def _errors(v):
 def test_square(mock_cfg):
     v = _view(SQUARE, mock_cfg)
     assert v["ok"] is True and v["stage_failed"] is None
-    assert not [d for d in v["diagnostics"] if d["severity"] != "info"]
+    # The only warning: the mock [tool] TCP is still the placeholder, not the torch capsules' wire tip.
+    assert [d["code"] for d in v["diagnostics"] if d["severity"] != "info"] == ["ROBOT_TORCH_TCP"]
     assert v["name"] == "square.gcode" and v["line_count"] == 11 and len(v["sha256"]) == 64
     assert [m["line"] for m in v["moves"]] == [3, 4, 6, 7, 8, 9, 11]
     first, weld = v["moves"][0], v["moves"][2]

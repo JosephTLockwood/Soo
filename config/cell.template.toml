@@ -29,6 +29,8 @@ status = "unknown"
 status = "unknown"
 # torch_axis = "+X"
 # frame = { x = ?, y = ?, z = ?, a = ?, b = ?, c = ? }   # measured TCP (XYZ 4-point + ABC)
+# torch_model = "fronius_mtb500i_w_r45_l209_h107"   # library torch: 3D model in the viewer
+# torch_capsules = [ { name = "body", a = [..], b = [..], radius = .. }, ... ]   # flange frame, mm
 
 [load]
 status = "unknown"
