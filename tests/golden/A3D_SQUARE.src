@@ -15,7 +15,7 @@ DEF A3D_SQUARE( )
 ; Source : square.gcode
 ;          sha256 c8bb5d1183bc9d8180951e643424651bb70d07546336d1f4164574beb6c62cc8
 ; Config : mock_cell.toml
-;          sha256 eb4b4ca3c9613bf63483e264074e01266c4f4244c515a71820e9671a5606d88f
+;          sha256 59d09733a55b00aceafed4744eb5775ef2b1d4b944d818fd38b9b390e0de3d3f
 ; By     : arc3d-krl 0.2.0 at 2000-01-01T00:00:00+00:00
 ; Beads 1, moves 7, weld 160.0 mm, travel 8.0 mm (travel excludes the unplanned approach)
 ; Trailing ';Lnn' on each LIN = source line in the G-code file.
@@ -25,7 +25,7 @@ BAS(#INITMOV,0)
 ; MOCK output: stop here so nobody runs this on the real cell by accident.
 HALT
 $BASE={X 874.800,Y -863.600,Z 419.100,A 0.000,B 0.000,C 0.000} ; MOCK: example base, NOT calibrated
-$TOOL={X 306.600,Y 0.000,Z 107.000,A 0.000,B -45.000,C 0.000} ; MOCK: example TCP, NOT measured
+$TOOL={X 107.000,Y 0.000,Z 306.600,A 0.000,B -45.000,C 0.000} ; MOCK: example TCP, NOT measured
 ; $LOAD is NOT set: tool load data must come from a verified measurement.
 $IPO_MODE=#BASE
 ARC3D_MOCK_ARC=FALSE

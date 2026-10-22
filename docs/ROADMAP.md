@@ -20,6 +20,7 @@ Status as of 2026-10-21. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
   converter from STEP (3D model, joint layout, limits, tool point, collision shapes), labelled custom / not verified
   and validated like the KUKA library; "Import cell…" to refresh table/pedestal/reamer/guarding with a diff to accept.
   Decide: packs (small exe) vs STEP import inside Soo (exe roughly 3× larger).
+- ⬜ Suggest the torch orientation (A, about the vertical) from where the part sits relative to the robot, so the wrist stays bent and untwisted (e.g. A ≈ 180° − robot azimuth to the part)
 - ⬜ Simulator hand-off: package the export so it drops straight into iiQWorks.Sim (needs the import format from 4.)
 
 ## 2. Needs a decision or data from the team (see QUESTIONS.md)

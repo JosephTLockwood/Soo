@@ -57,6 +57,9 @@ sys.path.insert(0, str(TOOLS))
 
 import import_kuka_robots as kuka  # noqa: E402
 import step_inventory as si  # noqa: E402
+sys.path.insert(0, str(TOOLS.parent / "src"))
+from arc3d_krl.frames import abc_to_matrix, matrix_to_abc  # noqa: E402
+from arc3d_krl.robot import KUKA_FLANGE_IN_INTERNAL  # noqa: E402
 
 ROOT = TOOLS.parent
 ROBOTS = ROOT / "src" / "arc3d_krl" / "robots"
@@ -88,11 +91,19 @@ TORCH_MESH = {"size_min": 0.5, "size_max": 8.0, "curvature": 12}
 # Torch frame (Weld_Torch.step) in the flange frame. Origin: the adapter Z0158881_S has 6 x
 # dia 4 dowel pins on the flange's dia 58 hole circle and a dia 65 x 4 mm counterbore for the
 # flange's r 32.5 spigot; the counterbore floor (adapter z = 4) is the torch frame origin and
-# seats on the flange face. Rotation Rx(-90): torch Y = flange -Z, so the neck (torch -Y)
-# points to flange +Z. Cell_ASM.step showed the opposite clocking (neck to flange -Z at A6 = 0),
-# but the team reports the torch is mounted the other way up (2026-10-21): 180 deg about the
-# flange axis from the CAD. Confirm on the robot when the TCP is measured.
-TORCH_IN_FLANGE = (0.0, 0.0, 0.0, 0.0, 0.0, -90.0)  # x, y, z, a, b, c (KUKA ABC)
+# seats on the flange face. Rotation Rx(+90): torch Y = flange Z, so the neck (torch -Y)
+# points to flange -Z, the clocking in Cell_ASM.step at A6 = 0 (neck down at HOME, confirmed by
+# the team's assembly screenshot 2026-10-21). This is Soo's internal flange frame (X out of the
+# flange); torches.json also lists the TCP and capsules in KUKA's $FLANGE convention (*_kuka).
+TORCH_IN_FLANGE = (0.0, 0.0, 0.0, 0.0, 0.0, 90.0)  # x, y, z, a, b, c (KUKA ABC)
+
+
+def _to_kuka_frame(f: dict) -> dict:
+    """A frame in the internal flange frame (X out) -> KUKA's $FLANGE convention (Z out)."""
+    m = KUKA_FLANGE_IN_INTERNAL.T
+    pos = m @ np.array([f["x"], f["y"], f["z"]])
+    a, b, c = matrix_to_abc(tuple(map(tuple, m @ np.array(abc_to_matrix(f["a"], f["b"], f["c"])))))
+    return {"x": _r(pos[0]), "y": _r(pos[1]), "z": _r(pos[2]), "a": _r(a + 0.0), "b": _r(b + 0.0), "c": _r(c + 0.0)}
 ADAPTER = "Z0158881_S"
 ADAPTER_SEAT_Z_MM = 4.0  # counterbore depth: adapter local z of the counterbore floor
 NECK = "Z0134684_3D_EXPORT_S"
@@ -414,14 +425,22 @@ def build_torch(step: Path, budget: int) -> dict:
         "frame": "flange",
         "torch_frame_in_flange": tf,
         "mount": "torch frame origin = flange face centre: adapter Z0158881_S counterbore (dia 65 x 4) over the "
-                 "flange spigot, 6 x dia 4 pins in the flange's dia 58 holes; clocking per the team (neck to "
-                 "flange +Z; Cell_ASM.step had it the other way up)",
+                 "flange spigot, 6 x dia 4 pins in the flange's dia 58 holes; clocking from Cell_ASM.step (neck to "
+                 "flange -Z at A6 = 0)",
         "tcp_nominal": tcp,
         "wire": {"diameter_mm": _r(w_dia), "stickout_mm": _r(w_len), "direction_in_flange": [_r(v, 4) for v in x]},
         "nozzle_front_in_flange": [_r(v) for v in to_f(noz_front)],
         "contact_tip_front_in_flange": [_r(v) for v in to_f(ct_front)],
         "catalogue_check": {"L_mm": _r(L), "H_mm": _r(H), "from": "neck shoulder plane (Z0134684_3D_EXPORT_S z = 12)"},
         "capsules": capsules,
+        # The same TCP and capsules in KUKA's $FLANGE convention (Z out of the flange): what goes
+        # into [tool] frame / torch_capsules, comparable with the numbers on the smartPAD.
+        "tcp_kuka": _to_kuka_frame(tcp),
+        "capsules_kuka": [
+            {**c, "a": [_r(v) for v in KUKA_FLANGE_IN_INTERNAL.T @ np.array(c["a"])],
+             "b": [_r(v) for v in KUKA_FLANGE_IN_INTERNAL.T @ np.array(c["b"])]}
+            for c in capsules
+        ],
         "capsule_method": "radius = max distance of the mesh vertices of the capsule's parts (x >= 0 in the flange "
                           "frame) from its segment, rounded up to 1 mm",
         "capsule_parts": {k: list(v) for k, v in CAPSULE_PARTS.items()},

@@ -91,7 +91,7 @@ def test_line_guard_accepts_every_generated_module(tmp_path):
         ("travel_max_m_s = 0.250", "travel_max_m_s = nan"),
         ("weld_min_m_s = 0.002", "weld_min_m_s = -inf"),
         ("x = 874.8", "x = nan"),  # base frame
-        ("x = 306.6", "x = inf"),  # tool frame
+        ("x = 107.0", "x = inf"),  # tool frame
         ("a = 0.0\nb = 90.0", "a = nan\nb = 90.0"),  # orientation
         ("work_volume_max = [304.8, 457.2, 400.0]", "work_volume_max = [304.8, inf, 400.0]"),
         ("arc_chord_tolerance_mm = 0.05", "arc_chord_tolerance_mm = nan"),

@@ -45,6 +45,7 @@ deposit_off = "M101"
 [tool]
 status = "mock"
 torch_axis = "+X"
+flange_convention = "x_out"
 frame = {{ x = 0.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }}
 [base]
 status = "mock"

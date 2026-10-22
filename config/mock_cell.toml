@@ -34,20 +34,21 @@ deposit_off = "M101"
 [tool]
 status = "mock"
 note = """NOMINAL FROM CAD, NOT MEASURED: wire tip of the Fronius MTB 500i W R/45/L209/H107 + CrashBox
-from Weld_Torch.step (docs/cell_cad_findings.md section 10), 17 mm stick-out. The real TCP must be
-measured on the robot (XYZ 4-point + ABC 2-point); mounting, clocking and stick-out will differ."""
-# KUKA convention: tool +X is the working direction (along the wire); B 45 = the 45 deg neck.
+from Weld_Torch.step (docs/cell_cad_findings.md section 10), 17 mm stick-out, neck down at HOME as in
+the cell CAD. The real TCP must be measured on the robot (XYZ 4-point + ABC 2-point)."""
+# KUKA convention: tool +X is the working direction (along the wire).
 torch_axis = "+X"
-frame = { x = 306.6, y = 0.0, z = 107.0, a = 0.0, b = -45.0, c = 0.0 }
-# The torch on the flange, NOMINAL FROM CAD (docs/cell_cad_findings.md section 10; Weld_Torch.step
-# via tools/import_cell_cad.py): Fronius MTB 500i W R/45/L209/H107 + CrashBox /i PAP XL. The viewer
-# draws torch_model at the flange; the robot check uses torch_capsules (flange frame, mm) instead of
-# the flange -> TCP centre line. The frame above is the CAD's wire tip; replace it with the measured TCP.
+# frame and torch_capsules are in KUKA's $FLANGE frame (Z out of the flange; at mechanical zero X
+# points down, Y left), i.e. the numbers as the smartPAD shows them for TOOL_DATA.
+frame = { x = 107.0, y = 0.0, z = 306.6, a = 0.0, b = -45.0, c = 0.0 }
+# The torch on the flange, NOMINAL FROM CAD (Weld_Torch.step via tools/import_cell_cad.py): the
+# viewer draws torch_model; the robot check uses torch_capsules instead of the flange -> TCP line.
+# Replace frame with the measured TCP; the capsules stay unless the torch changes.
 torch_model = "fronius_mtb500i_w_r45_l209_h107"
 torch_capsules = [
-  { name = "body", a = [0.0, 0.0, 0.0], b = [100.0, 0.0, 0.0], radius = 58.0 },
-  { name = "neck", a = [100.0, 0.0, 0.0], b = [251.45, 0.0, 51.85], radius = 36.0 },
-  { name = "nozzle", a = [251.45, 0.0, 51.85], b = [294.58, 0.0, 94.98], radius = 13.0 },
+  { name = "body", a = [0.0, 0.0, 0.0], b = [0.0, 0.0, 100.0], radius = 58.0 },
+  { name = "neck", a = [0.0, 0.0, 100.0], b = [51.85, 0.0, 251.45], radius = 36.0 },
+  { name = "nozzle", a = [51.85, 0.0, 251.45], b = [94.98, 0.0, 294.58], radius = 13.0 },
 ]
 
 [load]
@@ -70,7 +71,7 @@ frame = { x = 304.8, y = 457.2, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }
 
 [orientation]
 status = "mock"
-note = "Torch orientation in the work frame, KUKA A/B/C (deg). B=90 turns tool +X to point straight down. With the torch mounted neck to flange +Z (team, 2026-10-21) A=0 keeps the wrist far from its singularity (|A5| ~96 deg; A=180 gives ~14 deg). Example choice: confirm with the weld procedure."
+note = "Torch orientation in the work frame, KUKA A/B/C (deg). B=90 turns tool +X (the wire) to point straight down. A rotates the torch about the vertical: A=0 holds the 45 deg torch neck-down as in the cell CAD (wrist ~14 deg from its singularity, rolled ~80 deg); A=160 turns the flange half a turn for a healthy wrist bend (~100 deg). Example choice: confirm with the weld procedure."
 a = 0.0
 b = 90.0
 c = 0.0

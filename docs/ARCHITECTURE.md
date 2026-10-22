@@ -180,3 +180,13 @@ When production weld output is built, it should generate ArcTech's own commands 
 ArcOff with weld data sets) rather than raw I/O, since ArcTech already handles ignition, crater fill
 and arc-established waiting. The exact KRL that ArcTech's inline forms expand to must be taken from
 a program taught on the controller (or the ArcTech manual), not guessed.
+
+## Flange convention (2026-10-22)
+
+`[tool] frame` and `torch_capsules` are in KUKA's **$FLANGE** convention: Z out of the flange
+(the A6 axis); at mechanical zero X points straight down and Y left. These are the numbers the
+smartPAD shows for TOOL_DATA, and what Soo writes into `$TOOL`. Soo's internal flange frame
+(validated against KUKA's URDFs) has X out of the flange; `robot.flange_to_internal()` converts.
+`flange_convention = "x_out"` exists only for synthetic test setups.
+Source: KUKA forum descriptions of $FLANGE at mechanical zero; **confirm on the controller** by
+jogging in TOOL with NULLFRAME (Z should move straight out of the flange).

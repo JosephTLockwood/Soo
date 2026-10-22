@@ -78,37 +78,45 @@ def corner_origin(text: str) -> str:
 
 
 # [tool] torch geometry (cell CAD, docs/cell_cad_findings.md section 10). The shipped mock has the
-# torch capsules but still the placeholder 400 mm straight TCP; tests written for the centre-line
-# torch strip them, capsule tests put the TCP at the CAD's wire tip.
+# CAD-nominal TCP and torch capsules in KUKA's $FLANGE convention (Z out of the flange). Geometry
+# tests written for the earlier straight 400 mm placeholder, in Soo's internal flange frame (X out)
+# and with orientation A = 0, use legacy_tool(); capsule tests use with_nominal_tcp().
 PLACEHOLDER_TCP = "frame = { x = 400.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }"
-NOMINAL_TCP = "frame = { x = 306.6, y = 0.0, z = 107.0, a = 0.0, b = -45.0, c = 0.0 }"
+NOMINAL_TCP = "frame = { x = 306.6, y = 0.0, z = -107.0, a = 0.0, b = 45.0, c = 0.0 }"  # internal frame
+NOMINAL_TCP_KUKA = "frame = { x = 107.0, y = 0.0, z = 306.6, a = 0.0, b = -45.0, c = 0.0 }"
+NL = chr(10)
+CAPSULES_INTERNAL = (
+    "torch_capsules = [" + NL
+    + '  { name = "body", a = [0.0, 0.0, 0.0], b = [100.0, 0.0, 0.0], radius = 58.0 },' + NL
+    + '  { name = "neck", a = [100.0, 0.0, 0.0], b = [251.45, 0.0, -51.85], radius = 36.0 },' + NL
+    + '  { name = "nozzle", a = [251.45, 0.0, -51.85], b = [294.58, 0.0, -94.98], radius = 13.0 },' + NL
+    + "]" + NL
+)
+ORIENT_LEGACY = "a = 0.0" + NL + "b = 90.0"
+_CAPSULES_BLOCK = re.compile(r"^torch_capsules = \[\n(?:  .*\n)*\]\n", re.M)
+_ORIENT_A = re.compile(r"(?m)^(\[orientation\][\s\S]*?^)a = [-0-9.]+")
 
 
 def without_torch(text: str) -> str:
     """Config text without [tool] torch_model / torch_capsules: the torch is its centre line."""
     out = re.sub(r"^torch_model = .*\n", "", text, flags=re.M)
-    out = re.sub(r"^torch_capsules = \[\n(?:  .*\n)*\]\n", "", out, flags=re.M)
-    assert "torch_capsules" not in out.split("[load]")[0].replace("# ", "#").split("\ntorch_axis")[1].split("[")[0] or True
-    return out
-
-
-# The shipped mock now uses the CAD-nominal TCP (torch neck to flange +Z) and A = 0.
-# Geometry tests written for the earlier straight 400 mm placeholder and A = 0 use legacy_tool().
-ORIENT_SHIPPED = "a = 0.0" + "\n" + "b = 90.0"
-ORIENT_LEGACY = "a = 0.0" + "\n" + "b = 90.0"
+    return _CAPSULES_BLOCK.sub("", out)
 
 
 def legacy_tool(text: str) -> str:
-    if PLACEHOLDER_TCP in text and ORIENT_LEGACY in text:
+    """The [tool] the older geometry tests were written for: straight 400 mm placeholder TCP and
+    capsules in the internal flange frame (flange_convention = "x_out"), orientation A = 0."""
+    if 'flange_convention = "x_out"' in text:
         return text
-    assert NOMINAL_TCP in text and ORIENT_SHIPPED in text
-    return text.replace(NOMINAL_TCP, PLACEHOLDER_TCP).replace(ORIENT_SHIPPED, ORIENT_LEGACY)
+    assert NOMINAL_TCP_KUKA in text
+    text = text.replace(NOMINAL_TCP_KUKA, PLACEHOLDER_TCP + NL + 'flange_convention = "x_out"')
+    text = _CAPSULES_BLOCK.sub(lambda m: CAPSULES_INTERNAL, text, count=1)
+    return _ORIENT_A.sub(lambda m: m.group(1) + "a = 0.0", text, count=1)
 
 
 def with_nominal_tcp(text: str) -> str:
-    """Legacy orientation (A = 0) with the TCP at the CAD wire tip."""
-    text = legacy_tool(text)
-    return text.replace(PLACEHOLDER_TCP, NOMINAL_TCP)
+    """Legacy (internal frame, A = 0) with the TCP at the CAD wire tip."""
+    return legacy_tool(text).replace(PLACEHOLDER_TCP, NOMINAL_TCP)
 
 
 @pytest.fixture

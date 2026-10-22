@@ -43,7 +43,7 @@ from typing import Any
 import numpy as np
 
 from . import robots
-from .config import CellBox, CellConfig, RobotDims, RobotModel, Status
+from .config import CellBox, CellConfig, RobotDims, RobotModel, Status, TorchCapsule
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame
 from .plan import Plan
@@ -97,6 +97,24 @@ def _rx(t: np.ndarray) -> np.ndarray:
 
 def _frame_matrix(f: Frame) -> tuple[np.ndarray, np.ndarray]:
     return np.array(f.rotation, dtype=float), np.array([f.x, f.y, f.z], dtype=float)
+
+
+# KUKA's $FLANGE has Z out of the flange and, at mechanical zero, X pointing down and Y left.
+# Soo's internal flange frame (validated against KUKA's URDFs) has X out of the flange.
+# Columns: the KUKA flange axes in internal coordinates (a rotation of +90 deg about Y).
+KUKA_FLANGE_IN_INTERNAL = np.array([[0.0, 0.0, 1.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]])
+
+
+def flange_to_internal(cfg: CellConfig) -> np.ndarray:
+    """Rotation taking [tool] flange-frame vectors into Soo's internal flange frame."""
+    return KUKA_FLANGE_IN_INTERNAL if cfg.flange_convention() == "kuka" else np.eye(3)
+
+
+def tool_in_internal_flange(cfg: CellConfig) -> tuple[np.ndarray, np.ndarray]:
+    """[tool] frame (rotation, offset) in the internal flange frame."""
+    m = flange_to_internal(cfg)
+    rot, off = _frame_matrix(cfg.frame("tool"))
+    return m @ rot, m @ off
 
 
 # --- forward / inverse kinematics ---------------------------------------------------------
@@ -439,7 +457,11 @@ class _Checker:
         self.dropped = 0
         self.failed: set[str] = set()
         self.as_built = "not_checked"
-        self.capsules = cfg.torch_capsules()
+        m = flange_to_internal(cfg)
+        self.capsules = tuple(
+            TorchCapsule(c.name, tuple(m @ np.array(c.a)), tuple(m @ np.array(c.b)), c.radius)  # type: ignore[arg-type]
+            for c in cfg.torch_capsules() or ()
+        ) or None
 
     # --- sampling ------------------------------------------------------------------------
     def _samples(self) -> None:
@@ -463,7 +485,7 @@ class _Checker:
         world_work = base.compose(self.cfg.frame("work_frame"))
         rot_ww, off_ww = _frame_matrix(world_work)
         self.tcp = self.tcp_work @ rot_ww.T + off_ww
-        tool_rot, tool_off = _frame_matrix(self.cfg.frame("tool"))
+        tool_rot, tool_off = tool_in_internal_flange(self.cfg)
         base_rot, _ = _frame_matrix(base)
         # Orientation per move (constant in v1, so usually one distinct rotation).
         abc = [(p.pose.a, p.pose.b, p.pose.c) for p in self.plan.moves]
@@ -677,7 +699,7 @@ class _Checker:
         else the torch is checked somewhere it isn't."""
         if not self.capsules:
             return
-        tcp = np.array([self.cfg.frame("tool").x, self.cfg.frame("tool").y, self.cfg.frame("tool").z])
+        _, tcp = tool_in_internal_flange(self.cfg)
         gaps = [(point_segment_distance(tcp, np.array(c.a), np.array(c.b)) - c.radius, c.name) for c in self.capsules]
         gap, name = min(gaps)
         if gap > TORCH_TCP_MISMATCH_MM:

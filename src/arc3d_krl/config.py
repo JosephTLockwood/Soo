@@ -66,6 +66,9 @@ DEFAULT_COLLISION_MARGIN_MM = 10.0
 DEFAULT_AS_BUILT_CLEARANCE_MM = 2.0
 ROBOT_DIM_KEYS = ("d1", "a1", "a2", "a3", "d4", "d6")
 ROBOT_LINKS = ("base", "upper_arm", "forearm", "wrist", "torch")
+# [tool] frame and torch_capsules are in KUKA's $FLANGE frame by default (Z out of the flange;
+# at mechanical zero X points down, Y left): the numbers as read off the smartPAD.
+FLANGE_CONVENTIONS = ("kuka", "x_out")
 # [tool] torch_capsules: collision capsules of the torch in the FLANGE frame (mm).
 MAX_TORCH_CAPSULES = 8
 TORCH_CAPSULE_MAX_RADIUS_MM = 300.0
@@ -207,6 +210,11 @@ class CellConfig:
             for c in s.values["torch_capsules"]
         )
 
+    def flange_convention(self) -> str:
+        """How [tool] frame and torch_capsules are expressed: "kuka" = KUKA's $FLANGE (Z out of the
+        flange, as on the pendant; the default) or "x_out" = Soo's internal flange frame."""
+        return self.section("tool").values.get("flange_convention", "kuka")
+
     def torch_model(self) -> str | None:
         """[tool] torch_model: the torch library entry (robots/torches.json) drawn in the viewer."""
         s = self.section("tool")
@@ -292,7 +300,7 @@ _REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
 # Sections that reject keys they don't know (a typo in an optional key would
 # otherwise silently switch a check off).
 _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
-    "tool": ("torch_model", "torch_capsules"),
+    "tool": ("torch_model", "torch_capsules", "flange_convention"),
     "robot": (
         "max_speed_deg_s",
         "home_joints",
@@ -430,6 +438,8 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
     if s.name == "tool":
         if v["torch_axis"] not in _TORCH_AXES:
             bad(f"torch_axis must be one of {', '.join(_TORCH_AXES)}", "CFG_TORCH_AXIS")
+        if v.get("flange_convention", "kuka") not in FLANGE_CONVENTIONS:
+            bad(f"flange_convention must be one of {', '.join(FLANGE_CONVENTIONS)}", "CFG_TOOL_CONVENTION")
         _validate_torch(v, bad)
     if s.name == "markers":
         try:
