@@ -3,7 +3,7 @@ import { useState } from "react";
 import type { ConfigSection, PackImportResult } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { cellDiffRows, cellDiffSummary, type DiffKind } from "@/lib/packs";
-import { applySession, toast, useApp } from "@/store/app";
+import { requestSession, toast, useApp } from "@/store/app";
 import { importPack, type ImportOutcome } from "@/store/packs";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -84,7 +84,7 @@ export function CellDiffDialog({
     setApplying(true);
     setError(null);
     try {
-      applySession(await api.applyCellPack(result.id));
+      await requestSession(() => api.applyCellPack(result.id));
       toast("success", "Cell boxes applied", `[cell] from ${result.pack.name} (Mock)`);
       onClose();
     } catch (e) {

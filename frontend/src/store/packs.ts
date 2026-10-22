@@ -3,7 +3,7 @@
 // its reasons are shown as a list.
 import { ApiError } from "@/api/client";
 import type { PackImportResult, PackKind, PackSummary } from "@/api/types";
-import { applySession, nativeDialog, pickLocalFile, useApp } from "./app";
+import { requestSession, nativeDialog, pickLocalFile, useApp } from "./app";
 import { invalidateLibrary } from "./robotLibrary";
 
 export const PACK_ACCEPT = ".soopack";
@@ -30,7 +30,7 @@ function api() {
 async function refresh(kind: PackKind, id: string) {
   invalidateLibrary(kind === "robot" ? id : undefined);
   try {
-    applySession(await api().session()); // mesh URLs in the program view may have changed
+    await requestSession(() => api().session()); // mesh URLs in the program view may have changed
   } catch {
     /* the next action refreshes it */
   }

@@ -174,6 +174,23 @@ export function applySession(s: SessionView) {
   if (changed) resetPlayback();
 }
 
+// Every response is the whole session. Requests can overlap (an edit while a file is still being
+// analysed) and their responses can arrive out of order, so a response older than the last one
+// applied would put the screen back to an earlier state: it is dropped.
+let sessionTicket = 0;
+let appliedTicket = 0;
+
+/** Run a request that returns the session and apply it, unless a newer one was applied meanwhile. */
+export async function requestSession(fn: () => Promise<SessionView>): Promise<SessionView> {
+  const ticket = ++sessionTicket;
+  const s = await fn();
+  if (ticket > appliedTicket) {
+    appliedTicket = ticket;
+    applySession(s);
+  }
+  return get().session ?? s;
+}
+
 async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
   set({ busy: label });
   try {
@@ -188,8 +205,7 @@ export async function boot(a: Api, mock: boolean) {
   try {
     const h = await a.health();
     set({ desktop: !!h.desktop, version: h.version });
-    const s = await a.session();
-    applySession(s);
+    await requestSession(() => a.session());
     set({ boot: "ready" });
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) set({ boot: "unauthorized", bootError: e.detail });
@@ -249,8 +265,7 @@ export const GCODE_ACCEPT = ".gcode,.nc,.txt,.ngc,.tap,.cnc";
 
 export async function loadProgramText(name: string, text: string) {
   try {
-    const s = await withBusy(`Analysing ${name}…`, () => api().programText(name, text));
-    applySession(s);
+    await withBusy(`Analysing ${name}…`, () => requestSession(() => api().programText(name, text)));
   } catch (e) {
     reportError(e, `Could not load ${name}`);
   }
@@ -297,8 +312,7 @@ export async function openProgram() {
       return;
     }
     if (!r) return;
-    const s = await withBusy("Opening G-code…", () => api().openProgram(r));
-    applySession(s);
+    await withBusy("Opening G-code…", () => requestSession(() => api().openProgram(r)));
   } catch (e) {
     reportError(e, "Could not open G-code");
   }
@@ -318,8 +332,7 @@ export async function openConfig() {
       });
     if (!path) return;
     const p = path;
-    const s = await withBusy("Opening config…", () => api().openConfig(p));
-    applySession(s);
+    await withBusy("Opening config…", () => requestSession(() => api().openConfig(p)));
     toast("info", "Config opened", p);
   } catch (e) {
     reportError(e, "Could not open config");
@@ -345,8 +358,7 @@ export async function saveConfig(saveAs = false) {
           : r;
       if (!path) return;
     }
-    const s = await withBusy("Saving config…", () => api().saveConfig(path ?? undefined));
-    applySession(s);
+    const s = await withBusy("Saving config…", () => requestSession(() => api().saveConfig(path ?? undefined)));
     toast("success", "Config saved", s.config.path ?? undefined);
   } catch (e) {
     reportError(e, "Could not save config");
@@ -357,8 +369,7 @@ export type PutResult = { ok: true } | { ok: false; diagnostics: Diagnostic[]; d
 
 export async function putSection(name: string, update: SectionUpdate): Promise<PutResult> {
   try {
-    const s = await api().putSection(name, update);
-    applySession(s);
+    await requestSession(() => api().putSection(name, update));
     return { ok: true };
   } catch (e) {
     if (e instanceof ApiError && (e.status === 422 || e.status === 400)) {
@@ -374,8 +385,7 @@ export async function putSection(name: string, update: SectionUpdate): Promise<P
 
 export async function putSettings(update: SettingsUpdate) {
   try {
-    const s = await api().putSettings(update);
-    applySession(s);
+    await requestSession(() => api().putSettings(update));
     set({ settingsErrors: [] });
   } catch (e) {
     if (e instanceof ApiError && e.status === 422) {
