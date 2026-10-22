@@ -16,7 +16,8 @@ def test_test_part_passes_every_stage(name, mock_cfg):
     v = analyze((ROOT / "examples" / f"{name}.gcode").read_text(encoding="utf-8"), mock_cfg, None, name, None)
     assert v["ok"], [d for d in v["diagnostics"] if d["severity"] == "error"][:3]
     assert v["stats"]["layers"] == 25 and v["stats"]["beads"] == 25
-    assert v["bounds"]["max"][2] == pytest.approx(50.8)  # 2 in tall
+    top = max(m["end"][2] for m in v["moves"] if m["deposit"])
+    assert top == pytest.approx(50.8)  # the welded part is 2 in tall (the final retract goes higher)
     assert v["robot"]["status"] == "checked"
 
 
