@@ -263,6 +263,8 @@ class Session:
                 write_config_text(target, self.cfg.raw_text)
             except OSError as exc:
                 raise SessionError(422, f"could not save the config to {target}: {exc.strerror or exc}") from exc
+            except ValueError as exc:  # e.g. a NUL character in the path
+                raise SessionError(422, f"not a usable file path: {exc}") from exc
             self._set_config_text(self.cfg.raw_text, target)
             self.config_dirty = False
             self.notices = []

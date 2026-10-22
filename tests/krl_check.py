@@ -1,0 +1,132 @@
+"""Independent reading of the KRL Soo writes, for tests: what would the robot do?
+
+Walks the main module (following its part-module calls in order) and returns one entry per LIN
+with its pose, $VEL.CP, whether the mock arc flag is on during it, and the G-code line it says it
+came from, plus the WAIT SEC dwells. Trigger semantics (see krl.py): TRIGGER WHEN DISTANCE=0 sets
+the flag at the START of the next LIN, DISTANCE=1 clears it at the END of the next LIN, so both
+of those LINs are welded. Anything it doesn't recognise is an AssertionError: this is a second,
+deliberately separate implementation of the format, not a copy of krl.py.
+"""
+
+from __future__ import annotations
+
+import re
+
+_NUM = r"(-?\d+\.\d+)"
+_FRAME = re.compile(rf"\{{X {_NUM},Y {_NUM},Z {_NUM},A {_NUM},B {_NUM},C {_NUM}\}}")
+_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,23}$")
+FLAG = "ARC3D_MOCK_ARC"
+
+
+def check_module_text(name: str, text: str) -> list[str]:
+    """Module-level rules: CRLF only, the DEF/DEFDAT name matches, ends with END/ENDDAT."""
+    assert _NAME.match(name), name
+    assert text.endswith("\r\n") and "\n" not in text.replace("\r\n", ""), f"{name}: not pure CRLF"
+    lines = text.split("\r\n")[:-1]
+    assert lines[0] == "&ACCESS RVP" and lines[1] == "&REL 1", name
+    return lines
+
+
+def simulate(modules: list[dict]) -> dict:
+    """modules: [{name, src, dat, role}], main first (the ProgramView / KrlOutput shape)."""
+    by_name = {m["name"]: m for m in modules}
+    main = modules[0]
+    assert main["role"] == "main"
+    for m in modules:
+        dat = check_module_text(m["name"], m["dat"])
+        assert f"DEFDAT {m['name']}" in dat and dat[-1] == "ENDDAT"
+        assert any("MOCK" in ln for ln in dat), f"{m['name']}.dat has no MOCK label"
+        src = check_module_text(m["name"], m["src"])
+        assert src[2] == f"DEF {m['name']}( )" and src[-1] == "END"
+        assert any("MOCK / PREVIEW" in ln for ln in src) and any("NOT ROBOT-READY" in ln for ln in src), m["name"]
+        assert not any(re.search(r"\$OUT|\$IN\[|ARC_ON|ArcOn|\$LOAD\s*=", ln.split(";")[0]) for ln in src), m["name"]
+
+    out = {"lins": [], "dwells": [], "halt_before_motion": False, "calls": []}
+    state = {"flag": False, "vel": None, "base": None, "tool": None, "seen_lin": False}
+
+    def run(name: str, depth: int) -> None:
+        assert depth < 2, "part modules must not call further modules"
+        pending_on = pending_off = None
+        for i, raw in enumerate(by_name[name]["src"].split("\r\n")[:-1], start=1):
+            code, _, comment = raw.partition(";")
+            code = code.strip()
+            if not code or code.startswith(("&", "DEF ", "END")) or code == "BAS(#INITMOV,0)":
+                continue
+            if code == "HALT":
+                if not state["seen_lin"]:
+                    out["halt_before_motion"] = True
+                continue
+            if code in ("PTP $AXIS_ACT", "$IPO_MODE=#BASE"):
+                continue
+            if code == f"{FLAG}=FALSE":
+                assert not state["flag"], f"{name}:{i}: arc flag reset while ON (a split inside a bead?)"
+                continue
+            if code.startswith(("$BASE=", "$TOOL=")):
+                state["base" if code.startswith("$BASE") else "tool"] = tuple(map(float, _FRAME.search(code).groups()))
+                continue
+            if code.startswith("$VEL.CP="):
+                state["vel"] = float(code.split("=")[1])
+                continue
+            if code == f"TRIGGER WHEN DISTANCE=0 DELAY=0 DO {FLAG}=TRUE":
+                assert pending_on is None
+                pending_on = i
+                continue
+            if code == f"TRIGGER WHEN DISTANCE=1 DELAY=0 DO {FLAG}=FALSE":
+                assert pending_off is None
+                pending_off = i
+                continue
+            if code.startswith("WAIT SEC "):
+                assert not state["flag"], f"{name}:{i}: dwell with the arc on"
+                out["dwells"].append({"seconds": float(code.split()[2]), "after_lin": len(out["lins"]), "module": name, "krl_line": i})
+                continue
+            if code.startswith("LIN "):
+                assert state["base"] is not None and state["tool"] is not None and state["vel"] is not None, f"{name}:{i}"
+                m = re.match(r"\s*L(\d+)\b", comment)
+                assert m, f"{name}:{i}: LIN without its G-code line"
+                welded = state["flag"] or pending_on is not None
+                out["lins"].append(
+                    {"pose": tuple(map(float, _FRAME.search(code).groups())), "vel": state["vel"], "welded": welded,
+                     "gcode_line": int(m.group(1)), "module": name, "krl_line": i,
+                     "trigger_on": pending_on, "trigger_off": pending_off}
+                )  # fmt: skip
+                state["flag"] = welded and pending_off is None
+                state["seen_lin"] = True
+                pending_on = pending_off = None
+                continue
+            call = re.fullmatch(r"([A-Za-z_][A-Za-z0-9_]*)\( \)", code)
+            if call:
+                assert call.group(1) in by_name and by_name[call.group(1)]["role"] == "part", code
+                out["calls"].append(call.group(1))
+                run(call.group(1), depth + 1)
+                continue
+            raise AssertionError(f"{name}:{i}: statement the checker does not know: {raw!r}")
+        assert pending_on is None and pending_off is None, f"{name}: trigger with no LIN after it"
+
+    run(main["name"], 0)
+    assert not state["flag"], "the program ends with the arc flag ON"
+    assert sorted(out["calls"]) == sorted(m["name"] for m in modules[1:]), "every part module is called once"
+    out["base"], out["tool"] = state["base"], state["tool"]
+    return out
+
+
+def assert_matches_program(sim: dict, toolpath, planned, trace: list[dict] | None = None) -> None:
+    """The simulated KRL does what the toolpath and plan say, move for move."""
+    moves = toolpath.moves
+    assert sim["halt_before_motion"], "mock KRL must HALT before the first motion"
+    assert len(sim["lins"]) == len(moves), (len(sim["lins"]), len(moves))
+    for k, (lin, m, p) in enumerate(zip(sim["lins"], moves, planned.moves)):
+        assert lin["gcode_line"] == m.source.line, k
+        assert lin["welded"] == m.deposit, (k, m.source.line, lin["welded"], m.deposit)
+        want = (p.pose.x, p.pose.y, p.pose.z, p.pose.a, p.pose.b, p.pose.c)
+        assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(lin["pose"][:3], want[:3])), (k, lin["pose"], want)
+        assert all(abs(((a - b) + 180) % 360 - 180) <= 0.0005 + 1e-9 for a, b in zip(lin["pose"][3:], want[3:])), k
+        assert abs(lin["vel"] - p.vel_m_s) <= 5e-7, (k, lin["vel"], p.vel_m_s)
+    dwells = [i for i in toolpath.items if type(i).__name__ == "DwellEvent"]
+    assert [round(d.seconds, 3) for d in dwells] == [d["seconds"] for d in sim["dwells"]]
+    if trace is not None:
+        lin_trace = [(t["module"], t["krl_line"], t["gcode_line"]) for t in trace if t["what"] == "LIN"]
+        assert lin_trace == [(lin["module"], lin["krl_line"], lin["gcode_line"]) for lin in sim["lins"]]
+        on = [(t["module"], t["krl_line"]) for t in trace if t["what"] == "trigger_on"]
+        assert on == [(lin["module"], lin["trigger_on"]) for lin in sim["lins"] if lin["trigger_on"]]
+        off = [(t["module"], t["krl_line"]) for t in trace if t["what"] == "trigger_off"]
+        assert off == [(lin["module"], lin["trigger_off"]) for lin in sim["lins"] if lin["trigger_off"]]

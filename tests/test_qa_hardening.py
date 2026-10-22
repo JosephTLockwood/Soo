@@ -314,7 +314,7 @@ def test_saving_onto_a_folder_or_bad_path_is_a_422(tmp_path):
     assert r.status_code == 422 and "folder" in r.json()["detail"]
     r = c.post("/api/config/save", json={"path": 5}, headers=H)
     assert r.status_code == 422
-    r = c.post("/api/config/save", json={"path": "Z:\\x00bad\c.toml"}, headers=H)
+    r = c.post("/api/config/save", json={"path": "Z:\\\x00bad\\c.toml"}, headers=H)
     assert r.status_code == 422
 
 
@@ -465,3 +465,132 @@ def test_config_fuzz_never_crashes_or_writes_absurd_krl():
                 for m in v["krl"]["modules"]:
                     for num in __import__("re").findall(r"-?\d+\.\d+", m["src"]):
                         assert abs(float(num)) < 1e6, (path, value, num)
+
+
+# --- KRL semantics: an independent reading of the output matches the program ------------------
+
+import glob  # noqa: E402
+import math  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+from arc3d_krl.plan import plan as plan_fn  # noqa: E402
+from arc3d_krl.toolpath import build_toolpath_for  # noqa: E402
+
+import krl_check  # noqa: E402
+
+EXAMPLES = sorted(p for p in glob.glob(str(MOCK_CONFIG.parents[1] / "examples" / "*.gcode")) if "errors" not in p)
+
+
+def _check_krl(text, cfg, name="p.gcode"):
+    v = analyze(text, cfg, None, name)
+    _strict_json(v)
+    assert "INTERNAL" not in _codes(v)
+    if not v["ok"]:
+        return v, None
+    tp = build_toolpath_for(text, cfg)
+    sim = krl_check.simulate(v["krl"]["modules"])
+    krl_check.assert_matches_program(sim, tp, plan_fn(tp, cfg), v["krl"]["trace"])
+    return v, sim
+
+
+@pytest.mark.parametrize("path", EXAMPLES, ids=lambda p: Path(p).stem)
+def test_examples_krl_means_the_gcode(path):
+    v, sim = _check_krl(Path(path).read_text(encoding="utf-8"), CFG, Path(path).name)
+    assert v["ok"] and sim["lins"]
+    assert all(len(m["name"]) <= 24 for m in v["krl"]["modules"])
+
+
+@pytest.mark.parametrize("limit", [40, 75, 300])
+def test_split_programs_keep_the_meaning(limit):
+    # square_tube: 1000 motions, 25 beads of up to 37 motions
+    cfg = _variant(("max_motions_per_module = 5000", f"max_motions_per_module = {limit}"))
+    text = (MOCK_CONFIG.parents[1] / "examples" / "square_tube.gcode").read_text(encoding="utf-8")
+    v, sim = _check_krl(text, cfg, "square_tube.gcode")
+    assert v["ok"] and len(v["krl"]["modules"]) > 2 and sim["calls"]
+    for m in v["krl"]["modules"][1:]:
+        assert sum(1 for t in v["krl"]["trace"] if t["module"] == m["name"] and t["what"] == "LIN") <= limit
+
+
+def _random_program(rng, n_items):
+    """A structurally valid program with random beads, arcs, travel, dwells and formatting."""
+    def num(x):  # the text written; callers keep float(text) as the position the file means
+        return rng.choice([f"{x:.3f}", f"{x:.1f}", f"{x:g}", f"{x:.4f}".rstrip("0").rstrip(".")])
+
+    # Layer-like: travel lifts clear of the part first, and each descent is above everything
+    # deposited so far (random heights put the torch into earlier beads: a real, but boring, error).
+    lines = ["G21", "G90", "G17", "G0 X0 Y0 Z30"]
+    x, y, z = 0.0, 0.0, 30.0
+    top = 0.0
+    on = False
+    for _ in range(n_items):
+        r = rng.random()
+        if not on and r < 0.15:
+            sx, sy = num(rng.uniform(-120, 120)), num(rng.uniform(-120, 120))
+            x, y = float(sx), float(sy)
+            z = max(z, top + 15)
+            lines += [f"G0 Z{z:g}", f"G0 X{sx} Y{sy}"]
+        elif not on and r < 0.25:
+            sz = num(top + rng.uniform(3, 5))
+            z = float(sz)
+            lines.append(f"G1 Z{sz} F{rng.choice([300, 600, 900])}")
+            top = max(top, z)
+        elif not on and r < 0.35:
+            lines.append("M100")
+            on, beadlen = True, 0
+            top = max(top, z)  # a bead may start at travel height: that is material too
+        elif on and r < 0.75:
+            sx, sy = num(rng.uniform(-120, 120)), num(rng.uniform(-120, 120))
+            x, y = float(sx), float(sy)
+            lines.append(f"G1 X{sx} Y{sy} F{rng.choice([300, 480, 600, 1100])}")
+            beadlen = 1
+        elif on and r < 0.85:
+            # an arc through the current point: centre offset, end on the same circle
+            radius = rng.uniform(2, 30)
+            a0, sweep = rng.uniform(0, 2 * math.pi), rng.uniform(0.2, 2 * math.pi)
+            cx, cy = x - radius * math.cos(a0), y - radius * math.sin(a0)
+            g = rng.choice([2, 3])
+            a1 = a0 + (sweep if g == 3 else -sweep)
+            ex, ey = cx + radius * math.cos(a1), cy + radius * math.sin(a1)
+            if max(abs(ex), abs(ey), abs(cx) + radius, abs(cy) + radius) < 200:
+                lines.append(f"G{g} X{ex:.4f} Y{ey:.4f} I{cx - x:.4f} J{cy - y:.4f} F600")
+                x, y = float(f"{ex:.4f}"), float(f"{ey:.4f}")
+                beadlen = 1
+        elif on and r < 0.95 and beadlen:
+            lines.append("M101")
+            on = False
+        elif r < 0.97:
+            lines.append(rng.choice(["; a comment", "(another comment)", "", "%", "N10 ; numbered"]))
+    if on:
+        if not beadlen:
+            lines.append(f"G1 X{num(x + 5)} F600")
+        lines.append("M101")
+    lines.append(f"G0 Z{num(z + 10)}")
+    if rng.random() < 0.3:
+        lines = [ln.lower() for ln in lines]
+    eol = rng.choice(["\n", "\r\n", "\r"])
+    return eol.join(lines) + eol
+
+
+def test_random_programs_krl_means_the_gcode():
+    rng = random.Random(20261022)
+    checked = 0
+    for _ in range(120):
+        text = _random_program(rng, rng.randrange(5, 120))
+        v, sim = _check_krl(text, CFG)
+        if sim is not None:
+            checked += 1
+        else:  # a random path may be unreachable or hit something; it must say why, on a line
+            assert v["stage_failed"] in ("plan", "robot"), [d["message"] for d in v["diagnostics"] if d["severity"] == "error"][:3]
+    assert checked > 60
+
+
+def test_random_garbage_lines_never_crash():
+    rng = random.Random(7)
+    alphabet = "GMXYZIJKFPNSETR0123456789.-+ ;()%/#=[]\t\u00e9\u2028\ufeff"
+    for _ in range(300):
+        text = "\n".join("".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 25))) for _ in range(rng.randrange(1, 30)))
+        v = analyze(HEADER + text, CFG, None, "g.gcode")
+        _strict_json(v)
+        assert "INTERNAL" not in _codes(v)
+        for d in v["diagnostics"]:
+            assert d["message"] and (d["line"] is None or 1 <= d["line"] <= v["line_count"])
