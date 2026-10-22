@@ -345,3 +345,16 @@ def test_file_dialog_filters_are_valid_for_pywebview():
     for kind, filters in FILE_FILTERS.items():
         for f in filters:
             util.parse_file_type(f)  # raises ValueError if pywebview would refuse it
+
+
+def test_examples_are_listed_and_pass(client):
+    lst = client.get("/api/examples", headers=H).json()["examples"]
+    names = [e["name"] for e in lst]
+    assert {"round_tube.gcode", "square_tube.gcode", "cone.gcode", "cone_point.gcode"} <= set(names)
+    for name in ("round_tube.gcode", "cone_point.gcode"):
+        text = client.get(f"/api/examples/{name}", headers=H).json()["text"]
+        p = client.post("/api/program/text", json={"name": name, "text": text}, headers=H).json()["program"]
+        assert p["ok"] and p["robot"]["status"] == "checked"  # the start screen's samples must work with the shipped config
+    assert client.get("/api/examples/..%2Fconfig%2Fmock_cell.toml", headers=H).status_code == 404
+    assert client.get("/api/examples/nope.gcode", headers=H).status_code == 404
+    assert client.get("/api/examples").status_code == 401

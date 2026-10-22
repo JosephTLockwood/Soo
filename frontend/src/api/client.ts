@@ -147,6 +147,8 @@ export function createApi(t: Transport) {
     dialog: (kind: DialogKind) => t.request<{ path: string | null }>("POST", "/api/dialog", { kind }),
     reveal: (path: string) => t.request<Record<string, never>>("POST", "/api/reveal", { path }),
     robots: () => t.request<RobotList>("GET", "/api/robots"),
+    examples: () => t.request<{ examples: { name: string; title: string }[] }>("GET", "/api/examples"),
+    example: (name: string) => t.request<{ name: string; text: string }>("GET", `/api/examples/${encodeURIComponent(name)}`),
     robot: (id: string) => t.request<RobotEntry>("GET", `/api/robots/${encodeURIComponent(id)}`),
   };
 }

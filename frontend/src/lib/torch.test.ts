@@ -33,7 +33,8 @@ describe("flange frame", () => {
     const home = flangeMatrix({ points: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [1087, 0, 1445]], flange_x: [1, 0, 0], flange_z: [0, 0, 1] });
     const t = torches.torches[0];
     const tip = new THREE.Vector3(t.tcp_nominal.x, t.tcp_nominal.y, t.tcp_nominal.z).applyMatrix4(home);
-    expect(tip.toArray()).toEqual([1087 + 306.6, 0, 1445 - 107]);
+    // torch mounted neck to flange +Z (team, 2026-10-21): the wire tip sits 107 mm above the flange axis
+    expect(tip.toArray()).toEqual([1087 + 306.6, 0, 1445 + 107]);
     // pointing down (flange X = -Z): the wire tip ends below the flange, nozzle above it
     const down = flangeMatrix({ points: [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 500]], flange_x: [0, 0, -1], flange_z: [1, 0, 0] });
     const tipDown = new THREE.Vector3(t.tcp_nominal.x, t.tcp_nominal.y, t.tcp_nominal.z).applyMatrix4(down);

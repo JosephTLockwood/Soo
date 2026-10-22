@@ -19,7 +19,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import __version__, robots
 from ..diagnostics import ConversionError
 from ..export import ExportBlocked, Mode, convert_text
-from .session import Session, SessionError
+from .session import Session, SessionError, resource_root
 
 TOKEN_HEADER = "X-Arc3d-Token"
 
@@ -69,6 +69,36 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.get("/api/session")
     def get_session():
         return session.view()
+
+    # Example programs shipped with the app (examples/, bundled into the exe): the start
+    # screen's samples, so they always match the shipped mock config.
+    examples_dir = resource_root() / "examples"
+    example_titles = {
+        "round_tube": "Round tube",
+        "square_tube": "Square tube",
+        "cone": "Cone",
+        "cone_point": "Pointed cone",
+        "two_layer_arcs": "Two layers with arcs",
+        "errors": "File with errors",
+    }
+
+    @app.get("/api/examples")
+    def example_list():
+        return {
+            "examples": [
+                {"name": f"{stem}.gcode", "title": title}
+                for stem, title in example_titles.items()
+                if (examples_dir / f"{stem}.gcode").is_file()
+            ]
+        }
+
+    @app.get("/api/examples/{name}")
+    def example_text(name: str):
+        stem = name.removesuffix(".gcode")
+        path = examples_dir / f"{stem}.gcode"
+        if stem not in example_titles or not path.is_file():  # only the listed files, no paths
+            raise SessionError(404, f"no example {name!r}")
+        return {"name": f"{stem}.gcode", "text": path.read_text(encoding="utf-8")}
 
     @app.get("/api/robots")
     def robot_list():

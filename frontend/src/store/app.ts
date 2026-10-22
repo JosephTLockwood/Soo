@@ -256,6 +256,25 @@ export async function loadProgramText(name: string, text: string) {
   }
 }
 
+/** The example programs the back end ships (empty if it has none or can't be reached). */
+export async function listExamples(): Promise<{ name: string; title: string }[]> {
+  try {
+    return (await api().examples()).examples;
+  } catch {
+    return [];
+  }
+}
+
+/** One of the example programs shipped with the back end (the start screen's samples). */
+export async function loadExample(name: string) {
+  try {
+    const ex = await api().example(name);
+    await loadProgramText(ex.name, ex.text);
+  } catch (e) {
+    reportError(e, `Could not load ${name}`);
+  }
+}
+
 export async function loadProgramFile(file: File) {
   if (file.size > 200 * 1024 * 1024) {
     toast("error", "File too large", `${file.name} is ${(file.size / 1e6).toFixed(0)} MB`);
