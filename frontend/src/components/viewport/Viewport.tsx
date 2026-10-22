@@ -107,10 +107,10 @@ function Legend() {
         on={view.showEvents}
         onChange={(v) => setView({ showEvents: v })}
         label="On/off"
-        tip="Deposit on (green) and off (red) events. Click to hide."
+        tip="Deposit on (green ring) and off (red dot). A red dot inside a green ring: the bead starts and ends at the same point. Click to hide."
         swatch={
-          <span className="flex gap-0.5">
-            <span className="size-1.5 rounded-full bg-on" />
+          <span className="flex items-center gap-0.5">
+            <span className="size-2 rounded-full border-[1.5px] border-on" />
             <span className="size-1.5 rounded-full bg-off" />
           </span>
         }

@@ -22,7 +22,7 @@ import { setPlaybackIndex, setPlaying, usePlayback } from "@/store/playback";
 import { nearestSampleForMove } from "@/lib/robot";
 import { CellBoxes, PlaybackDriver, RobotArm } from "./Robot";
 import { useHover } from "./hover";
-import { dotTexture, tokenColor, tokenNumber } from "./three-utils";
+import { dotTexture, ringTexture, tokenColor, tokenNumber } from "./three-utils";
 import { LINE_WIDTHS } from "@/theme";
 
 export const UP = new THREE.Vector3(0, 0, 1);
@@ -119,34 +119,54 @@ function DashedSegments({ positions, color, opacity = 0.8 }: { positions: Float3
 function EventMarkers({ program, filter }: { program: ProgramView; filter: PathFilter }) {
   const pal = usePalette();
   const d = derive(program);
-  const [geom, crowded] = useMemo(() => {
+  // On = green ring, off = red dot, as two layers with the ring on top: a closed-loop bead
+  // (start point = end point) shows both instead of the off marker hiding the on marker.
+  const [onGeom, offGeom, crowded] = useMemo(() => {
     const pts = eventPoints(program.moves, program.events, d.eff).filter((p) => layerVisible(p.layer, filter));
-    const pos = new Float32Array(pts.length * 3);
-    const col = new Float32Array(pts.length * 3);
-    pts.forEach((p, i) => {
-      pos.set(p.pos, i * 3);
-      const c = p.kind === "deposit_on" ? pal.on : pal.off;
-      col.set([c.r, c.g, c.b], i * 3);
-    });
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
-    g.setAttribute("color", new THREE.BufferAttribute(col, 3));
+    const build = (kind: "deposit_on" | "deposit_off") => {
+      const sel = pts.filter((p) => p.kind === kind);
+      const pos = new Float32Array(sel.length * 3);
+      sel.forEach((p, i) => pos.set(p.pos, i * 3));
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+      return g;
+    };
     // A few markers draw on top of everything; many would turn into noise, so they get depth-tested.
-    return [g, pts.length > 80] as const;
-  }, [program, d.eff, filter, pal]);
-  useEffect(() => () => geom.dispose(), [geom]);
+    return [build("deposit_on"), build("deposit_off"), pts.length > 80] as const;
+  }, [program, d.eff, filter]);
+  useEffect(
+    () => () => {
+      onGeom.dispose();
+      offGeom.dispose();
+    },
+    [onGeom, offGeom],
+  );
+  const order = crowded ? 3 : 6;
   return (
-    <points geometry={geom} renderOrder={crowded ? 3 : 6} frustumCulled={false}>
-      <pointsMaterial
-        size={9}
-        sizeAttenuation={false}
-        vertexColors
-        map={dotTexture()}
-        alphaTest={0.4}
-        transparent
-        depthTest={crowded}
-      />
-    </points>
+    <>
+      <points geometry={offGeom} renderOrder={order} frustumCulled={false}>
+        <pointsMaterial
+          size={9}
+          sizeAttenuation={false}
+          color={pal.off}
+          map={dotTexture()}
+          alphaTest={0.4}
+          transparent
+          depthTest={crowded}
+        />
+      </points>
+      <points geometry={onGeom} renderOrder={order + 1} frustumCulled={false}>
+        <pointsMaterial
+          size={17}
+          sizeAttenuation={false}
+          color={pal.on}
+          map={ringTexture()}
+          alphaTest={0.4}
+          transparent
+          depthTest={crowded}
+        />
+      </points>
+    </>
   );
 }
 

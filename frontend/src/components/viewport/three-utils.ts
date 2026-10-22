@@ -13,6 +13,29 @@ export function tokenNumber(name: string, fallback: number): number {
   return Number.isFinite(v) ? v : fallback;
 }
 
+let ring: THREE.Texture | null = null;
+/**
+ * Hollow ring sprite for deposit-on markers. Drawn larger than the off dot, so a bead
+ * that starts and ends at the same point (closed loop) shows a red dot inside a green ring.
+ */
+export function ringTexture(): THREE.Texture {
+  if (ring) return ring;
+  const c = document.createElement("canvas");
+  c.width = c.height = 64;
+  const g = c.getContext("2d")!;
+  g.beginPath();
+  g.arc(32, 32, 24, 0, Math.PI * 2);
+  g.lineWidth = 14;
+  g.strokeStyle = "rgba(10,12,14,0.85)";
+  g.stroke();
+  g.lineWidth = 8;
+  g.strokeStyle = "#ffffff";
+  g.stroke();
+  ring = new THREE.CanvasTexture(c);
+  ring.colorSpace = THREE.SRGBColorSpace;
+  return ring;
+}
+
 let dot: THREE.Texture | null = null;
 /** Soft round sprite for event markers, drawn on a canvas (no assets, works offline). */
 export function dotTexture(): THREE.Texture {
