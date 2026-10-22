@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import __version__
+from .. import __version__, robots
 from ..diagnostics import ConversionError
 from ..export import ExportBlocked, Mode, convert_text
 from .session import Session, SessionError
@@ -69,6 +69,27 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.get("/api/session")
     def get_session():
         return session.view()
+
+    @app.get("/api/robots")
+    def robot_list():
+        return {"source": robots.catalog()["source"], "robots": robots.summaries()}
+
+    @app.get("/api/robots/{robot_id}")
+    def robot_entry(robot_id: str):
+        e = robots.full_entry(robot_id)
+        if e is None:
+            raise SessionError(404, f"no robot {robot_id!r} in the library")
+        return e
+
+    # Robot meshes are public data (KUKA's Apache-2.0 descriptions): no token, so three.js
+    # can load them by URL. Only plain file names of known models are served.
+    @app.get(robots.ASSET_ROUTE + "/{robot_id}/{name:path}", include_in_schema=False)
+    def robot_asset(robot_id: str, name: str):
+        path = robots.asset_path(robot_id, name)
+        if path is None:
+            return JSONResponse({"detail": "not found"}, status_code=404)
+        media = "model/gltf-binary" if path.suffix == ".glb" else None
+        return FileResponse(path, media_type=media, headers={"Cache-Control": "max-age=86400"})
 
     @app.post("/api/config/open")
     def config_open(body: dict = Body(...)):

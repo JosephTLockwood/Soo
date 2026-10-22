@@ -4,6 +4,8 @@ import type {
   ExportRequest,
   ExportResult,
   Health,
+  RobotEntry,
+  RobotList,
   SectionUpdate,
   SessionView,
   SettingsUpdate,
@@ -144,6 +146,8 @@ export function createApi(t: Transport) {
     exportKrl: (req: ExportRequest) => t.request<ExportResult>("POST", "/api/export", req),
     dialog: (kind: DialogKind) => t.request<{ path: string | null }>("POST", "/api/dialog", { kind }),
     reveal: (path: string) => t.request<Record<string, never>>("POST", "/api/reveal", { path }),
+    robots: () => t.request<RobotList>("GET", "/api/robots"),
+    robot: (id: string) => t.request<RobotEntry>("GET", `/api/robots/${encodeURIComponent(id)}`),
   };
 }
 

@@ -35,7 +35,7 @@ SECTION_INFO: dict[str, tuple[str, str]] = {
     "speeds": ("Speeds", "Allowed weld and travel speeds in m/s ($VEL.CP units)."),
     "limits": ("Work volume", "Volume programmed points must stay inside, in work-frame mm."),
     "weld": ("Weld interface", "How weld on/off reaches the Fronius. Only 'mock' (no I/O) exists today."),
-    "robot": ("Robot model", "KR 6 R1840-2 arc HW kinematics and joint limits used for the reach and singularity check."),
+    "robot": ("Robot model", "Kinematics, joint limits and speeds used for the reach, singularity and joint speed check. Choose a model from the robot library or enter measured values."),
     "process": ("Bead size", "Nominal bead width and height, used to model the part as it grows for the collision check."),
     "cell": ("Cell geometry", "Simplified boxes (table, pedestal) used for the collision check, in robot base coordinates."),
 }

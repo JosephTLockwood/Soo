@@ -20,6 +20,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from . import robots
 from .diagnostics import Diagnostics
 from .frames import Frame
 
@@ -128,6 +129,7 @@ class RobotModel:
     wrist_warning_deg: float
     link_radius_mm: dict[str, float]  # links not given are checked as centre lines (radius 0)
     collision_margin_mm: float
+    catalog_id: str | None = None  # robot library entry the values were taken from (robots/catalog.json)
 
 
 @dataclass(frozen=True)
@@ -207,6 +209,7 @@ class CellConfig:
             wrist_warning_deg=float(v.get("wrist_warning_deg", DEFAULT_WRIST_WARNING_DEG)),
             link_radius_mm={k: float(r) for k, r in v.get("link_radius_mm", {}).items()},
             collision_margin_mm=float(v.get("collision_margin_mm", DEFAULT_COLLISION_MARGIN_MM)),
+            catalog_id=v.get("catalog_id"),
         )
 
     def process(self) -> ProcessGeometry:
@@ -267,6 +270,7 @@ _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
         "wrist_warning_deg",
         "link_radius_mm",
         "collision_margin_mm",
+        "catalog_id",
     ),
     "cell": (),
     "process": ("clearance_mm",),
@@ -476,6 +480,8 @@ def _validate_robot(v: dict[str, Any], bad, numbers) -> None:
     for k in ("name", "source"):
         if not isinstance(v[k], str) or not v[k].strip():
             bad(f"{k} must be non-empty text")
+    if "catalog_id" in v and v["catalog_id"] not in robots.ids():
+        bad(f"catalog_id {v['catalog_id']!r} is not in the robot library")
     if numbers(v["dims"], ROBOT_DIM_KEYS, "dims"):
         d = v["dims"]
         if not (d["d1"] > 0 and d["a2"] > 0 and d["d4"] > 0 and d["a1"] >= 0 and d["d6"] >= 0):

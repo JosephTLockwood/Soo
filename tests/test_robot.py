@@ -470,4 +470,4 @@ def test_link_radius_note_names_the_missing_links(mock_cfg):
     )
     v = analyze(SQUARE.read_text(encoding="utf-8"), mock_with_robot(), None, "square.gcode", None)
     (note,) = [d["message"] for d in v["diagnostics"] if d["code"] == "ROBOT_LINK_RADIUS"]
-    assert note.startswith("base and upper_arm and forearm and wrist and torch have no radius")
+    assert note.startswith("base, upper arm, forearm, wrist and torch have no radius")

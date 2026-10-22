@@ -6,6 +6,8 @@ from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).parent
 dist = ROOT / "frontend" / "dist"
+# Robot library (tools/import_kuka_robots.py): catalog, KUKA's Apache-2.0 LICENSE, ~10 MB of .glb meshes.
+robots = ROOT / "src" / "arc3d_krl" / "robots"
 if not (dist / "index.html").is_file():
     raise SystemExit("frontend/dist is missing: run `npm run build` in frontend/ first")
 
@@ -17,6 +19,9 @@ a = Analysis(
         (str(ROOT / "config" / "mock_cell.toml"), "config"),
         (str(ROOT / "config" / "cell.template.toml"), "config"),
         (str(ROOT / "examples"), "examples"),
+        (str(robots / "catalog.json"), "arc3d_krl/robots"),
+        (str(robots / "LICENSE"), "arc3d_krl/robots"),
+        (str(robots / "meshes"), "arc3d_krl/robots/meshes"),
     ],
     hiddenimports=collect_submodules("uvicorn") + ["arc3d_krl.app.server", "arc3d_krl.app.desktop"],
     excludes=["tkinter", "matplotlib", "PySide6", "PyQt5", "PyQt6"],

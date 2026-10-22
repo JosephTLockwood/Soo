@@ -20,7 +20,8 @@ import {
 import { derive, select, setTab, useApp } from "@/store/app";
 import { setPlaybackIndex, setPlaying, usePlayback } from "@/store/playback";
 import { nearestSampleForMove } from "@/lib/robot";
-import { CellBoxes, PlaybackDriver, RobotArm } from "./Robot";
+import { CellBoxes, PlaybackDriver } from "./Robot";
+import { RobotBody } from "./RobotMeshes";
 import { useHover } from "./hover";
 import { dotTexture, ringTexture, tokenColor, tokenNumber } from "./three-utils";
 import { LINE_WIDTHS } from "@/theme";
@@ -596,7 +597,7 @@ export function Scene({ program }: { program: ProgramView }) {
       <Highlights program={program} />
       {robotOn ? (
         <>
-          <RobotArm program={program} />
+          <RobotBody program={program} />
           <HitBead program={program} />
           <IssueTicks program={program} size={glyph * 0.9} />
           <PlaybackDriver program={program} />

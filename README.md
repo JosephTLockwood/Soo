@@ -46,14 +46,40 @@ written), `2` production blocked.
 ```
 src/arc3d_krl/      converter: gcode → toolpath → plan → robot check → krl → export, analysis
 src/arc3d_krl/app/  FastAPI back end + desktop shell (pywebview)
+src/arc3d_krl/robots/  robot library: catalog.json, meshes/, KUKA's Apache-2.0 LICENSE (generated)
 frontend/           React + three.js UI (Soo)
 config/             mock_cell.toml (example values), cell.template.toml (real cell, all unknown)
 docs/               USER_GUIDE, ARCHITECTURE, API contract, QUESTIONS for the team, cell CAD findings
 branding/           app icon and concepts
 examples/           sample G-code
 tests/              pytest suite; golden/ holds the reviewed expected KRL
-tools/              step_inventory.py (reads the cell STEP without loading it whole)
+tools/              step_inventory.py (reads the cell STEP without loading it whole),
+                    import_kuka_robots.py (builds the robot library)
 packaging/, scripts/  PyInstaller spec and build script
+```
+
+## Robot library
+
+In the sidebar's **Robot** group, **Change robot…** fills in the kinematics, joint
+limits and joint speeds from a list: 43 KUKA 6-axis models (KR AGILUS, KR CYBERTECH incl. the
+arc-welding KR 8 R1440-2 / R2100-2 arc HW, KR IONTEC, KR QUANTEC, KR FORTEC, LBR iisy) plus
+the cell's own KR 6 R1840-2 arc HW (dims from the cell CAD matching KUKA's datasheet, limits
+and speeds from the datasheet; not in KUKA's ROS set, so no meshes). Where KUKA
+provides meshes, the 3D view draws the real robot instead of the capsule stand-in. A chosen
+robot is still **Mock**: its limits are KUKA's nominal ranges, not the controller's software
+limits (see `docs/MAKING_CONFIG_REAL.md`).
+
+The models come from KUKA's official ROS robot descriptions,
+[kuka-ros/kuka_robot_descriptions](https://github.com/kuka-ros/kuka_robot_descriptions)
+(© KUKA, Apache License 2.0, copy in `src/arc3d_krl/robots/LICENSE`), at the commit pinned in
+`tools/import_kuka_robots.py`. The importer derives Soo's dims from each URDF by forward
+kinematics and checks that Soo's kinematics reproduces the URDF flange pose to < 0.1 mm /
+0.01° at 200+ poses. Models that don't fit are listed in the catalog's `excluded`. The
+visual meshes are simplified (about 24k triangles per robot, about 10 MB in all). To rebuild
+(downloads about 700 MB once into `build/kuka_cache`):
+
+```powershell
+.venv\Scripts\python -I tools\import_kuka_robots.py
 ```
 
 ## Supported G-code (for now)

@@ -70,6 +70,12 @@ G-code text
 - Pose chain: ROBROOT (**assumed = WORLD**) → `$BASE` → planned point pose (in BASE) →
   flange = pose ∘ inv(`$TOOL`). Kinematics: standard KUKA offset arm + spherical wrist with
   `[robot] dims` d1, a1, a2, a3, d4, d6; geometry and conventions in `robot.py`'s docstring.
+- Robot library (`src/arc3d_krl/robots/`, built by `tools/import_kuka_robots.py` from KUKA's
+  Apache-2.0 ROS descriptions): the importer derives these dims from each URDF and checks
+  that `robot.forward` reproduces the URDF flange pose to < 0.1 mm / 0.01° at 200+ poses.
+  All 43 KUKA KR/LBR iisy models that fit match with URDF joint value = KUKA axis value, so
+  KUKA's own descriptions agree with `JOINT_SIGN` (A1/A4/A6 negative about their axes).
+  That supports item 12 below but doesn't replace jogging A1 + on the cell.
 - Every LIN is sampled at ≤ 5 mm; the first move (from the unknown start pose) only at its
   end. One configuration branch is used for the **whole** program, chosen at the first point
   as the one nearest `[robot] home_joints` (or 0,-90,90,0,45,0): a KUKA LIN cannot change

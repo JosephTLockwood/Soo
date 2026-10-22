@@ -21,7 +21,7 @@ function placeBetween(obj: THREE.Object3D, a: Vec3, b: Vec3) {
   if (L > 1e-6) obj.quaternion.setFromUnitVectors(UP, dir.divideScalar(L));
 }
 
-function useRobotColors() {
+export function useRobotColors() {
   const theme = useApp((s) => s.theme);
   return useMemo(() => {
     void theme;

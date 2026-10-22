@@ -1,4 +1,4 @@
-import { Bot, ChevronRight, FolderOpen, Save, SaveAll, SlidersHorizontal } from "lucide-react";
+import { ChevronRight, FolderOpen, Library, Save, SaveAll, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ConfigView, ProgramView } from "@/api/types";
 import { cn } from "@/lib/cn";
@@ -6,11 +6,12 @@ import { configLabel } from "@/lib/format";
 import { robotStatusText } from "@/lib/robot";
 import { openConfig, putSettings, saveConfig, useApp, useProgram } from "@/store/app";
 import { JointReadout } from "@/components/viewport/RobotOverlay";
-import { IconButton } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Field, Input, Select, Switch } from "@/components/ui/controls";
-import { SeverityIcon } from "@/components/ui/badges";
+import { SeverityIcon, StatusBadge } from "@/components/ui/badges";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ConfigStatusSummary } from "@/components/panels/ChecksPanel";
+import { RobotPickerDialog, useRobotSource } from "./RobotPicker";
 import { parseNumber } from "./schema";
 import { SectionCard } from "./SectionCard";
 
@@ -155,21 +156,46 @@ function GroupToggle({ title, open, onToggle, controls }: { title: string; open:
   );
 }
 
-function RobotGroup({ program, open, onToggle }: { program: ProgramView | null; open: boolean; onToggle: () => void }) {
+function RobotGroup({ program, config, open, onToggle }: { program: ProgramView | null; config: ConfigView; open: boolean; onToggle: () => void }) {
   const robot = program?.robot;
   const status = program ? robotStatusText(robot) : { tone: "muted" as const, text: "Load a G-code file to simulate the robot" };
   const hasSamples = robot?.status === "checked" && robot.samples.length > 0;
   const tone = status.tone === "bad" ? "text-bad" : status.tone === "warn" ? "text-warn" : "text-muted";
+  const section = config.sections.find((s) => s.name === "robot");
+  const source = useRobotSource(section);
+  const [picker, setPicker] = useState(false);
+  const values = section?.values ?? {};
+  const name = section && section.status !== "unknown" && typeof values.name === "string" ? values.name : "No robot model";
   return (
     <section className="shrink-0 border-b border-line px-4 py-3" aria-label="Robot">
-      <div className="flex items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2">
         <GroupToggle title="Robot" open={open} onToggle={onToggle} controls="sidebar-robot" />
-        <Bot className="ml-auto size-3.5 text-faint" />
+        {!open && <span className="min-w-0 flex-1 truncate text-xs font-medium text-fg">{name}</span>}
+        {section && (
+          <Button size="sm" variant="ghost" className="ml-auto h-6 shrink-0 px-2" onClick={() => setPicker(true)}>
+            <Library />
+            Change robot…
+          </Button>
+        )}
       </div>
       <div id="sidebar-robot" className="mt-1.5 space-y-2">
+        {open && (
+          <div className="min-w-0">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-sm font-medium text-fg">{name}</span>
+              {section && <StatusBadge status={section.status} compact />}
+            </div>
+            <Tooltip content={source.text}>
+              <p className="truncate text-2xs text-faint" data-testid="robot-source">
+                {source.text}
+              </p>
+            </Tooltip>
+          </div>
+        )}
         <p className={cn("text-xs leading-snug", tone, !open && "truncate")}>{status.text}</p>
         {open && hasSamples && program && <JointReadout program={program} />}
       </div>
+      {section && <RobotPickerDialog open={picker} onOpenChange={setPicker} section={section} />}
     </section>
   );
 }
@@ -191,7 +217,7 @@ export function ConfigSidebar() {
   const name = configLabel(config.path);
   return (
     <aside className="flex shrink-0 flex-col border-r border-line bg-panel" style={{ width: "var(--sidebar-w)" }} aria-label="Robot and cell configuration">
-      <RobotGroup program={program} open={groups.robot} onToggle={() => toggleGroup("robot")} />
+      <RobotGroup program={program} config={config} open={groups.robot} onToggle={() => toggleGroup("robot")} />
       <div className={cn("shrink-0 space-y-3 px-4 pt-3.5", groups.cell ? "border-b border-line pb-4" : "pb-3")}>
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">

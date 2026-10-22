@@ -33,11 +33,12 @@ through a uniform grid, so a large program stays fast.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import numpy as np
 
+from . import robots
 from .config import CellBox, CellConfig, RobotDims, RobotModel, Status
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame
@@ -338,6 +339,9 @@ def _model_dict(m: RobotModel) -> dict[str, Any]:
         "dims_mm": {k: _r(getattr(m.dims, k), 3) for k in ("d1", "a1", "a2", "a3", "d4", "d6")},
         "joint_limits_deg": [[_r(lo, 3), _r(hi, 3)] for lo, hi in m.joint_limits_deg],
         "max_speed_deg_s": [_r(x, 3) for x in m.max_speed_deg_s] if m.max_speed_deg_s else None,
+        "catalog_id": m.catalog_id,
+        # meshes only while the dims are still the library's (else they would not fit the model)
+        "mesh_base_url": robots.mesh_base_url(m.catalog_id, asdict(m.dims)),
     }
 
 
@@ -627,7 +631,8 @@ class _Checker:
         radius = self.m.link_radius_mm
         missing = [k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in radius]
         if missing:
-            names = " and ".join(missing)
+            words = [k.replace("_", " ") for k in missing]  # "base, upper arm, forearm, wrist and torch"
+            names = words[0] if len(words) == 1 else f"{', '.join(words[:-1])} and {words[-1]}"
             why = " (its 45° neck isn't modelled)" if missing == ["torch"] else ""
             self.diags.append(
                 Diagnostic(

@@ -217,6 +217,61 @@ export interface RobotModel {
   joint_limits_deg: [number, number][];
   /** null = joint speed check not run */
   max_speed_deg_s: number[] | null;
+  /** robot library entry the [robot] values came from (optional: older back ends omit it) */
+  catalog_id?: string | null;
+  /** "/robot-assets/<id>/" when the library has meshes for it and the dims are still the library's */
+  mesh_base_url?: string | null;
+}
+
+// ---- Robot library (docs/API.md "Robot library")
+
+export interface RobotSummary {
+  id: string;
+  name: string;
+  family: string;
+  /** false = not from KUKA's ROS descriptions (the cell's own robot: CAD dims + KUKA datasheet) */
+  official: boolean;
+  arc: boolean;
+  /** rated reach from the model name, mm */
+  reach_mm: number | null;
+  source: string;
+  has_meshes: boolean;
+}
+
+export interface RobotList {
+  source: { repo: string; commit: string; license: string; url: string };
+  robots: RobotSummary[];
+}
+
+export interface UrdfJoint {
+  name: string;
+  parent: string;
+  child: string;
+  xyz_mm: Vec3;
+  rpy: Vec3;
+  /** null for fixed joints */
+  axis: Vec3 | null;
+}
+
+export interface RobotEntry extends RobotSummary {
+  dims_mm: RobotModel["dims_mm"];
+  joint_limits_deg: [number, number][];
+  max_speed_deg_s: number[] | null;
+  home_joints: number[] | null;
+  link_radius_mm: Record<string, number>;
+  meshes: { file: string; triangles: number; bytes: number } | null;
+  source_url: string | null;
+  validation: { poses: number; max_position_error_mm: number; max_rotation_error_deg: number; passed: boolean } | null;
+  notes?: string[];
+  /** chain the viewer poses the link meshes with (mm, rad); null without meshes */
+  urdf: {
+    root: string;
+    root_in_base: { xyz_mm: Vec3; rpy: Vec3 };
+    joints: UrdfJoint[];
+    /** URDF joint value (rad) = sign * KUKA axis value (rad) + offset */
+    joint_map: { sign: number; offset_deg: number }[];
+  } | null;
+  mesh_base_url: string | null;
 }
 
 export interface CellBox {

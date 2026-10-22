@@ -6,6 +6,7 @@ import { putSection, useApp } from "@/store/app";
 import { SeverityIcon, StatusBadge } from "@/components/ui/badges";
 import { Segmented, Textarea } from "@/components/ui/controls";
 import { editorFor, type SectionEditor } from "./editors";
+import { RobotLibraryBar } from "./RobotPicker";
 import { getPath } from "./schema";
 import { VerifyDialog } from "./VerifyDialog";
 
@@ -205,6 +206,7 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
               Status is <span className="font-semibold text-bad">Unknown</span>: these values are not used. Set Mock to use them for preview output.
             </p>
           )}
+          {section.name === "robot" && <RobotLibraryBar section={section} />}
           <editor.Render draft={draft.fields} readOnly={locked} errors={parsed.errors} onChange={(f) => edit({ fields: f })} />
           <div>
             <label className="mb-1 block text-xs font-medium text-muted" htmlFor={`note-${section.name}`}>

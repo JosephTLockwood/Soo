@@ -2,7 +2,7 @@
 // Same status codes and payload shapes as the contract, plus a little latency.
 
 import { ApiError, type Transport } from "@/api/client";
-import type { ConfigView, Diagnostic, ExportRequest, SectionUpdate, SessionView, SettingsUpdate } from "@/api/types";
+import type { ConfigView, Diagnostic, ExportRequest, RobotEntry, SectionUpdate, SessionView, SettingsUpdate } from "@/api/types";
 import { validateKrlName } from "@/lib/krlName";
 import { bigPartGcode, fixtureConfig, robotReachGcode, sampleErrorGcode, samplePartGcode } from "./fixtures";
 import { analyse } from "./sim";
@@ -16,6 +16,29 @@ export interface MockOptions {
 }
 
 const clone = <T,>(v: T): T => structuredClone(v);
+
+// Two robot library entries with the real catalog numbers (no meshes in mock mode).
+const MOCK_ROBOTS: RobotEntry[] = [
+  {
+    id: "kr6_r1840_2_arc_hw_cell", name: "KR 6 R1840-2 arc HW", family: "ARC3D cell", official: false, arc: true, reach_mm: 1840,
+    source: "Dims: cell CAD, matching KUKA datasheet 0000-355-822 V3.1; limits and speeds: same datasheet. Not in KUKA's ROS descriptions, so no meshes",
+    has_meshes: false,
+    dims_mm: { d1: 425, a1: 170, a2: 810, a3: 210, d4: 837, d6: 80 },
+    joint_limits_deg: [[-170, 170], [-185, 65], [-119, 181], [-165, 165], [-115, 140], [-350, 350]],
+    max_speed_deg_s: [220, 210, 270, 430, 430, 628], home_joints: [0, -90, 90, 0, 0, 0],
+    link_radius_mm: { base: 236, upper_arm: 221, forearm: 275, wrist: 56 },
+    meshes: null, source_url: null, validation: null, urdf: null, mesh_base_url: null,
+  },
+  {
+    id: "kr8_r1440_2_arc_hw", name: "KR 8 R1440-2 arc HW", family: "KR CYBERTECH", official: true, arc: true, reach_mm: 1440,
+    source: "KUKA kuka_robot_descriptions (mock copy)", has_meshes: false,
+    dims_mm: { d1: 425, a1: 170, a2: 610, a3: 210, d4: 627, d6: 80 },
+    joint_limits_deg: [[-170, 170], [-185, 65], [-119, 181], [-165, 165], [-115, 140], [-350, 350]],
+    max_speed_deg_s: [220, 210, 270, 430, 430, 628.571], home_joints: null, link_radius_mm: {},
+    meshes: null, source_url: null, validation: { poses: 204, max_position_error_mm: 0, max_rotation_error_deg: 0, passed: true },
+    urdf: null, mesh_base_url: null,
+  },
+];
 
 function cfgDiag(code: string, message: string): Diagnostic {
   return { severity: "error", code, message, line: null, text: null, stage: "config" };
@@ -186,6 +209,15 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
       return session();
     },
     "GET /api/config/toml": () => ({ text: "# mock\n" }),
+    "GET /api/robots": () => ({
+      source: { repo: "https://github.com/kuka-ros/kuka_robot_descriptions", commit: "mock", license: "Apache-2.0", url: "" },
+      robots: MOCK_ROBOTS.map(({ id, name, family, official, arc, reach_mm, source, has_meshes }) => ({ id, name, family, official, arc, reach_mm, source, has_meshes })),
+    }),
+    "GET /api/robots/:id": (_b: unknown, path: string) => {
+      const r = MOCK_ROBOTS.find((x) => x.id === decodeURIComponent(path.split("/").pop() ?? ""));
+      if (!r) throw new ApiError(404, "no such robot in the library");
+      return clone(r);
+    },
     "POST /api/program/open": (b: { path: string }) => {
       const p = String(b?.path ?? "");
       const name = p.split(/[\\/]/).pop() ?? p;
@@ -245,7 +277,11 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   return {
     async request<T>(method: string, path: string, body?: unknown): Promise<T> {
       await new Promise((r) => setTimeout(r, latency * (0.6 + Math.random() * 0.8)));
-      const key = path.startsWith("/api/config/sections/") ? `${method} /api/config/sections` : `${method} ${path}`;
+      const key = path.startsWith("/api/config/sections/")
+        ? `${method} /api/config/sections`
+        : path.startsWith("/api/robots/")
+          ? `${method} /api/robots/:id`
+          : `${method} ${path}`;
       const h = handlers[key];
       if (!h) throw new ApiError(404, `Mock: no handler for ${key}`);
       return h(body, path) as T;
