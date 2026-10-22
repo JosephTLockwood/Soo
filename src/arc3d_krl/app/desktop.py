@@ -8,8 +8,9 @@ from pathlib import Path
 
 _GCODE_TYPES = ("Toolpath files (*.gcode;*.nc;*.ngc;*.tap;*.txt)", "All files (*.*)")
 _CONFIG_TYPES = ("Soo cell config (*.toml)", "All files (*.*)")
+_PACK_TYPES = ("Soo pack (*.soopack)", "All files (*.*)")
 # pywebview only accepts letters, digits and spaces in a filter description (no "G-code").
-FILE_FILTERS = {"open_gcode": _GCODE_TYPES, "open_config": _CONFIG_TYPES, "save_config": _CONFIG_TYPES}
+FILE_FILTERS = {"open_gcode": _GCODE_TYPES, "open_config": _CONFIG_TYPES, "save_config": _CONFIG_TYPES, "open_pack": _PACK_TYPES}
 
 
 class WebviewDesktop:
@@ -26,6 +27,8 @@ class WebviewDesktop:
             result = self.window.create_file_dialog(webview.FileDialog.OPEN, directory=directory, file_types=_GCODE_TYPES)
         elif kind == "open_config":
             result = self.window.create_file_dialog(webview.FileDialog.OPEN, directory=directory, file_types=_CONFIG_TYPES)
+        elif kind == "open_pack":
+            result = self.window.create_file_dialog(webview.FileDialog.OPEN, directory=directory, file_types=_PACK_TYPES)
         elif kind == "save_config":
             result = self.window.create_file_dialog(
                 webview.FileDialog.SAVE, directory=directory, save_filename="cell.toml", file_types=_CONFIG_TYPES

@@ -1,4 +1,4 @@
-import { ChevronRight, FolderOpen, Library, Save, SaveAll, SlidersHorizontal } from "lucide-react";
+import { ChevronRight, Flame, FolderOpen, Library, Save, SaveAll, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ConfigView, ProgramView } from "@/api/types";
 import { cn } from "@/lib/cn";
@@ -12,6 +12,7 @@ import { SeverityIcon, StatusBadge } from "@/components/ui/badges";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ConfigStatusSummary } from "@/components/panels/ChecksPanel";
 import { RobotPickerDialog, useRobotSource } from "./RobotPicker";
+import { TorchPickerDialog, useTorchSource } from "./TorchPicker";
 import { parseNumber } from "./schema";
 import { SectionCard } from "./SectionCard";
 
@@ -164,6 +165,9 @@ function RobotGroup({ program, config, open, onToggle }: { program: ProgramView 
   const section = config.sections.find((s) => s.name === "robot");
   const source = useRobotSource(section);
   const [picker, setPicker] = useState(false);
+  const tool = config.sections.find((s) => s.name === "tool");
+  const torch = useTorchSource(tool);
+  const [torchPicker, setTorchPicker] = useState(false);
   const values = section?.values ?? {};
   const name = section && section.status !== "unknown" && typeof values.name === "string" ? values.name : "No robot model";
   return (
@@ -190,12 +194,24 @@ function RobotGroup({ program, config, open, onToggle }: { program: ProgramView 
                 {source.text}
               </p>
             </Tooltip>
+            {tool && (
+              <div className="mt-1 flex min-w-0 items-center gap-1.5 text-xs">
+                <Flame className="size-3 shrink-0 text-faint" />
+                <span className="min-w-0 flex-1 truncate text-muted" title={torch.torch?.name ?? torch.id ?? undefined}>
+                  {torch.torch?.name ?? torch.id ?? "No torch model (TCP line)"}
+                </span>
+                <button onClick={() => setTorchPicker(true)} className="shrink-0 text-2xs text-accent hover:underline">
+                  Change torch…
+                </button>
+              </div>
+            )}
           </div>
         )}
         <p className={cn("text-xs leading-snug", tone, !open && "truncate")}>{status.text}</p>
         {open && hasSamples && program && <JointReadout program={program} />}
       </div>
       {section && <RobotPickerDialog open={picker} onOpenChange={setPicker} section={section} />}
+      {tool && <TorchPickerDialog open={torchPicker} onOpenChange={setTorchPicker} section={tool} />}
     </section>
   );
 }

@@ -54,7 +54,8 @@ branding/           app icon and concepts
 examples/           sample G-code
 tests/              pytest suite; golden/ holds the reviewed expected KRL
 tools/              step_inventory.py (reads the cell STEP without loading it whole),
-                    import_kuka_robots.py (builds the robot library)
+                    import_kuka_robots.py (builds the robot library),
+                    make_pack.py + pack_recipes/ (robot / torch / cell packs from STEP)
 packaging/, scripts/  PyInstaller spec and build script
 ```
 
@@ -81,6 +82,24 @@ visual meshes are simplified (about 24k triangles per robot, about 10 MB in all)
 ```powershell
 .venv\Scripts\python -I tools\import_kuka_robots.py
 ```
+
+## Your own robot, torch and cell (packs)
+
+Users add robots, torches and cell layouts without editing code: a `.soopack` (zip of
+`manifest.json` + GLB meshes) is imported in the app (**Import robot pack…**, **Import torch
+pack…**, **Import cell…**) and stored in `%APPDATA%\arc3d-krl\library`. Soo validates every pack
+as untrusted input (sizes, zip paths, strict JSON, the same checks as the config sections, the
+mesh chain against Soo's kinematics, GLB headers) and anything from a pack is **Mock**. Packs are
+made from STEP by a dev tool that needs gmsh (never bundled into Soo.exe):
+
+```powershell
+.venv\Scripts\python -m pip install gmsh
+.venv\Scripts\python -I tools\make_pack.py robot <robot.step> tools\pack_recipes\kr6_r1840_2_arc_hw.toml
+.venv\Scripts\python -I tools\make_pack.py export      # Soo's own robot, torch and cell as example packs
+```
+
+Output goes to `build\packs\` (not committed). Format, recipes and the full list of checks:
+`docs/PACKS.md`.
 
 ## Supported G-code (for now)
 

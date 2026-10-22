@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from . import robots
-from .diagnostics import Diagnostics
+from .diagnostics import Diagnostic, Diagnostics
 from .frames import Frame
 
 
@@ -177,6 +177,9 @@ class CellConfig:
     dwell_p_units: str = "unknown"
     max_motions_per_module: int = DEFAULT_MAX_MOTIONS_PER_MODULE
     data: dict[str, Any] = field(default_factory=dict)  # the parsed TOML, as read
+    # config warnings that don't stop it loading, e.g. a robot / torch / cell pack it names that is
+    # not imported here (the stored values are used, without that pack's 3D model)
+    warnings: list[Diagnostic] = field(default_factory=list)
 
     @property
     def sha256(self) -> str:
@@ -257,6 +260,11 @@ class CellConfig:
             float(v.get("clearance_mm", DEFAULT_AS_BUILT_CLEARANCE_MM)),
         )
 
+    def cell_pack(self) -> str | None:
+        """[cell] pack_id: the imported cell pack the boxes came from (its mesh is drawn)."""
+        s = self.section("cell")
+        return s.values.get("pack_id") if s.usable else None
+
     def cell_boxes(self) -> list[CellBox]:
         return [
             CellBox(b["name"], tuple(map(float, b["min"])), tuple(map(float, b["max"])))  # type: ignore[arg-type]
@@ -310,7 +318,7 @@ _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
         "collision_margin_mm",
         "catalog_id",
     ),
-    "cell": (),
+    "cell": ("pack_id",),
     "process": ("clearance_mm",),
 }
 
@@ -373,6 +381,7 @@ def parse_config(text: str, path: Path | None = None, diags: Diagnostics | None 
         cfg.sections[name] = section
 
     diags.raise_if_errors("config")
+    cfg.warnings = diags.warnings
     return cfg
 
 
@@ -423,6 +432,15 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
 
     def bad(message: str, code: str = "CFG_VALUE") -> None:
         diags.error(code, f"[{s.name}] {message}")
+
+    def missing_ref(key: str, what: str, effect: str) -> None:
+        """A library id that isn't here (e.g. a removed pack, or a config from another PC): the
+        config still loads with its stored values. Choosing an unknown id is refused by the app."""
+        diags.warning(
+            "CFG_UNKNOWN_REF",
+            f"[{s.name}] {key} {v[key]!r} is not {what} on this computer: {effect}. "
+            "Import its pack (docs/PACKS.md) to get it back.",
+        )
 
     def numbers(d: object, keys: tuple[str, ...], what: str, code: str = "CFG_VALUE") -> bool:
         if not isinstance(d, dict) or set(d) != set(keys):
@@ -491,7 +509,15 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
                 bad(f"unknown key '{k}' (known: {', '.join(sorted(known))})", "CFG_UNKNOWN_KEY")
     if s.name == "robot":
         _validate_robot(v, bad, numbers)
+        if isinstance(v.get("catalog_id"), str) and v["catalog_id"] not in robots.ids():
+            missing_ref("catalog_id", "in the robot library", "its stored [robot] values are used, without a 3D model")
+    if s.name == "tool" and isinstance(v.get("torch_model"), str) and v["torch_model"] not in robots.torch_ids():
+        missing_ref("torch_model", "in the torch library", "the stored TCP and capsules are used, without the torch model")
     if s.name == "cell":
+        if "pack_id" in v and not isinstance(v["pack_id"], str):
+            bad("pack_id must be text (an imported cell pack id)")
+        elif "pack_id" in v and v["pack_id"] not in robots.cell_pack_ids():
+            missing_ref("pack_id", "an imported cell pack", "the stored boxes are used, without its display mesh")
         boxes = v["boxes"]
         if not isinstance(boxes, list):
             bad("boxes must be a list of {name, min, max} tables")
@@ -519,8 +545,8 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
 
 
 def _validate_torch(v: dict[str, Any], bad) -> None:
-    if "torch_model" in v and v["torch_model"] not in robots.torch_ids():
-        bad(f"torch_model {v['torch_model']!r} is not in the torch library (robots/torches.json)", "CFG_TORCH")
+    if "torch_model" in v and not isinstance(v["torch_model"], str):
+        bad("torch_model must be text (a torch library id)", "CFG_TORCH")
     if "torch_capsules" not in v:
         return
     caps = v["torch_capsules"]
@@ -548,8 +574,8 @@ def _validate_robot(v: dict[str, Any], bad, numbers) -> None:
     for k in ("name", "source"):
         if not isinstance(v[k], str) or not v[k].strip():
             bad(f"{k} must be non-empty text")
-    if "catalog_id" in v and v["catalog_id"] not in robots.ids():
-        bad(f"catalog_id {v['catalog_id']!r} is not in the robot library")
+    if "catalog_id" in v and not isinstance(v["catalog_id"], str):
+        bad("catalog_id must be text (a robot library id)")
     if numbers(v["dims"], ROBOT_DIM_KEYS, "dims"):
         d = v["dims"]
         if not (d["d1"] > 0 and d["a2"] > 0 and d["d4"] > 0 and d["a1"] >= 0 and d["d6"] >= 0):

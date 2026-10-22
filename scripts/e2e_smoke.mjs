@@ -109,7 +109,7 @@ try {
   await api("POST", "/api/program/open", { path: ex("two_layer_arcs.gcode") });
   r = await api("PUT", "/api/config/sections/base", {
     status: "mock",
-    values: { frame: { x: 1500, y: -863.6, z: 419.1, a: 0, b: 0, c: 0 } },
+    values: { frame: { x: 2500, y: -863.6, z: 419.1, a: 0, b: 0, c: 0 } },  // well beyond the 1843 mm reach
     note: "e2e: moved out of reach",
   });
   expect(r.status === 200, "base edit accepted");

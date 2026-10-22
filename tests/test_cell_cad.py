@@ -203,7 +203,7 @@ def _tool(extra: str) -> str:
 @pytest.mark.parametrize(
     "extra, message",
     [
-        ('torch_model = "nope"\n', "not in the torch library"),
+        ("torch_model = 3\n", "torch_model must be text"),
         ("torch_capsules = []\n", "list of 1 to 8"),
         ('torch_capsules = [{ name = "n", a = [0.0, 0.0, 0.0], b = [1.0, 0.0, 0.0] }]\n', "needs exactly name"),
         ('torch_capsules = [{ name = "n", a = [0.0, 0.0], b = [1.0, 0.0, 0.0], radius = 5.0 }]\n', "a and b must be [x,y,z]"),
@@ -218,6 +218,12 @@ def test_torch_capsules_are_validated(extra, message):
     with pytest.raises(ConversionError) as err:
         parse_config(_tool(extra))
     assert any(message in d.message for d in err.value.diagnostics), [d.message for d in err.value.diagnostics]
+
+
+def test_unknown_torch_model_loads_with_a_warning():
+    # e.g. an imported torch pack removed since, or a config from another PC (docs/PACKS.md)
+    cfg = parse_config(_tool('torch_model = "nope"\n'))
+    assert cfg.torch_model() == "nope" and any("not in the torch library" in d.message for d in cfg.warnings)
 
 
 def test_torch_capsules_survive_a_tool_edit_in_the_app():

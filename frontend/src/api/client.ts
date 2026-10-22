@@ -4,11 +4,15 @@ import type {
   ExportRequest,
   ExportResult,
   Health,
+  PackImportResult,
+  PackKind,
+  PackList,
   RobotEntry,
   RobotList,
   SectionUpdate,
   SessionView,
   SettingsUpdate,
+  TorchEntry,
 } from "./types";
 
 export const TOKEN_HEADER = "X-Arc3d-Token";
@@ -100,33 +104,42 @@ export function parseErrorBody(status: number, body: unknown): ApiError {
   return new ApiError(status, detail, { diagnostics, reasons, body });
 }
 
+export type Method = "GET" | "POST" | "PUT" | "DELETE";
+
+/** A body sent as raw bytes (application/octet-stream) instead of JSON: pack uploads. */
+export class RawBody {
+  constructor(readonly bytes: ArrayBuffer) {}
+}
+
 export interface Transport {
-  request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T>;
+  request<T>(method: Method, path: string, body?: unknown): Promise<T>;
 }
 
 export function createHttpTransport(token: string, fetchImpl: typeof fetch = (...a) => fetch(...a)): Transport {
   return {
-    async request<T>(method: "GET" | "POST" | "PUT", path: string, body?: unknown): Promise<T> {
+    async request<T>(method: Method, path: string, body?: unknown): Promise<T> {
       const headers: Record<string, string> = { Accept: "application/json" };
       if (path !== "/api/health") headers[TOKEN_HEADER] = token;
-      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const raw = body instanceof RawBody;
+      if (body !== undefined) headers["Content-Type"] = raw ? "application/octet-stream" : "application/json";
       let res: Response;
       try {
-        res = await fetchImpl(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+        const payload = body === undefined ? undefined : raw ? (body as RawBody).bytes : JSON.stringify(body);
+        res = await fetchImpl(path, { method, headers, body: payload });
       } catch (e) {
         throw new ApiError(0, "Cannot reach the ARC3D back end", { body: String(e) });
       }
-      const raw = await res.text();
-      let parsed: unknown = raw;
-      if (raw) {
+      const text = await res.text();
+      let parsed: unknown = text;
+      if (text) {
         try {
-          parsed = JSON.parse(raw);
+          parsed = JSON.parse(text);
         } catch {
           /* keep text */
         }
       }
       if (!res.ok) throw parseErrorBody(res.status, parsed);
-      return (raw ? parsed : {}) as T;
+      return (text ? parsed : {}) as T;
     },
   };
 }
@@ -150,6 +163,20 @@ export function createApi(t: Transport) {
     examples: () => t.request<{ examples: { name: string; title: string }[] }>("GET", "/api/examples"),
     example: (name: string) => t.request<{ name: string; text: string }>("GET", `/api/examples/${encodeURIComponent(name)}`),
     robot: (id: string) => t.request<RobotEntry>("GET", `/api/robots/${encodeURIComponent(id)}`),
+    torches: () => t.request<{ torches: TorchEntry[] }>("GET", "/api/torches"),
+    packs: () => t.request<PackList>("GET", "/api/packs"),
+    /** desktop: a path from the "open_pack" dialog */
+    importPackPath: (path: string, replace = false) => t.request<PackImportResult>("POST", "/api/packs/import", { path, replace }),
+    /** browser: the file's bytes */
+    importPackBytes: (name: string, bytes: ArrayBuffer, replace = false) =>
+      t.request<PackImportResult>(
+        "POST",
+        `/api/packs/import?name=${encodeURIComponent(name)}${replace ? "&replace=true" : ""}`,
+        new RawBody(bytes),
+      ),
+    removePack: (kind: PackKind, id: string) =>
+      t.request<Record<string, never>>("DELETE", `/api/packs/${kind}/${encodeURIComponent(id)}`),
+    applyCellPack: (id: string) => t.request<SessionView>("POST", "/api/cell/apply-pack", { id }),
   };
 }
 

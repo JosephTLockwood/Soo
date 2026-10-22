@@ -1,4 +1,4 @@
-import { ArrowLeft, Bot, Box, Library, Loader2, Search, TriangleAlert } from "lucide-react";
+import { ArrowLeft, Bot, Box, Library, Loader2, Search, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { ConfigSection, Diagnostic, RobotEntry, RobotSummary } from "@/api/types";
 import { cn } from "@/lib/cn";
@@ -6,19 +6,22 @@ import {
   describeChange,
   editedFields,
   groupByFamily,
+  robotNoteCaveat,
   robotSectionNote,
   robotSectionValues,
   searchRobots,
   sourceLine,
 } from "@/lib/robotLibrary";
 import { putSection, useApp } from "@/store/app";
+import { removePack } from "@/store/packs";
 import { robotEntry, useRobotEntry, useRobotList } from "@/store/robotLibrary";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/controls";
 import { SeverityIcon } from "@/components/ui/badges";
+import { ImportNotice, ImportPackButton, ReasonList, usePackImport } from "./PackImport";
 
-function Tag({ children, tone = "muted", title }: { children: React.ReactNode; tone?: "muted" | "good" | "warn" | "accent"; title?: string }) {
+export function Tag({ children, tone = "muted", title }: { children: React.ReactNode; tone?: "muted" | "good" | "warn" | "accent"; title?: string }) {
   return (
     <span
       title={title}
@@ -68,14 +71,24 @@ export function RobotPickerDialog({ open, onOpenChange, section }: { open: boole
   const [loading, setLoading] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [errors, setErrors] = useState<Diagnostic[]>([]);
+  const [removing, setRemoving] = useState<{ id: string; error: string | null } | null>(null);
+  const flow = usePackImport();
 
   useEffect(() => {
     if (open) {
       setQuery("");
       setChosen(null);
       setErrors([]);
+      setRemoving(null);
+      flow.clear();
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
+
+  const remove = async (id: string) => {
+    const error = await removePack("robot", id);
+    setRemoving(error ? { id, error } : null);
+  };
 
   const groups = useMemo(() => groupByFamily(searchRobots(robots ?? [], query)), [robots, query]);
   const values = section.values ?? {};
@@ -116,7 +129,7 @@ export function RobotPickerDialog({ open, onOpenChange, section }: { open: boole
         description={
           chosen
             ? "This replaces the robot's dimensions, joint limits and joint speeds. The section becomes Mock."
-            : "KUKA's official robot descriptions (Apache-2.0), plus this cell's own robot."
+            : "KUKA's official robot descriptions (Apache-2.0), this cell's own robot and robots you imported as packs."
         }
         footer={
           chosen ? (
@@ -130,9 +143,12 @@ export function RobotPickerDialog({ open, onOpenChange, section }: { open: boole
               </Button>
             </>
           ) : (
-            <Button variant="ghost" onClick={() => onOpenChange(false)}>
-              Cancel
-            </Button>
+            <>
+              <ImportPackButton kind="robot" busy={flow.busy} onClick={flow.start} />
+              <Button variant="ghost" onClick={() => onOpenChange(false)}>
+                Cancel
+              </Button>
+            </>
           )
         }
       >
@@ -172,7 +188,13 @@ export function RobotPickerDialog({ open, onOpenChange, section }: { open: boole
                   {chosen.validation.max_rotation_error_deg}°.
                 </div>
               )}
-              <div className="mt-1 text-warn">{robotSectionNote(chosen).replace(/^Chosen from the robot library: [^.]+\.\s*/, "")}</div>
+              {chosen.pack && (
+                <div>
+                  Imported pack: made {chosen.pack.created} by {chosen.pack.created_by.tool}, imported {chosen.pack.installed_on || "?"}
+                  {chosen.pack.file_name ? ` from ${chosen.pack.file_name}` : ""}.
+                </div>
+              )}
+              <div className="mt-1 text-warn">{robotNoteCaveat(chosen)}</div>
             </div>
             {errors.length > 0 && <ErrorList errors={errors} />}
           </div>
@@ -191,6 +213,7 @@ export function RobotPickerDialog({ open, onOpenChange, section }: { open: boole
             </div>
             {error && <ErrorList errors={[{ severity: "error", code: "LIBRARY", message: `Robot library unavailable: ${error}`, line: null, text: null }]} />}
             {errors.length > 0 && <ErrorList errors={errors} />}
+            <ImportNotice flow={flow} kind="robot" />
             {!robots && !error && (
               <div className="flex items-center gap-2 text-sm text-muted">
                 <Loader2 className="size-4 animate-spin" /> Loading the library…
@@ -202,39 +225,69 @@ export function RobotPickerDialog({ open, onOpenChange, section }: { open: boole
                 <div key={g.family}>
                   <div className="sticky top-0 z-10 bg-panel pb-1 text-2xs font-semibold uppercase tracking-wide text-faint">{g.family}</div>
                   <div className="space-y-px">
-                    {g.robots.map((r) => (
-                      <button
-                        key={r.id}
-                        role="option"
-                        aria-selected={r.id === values.catalog_id}
-                        onClick={() => void pick(r)}
-                        className={cn(
-                          "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover",
-                          r.id === values.catalog_id && "bg-raised",
-                        )}
-                      >
-                        <span className="min-w-0 flex-1 truncate text-sm text-fg">{r.name}</span>
-                        {loading === r.id && <Loader2 className="size-3.5 animate-spin text-muted" />}
-                        {r.id === values.catalog_id && <Tag>current</Tag>}
-                        {r.arc && <Tag tone="accent">arc</Tag>}
-                        {r.has_meshes && (
-                          <Tag title="3D model available">
-                            <Box className="mr-0.5 inline size-2.5" />
-                            3D
-                          </Tag>
-                        )}
-                        {r.official ? (
-                          <Tag tone="good" title="KUKA's official description (Apache-2.0)">
-                            KUKA
-                          </Tag>
-                        ) : (
-                          <Tag title={r.source}>
-                            cell
-                          </Tag>
-                        )}
-                        <span className="w-16 shrink-0 text-right font-mono text-xs text-muted tnum">{r.reach_mm != null ? `${r.reach_mm} mm` : "—"}</span>
-                      </button>
-                    ))}
+                    {g.robots.map((r) =>
+                      removing?.id === r.id ? (
+                        <div key={r.id} className="space-y-1.5 rounded-md border border-bad/40 bg-bad/[0.06] px-2 py-1.5">
+                          <div className="flex items-center gap-2">
+                            <span className="min-w-0 flex-1 text-sm text-fg">
+                              Remove <span className="font-medium">{r.name}</span> from your library?
+                            </span>
+                            <Button size="sm" variant="ghost" onClick={() => setRemoving(null)}>
+                              Keep
+                            </Button>
+                            <Button size="sm" variant="danger" onClick={() => void remove(r.id)}>
+                              Remove
+                            </Button>
+                          </div>
+                          {removing.error && <ReasonList reasons={[removing.error]} />}
+                        </div>
+                      ) : (
+                        <div key={r.id} className="group flex items-center gap-1">
+                          <button
+                            role="option"
+                            aria-selected={r.id === values.catalog_id}
+                            onClick={() => void pick(r)}
+                            className={cn(
+                              "flex min-w-0 flex-1 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-hover",
+                              r.id === values.catalog_id && "bg-raised",
+                            )}
+                          >
+                            <span className="min-w-0 flex-1 truncate text-sm text-fg">{r.name}</span>
+                            {loading === r.id && <Loader2 className="size-3.5 animate-spin text-muted" />}
+                            {r.id === values.catalog_id && <Tag>current</Tag>}
+                            {r.arc && <Tag tone="accent">arc</Tag>}
+                            {r.has_meshes && (
+                              <Tag title="3D model available">
+                                <Box className="mr-0.5 inline size-2.5" />
+                                3D
+                              </Tag>
+                            )}
+                            {r.custom ? (
+                              <Tag tone="warn" title={`Imported pack · ${r.source}`}>
+                                custom
+                              </Tag>
+                            ) : r.official ? (
+                              <Tag tone="good" title="KUKA's official description (Apache-2.0)">
+                                KUKA
+                              </Tag>
+                            ) : (
+                              <Tag title={r.source}>cell</Tag>
+                            )}
+                            <span className="w-16 shrink-0 text-right font-mono text-xs text-muted tnum">{r.reach_mm != null ? `${r.reach_mm} mm` : "—"}</span>
+                          </button>
+                          {r.custom && (
+                            <button
+                              aria-label={`Remove ${r.name}`}
+                              title="Remove this imported pack"
+                              onClick={() => setRemoving({ id: r.id, error: null })}
+                              className="rounded p-1.5 text-faint opacity-0 hover:bg-hover hover:text-bad focus-visible:opacity-100 group-hover:opacity-100"
+                            >
+                              <Trash2 className="size-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      ),
+                    )}
                   </div>
                 </div>
               ))}

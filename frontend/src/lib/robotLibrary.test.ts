@@ -56,6 +56,20 @@ describe("robot picker: search and grouping", () => {
     expect(g.map((x) => x.family)).toEqual(["ARC3D cell", "KR CYBERTECH", "KR QUANTEC"]);
     expect(g[1].robots.map((r) => r.reach_mm)).toEqual([1440, 1610, 2100]);
   });
+
+  it("groups imported packs under Custom, after the cell's robot, whatever family they name", () => {
+    const list = [
+      ...LIST,
+      summary("my_kr6_pack", "KR 6 R1840-2 arc HW", "ARC3D cell", 1840, { official: false, custom: true }),
+      summary("big_pack", "Big arm", "KR QUANTEC", 2700, { official: false, custom: true }),
+    ];
+    const g = groupByFamily(list);
+    expect(g.map((x) => x.family)).toEqual(["ARC3D cell", "Custom", "KR CYBERTECH", "KR QUANTEC"]);
+    expect(g[0].robots.map((r) => r.id)).toEqual(["cell"]);
+    expect(g[1].robots.map((r) => r.id)).toEqual(["my_kr6_pack", "big_pack"]);
+    expect(g[3].robots.map((r) => r.id)).toEqual(["kr210_r2700_2"]);
+    expect(searchRobots(list, "custom").map((r) => r.id)).toEqual(["my_kr6_pack", "big_pack"]);
+  });
 });
 
 describe("robot picker: the values a choice writes", () => {

@@ -18,7 +18,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .. import packs, robots
 from ..analysis import analyze
+from ..robot import preview as robot_preview
 from ..config import PRODUCTION_SECTIONS, CellConfig, Status, parse_config
 from ..diagnostics import ConversionError, Diagnostic
 from ..plan import MOCK_REQUIRED
@@ -39,6 +41,12 @@ SECTION_INFO: dict[str, tuple[str, str]] = {
     "process": ("Bead size", "Nominal bead width and height, used to model the part as it grows for the collision check."),
     "cell": ("Cell geometry", "Simplified boxes (table, pedestal) used for the collision check, in robot base coordinates."),
 }
+# Library ids a section may name: (key, the ids there are now, what it must be).
+_LIBRARY_REFS = {
+    "robot": (("catalog_id", robots.ids, "in the robot library (built-in or an imported robot pack)"),),
+    "tool": (("torch_model", robots.torch_ids, "in the torch library (built-in or an imported torch pack)"),),
+    "cell": (("pack_id", robots.cell_pack_ids, "an imported cell pack"),),
+}
 GCODE_DEFAULTS = {"assume_mm_if_no_units": False, "arc_chord_tolerance_mm": 0.05, "dwell_p_units": "unknown"}
 KRL_DEFAULTS = {"max_motions_per_module": 5000}
 _META_KEYS = ("status", "note", "verified_by", "verified_on")
@@ -57,13 +65,15 @@ def _clean_text(field: str, value: Any, max_len: int = _MAX_TEXT) -> str:
 
 
 class SessionError(Exception):
-    """Rejected request. `status` is the HTTP status the API should return."""
+    """Rejected request. `status` is the HTTP status the API should return; `extra` is merged
+    into the error body (e.g. a rejected pack's reasons)."""
 
-    def __init__(self, status: int, detail: str, diagnostics: list[Diagnostic] | None = None):
+    def __init__(self, status: int, detail: str, diagnostics: list[Diagnostic] | None = None, extra: dict | None = None):
         super().__init__(detail)
         self.status = status
         self.detail = detail
         self.diagnostics = diagnostics or []
+        self.extra = extra or {}
 
 
 def resource_root() -> Path:
@@ -86,10 +96,14 @@ class Program:
 
 
 class Session:
-    def __init__(self, settings_path: Path | None = None):
+    def __init__(self, settings_path: Path | None = None, library_dir: Path | None = None):
         self.lock = threading.RLock()
         self.settings_path = settings_path
         self.settings: dict[str, Any] = self._load_settings()
+        # Imported packs (user data dir). None: no library (tests that don't need one); the
+        # robot library and the config validator see exactly this one.
+        self.library = packs.Library(library_dir) if library_dir else None
+        robots.use_custom_library(self.library)
         self.program: Program | None = None
         self._program_cache: tuple[tuple[str, str], dict] | None = None
 
@@ -178,6 +192,11 @@ class Session:
 
         with self.lock:
             old = self.cfg.section(name)
+            # A stale id already in the config only warns (it still loads); choosing one is refused.
+            for key, known, what in _LIBRARY_REFS.get(name, ()):
+                new = values.get(key)
+                if isinstance(new, str) and new != old.values.get(key) and new not in known():
+                    raise SessionError(422, f"[{name}] {key} {new!r} is not {what}")
             if (
                 old.status is Status.VERIFIED
                 and status == Status.VERIFIED.value
@@ -244,7 +263,7 @@ class Session:
             "sections": sections,
             "gcode": {**GCODE_DEFAULTS, **{k: v for k, v in data.get("gcode", {}).items() if k in GCODE_DEFAULTS}},
             "krl": {**KRL_DEFAULTS, **{k: v for k, v in data.get("krl", {}).items() if k in KRL_DEFAULTS}},
-            "diagnostics": [],
+            "diagnostics": [{**d.to_dict(), "stage": "config"} for d in cfg.warnings],
         }
 
     # --- program -------------------------------------------------------------
@@ -277,7 +296,88 @@ class Session:
 
     def view(self) -> dict[str, Any]:
         with self.lock:
-            return {"config": self.config_view(), "program": self.program_view()}
+            # robot_preview: the robot at HOME in its cell, so the 3D view shows it before a program loads
+            return {"config": self.config_view(), "program": self.program_view(), "robot_preview": robot_preview(self.cfg)}
+
+    # --- packs (docs/PACKS.md) -----------------------------------------------------
+    def _library(self) -> packs.Library:
+        if self.library is None:
+            raise SessionError(501, "this session has no pack library")
+        return self.library
+
+    def packs_view(self) -> dict[str, Any]:
+        lib = self.library
+        listed = {k: [p.summary() for p in lib.entries(k).values()] if lib else [] for k in packs.KINDS}
+        return {"library": str(lib.root) if lib else None, "packs": listed, "problems": lib.problems if lib else []}
+
+    def import_pack(self, data: bytes, file_name: str | None = None, replace: bool = False) -> dict[str, Any]:
+        """Validate and store a pack. A cell pack is NOT applied: the result carries the diff
+        against the current [cell] boxes; POST /api/cell/apply-pack applies it."""
+        lib = self._library()
+        name = None
+        if file_name:
+            try:
+                name = _clean_text("file name", Path(str(file_name)).name, 255)
+            except SessionError:
+                name = None
+        try:
+            pack = packs.read_pack(data)
+        except packs.PackError as exc:
+            raise SessionError(
+                422, f"pack rejected: {len(exc.reasons)} problem(s)", extra={"status": "invalid", "reasons": exc.reasons}
+            ) from exc
+        with self.lock:
+            try:
+                installed, outcome = lib.install(pack, replace=replace, file_name=name)
+            except packs.PackExists as exc:
+                old = exc.existing
+                raise SessionError(
+                    409,
+                    f"a {old.kind} pack with id {old.id!r} is already imported ({old.manifest['name']}); "
+                    "import again with replace to overwrite it",
+                    extra={"status": "exists", "kind": old.kind, "id": old.id, "existing": old.summary(),
+                           "incoming": {"name": pack.manifest["name"], "source": pack.manifest["source"],
+                                        "created": pack.manifest["created"]}},
+                ) from exc
+            except packs.PackError as exc:
+                raise SessionError(422, "pack rejected", extra={"status": "invalid", "reasons": exc.reasons}) from exc
+            except OSError as exc:
+                raise SessionError(500, f"could not store the pack in {lib.root}: {exc}") from exc
+            self._program_cache = None  # mesh URLs may have changed
+            out: dict[str, Any] = {"status": outcome, "kind": pack.kind, "id": pack.id, "pack": installed.summary()}
+            if pack.kind == "cell":
+                cell = self.cfg.section("cell")
+                out["diff"] = packs.cell_diff(cell.values.get("boxes"), pack.manifest["cell"]["boxes"])
+                out["current"] = {"status": cell.status.value, "pack_id": cell.values.get("pack_id")}
+            return out
+
+    def remove_pack(self, kind: str, pack_id: str) -> None:
+        lib = self._library()
+        if kind not in packs.KINDS:
+            raise SessionError(404, f"unknown pack kind {kind!r} (robot, torch or cell)")
+        section, key, what = {"robot": ("robot", "catalog_id", "robot"), "torch": ("tool", "torch_model", "torch"),
+                              "cell": ("cell", "pack_id", "cell geometry")}[kind]
+        with self.lock:
+            if lib.get(kind, pack_id) is None:
+                raise SessionError(404, f"no imported {kind} pack {pack_id!r}")
+            if self.cfg.data.get(section, {}).get(key) == pack_id:
+                raise SessionError(
+                    409, f"the current config uses this pack ([{section}] {key} = {pack_id!r}); choose another {what} first"
+                )
+            lib.remove(kind, pack_id)
+            self._program_cache = None
+
+    def apply_cell_pack(self, pack_id: str) -> None:
+        """[cell] boxes from an imported cell pack: status mock, a note naming the pack."""
+        p = self._library().get("cell", pack_id)
+        if p is None:
+            raise SessionError(404, f"no imported cell pack {pack_id!r}")
+        m = p.manifest
+        head = f"Boxes from imported cell pack {m['name']!r} ({pack_id}). NOT VERIFIED on the cell: check every box "
+        head += "against the real cell (ROBROOT assumed = WORLD). Source: "
+        note = head + " ".join(str(m["source"]).split())[: _MAX_TEXT - len(head)]
+        values = {"boxes": m["cell"]["boxes"], "pack_id": pack_id}
+        self.update_section("cell", {"status": Status.MOCK.value, "values": values, "note": note})
 
 
 def _failed_view(program: Program, reason: str) -> dict[str, Any]:

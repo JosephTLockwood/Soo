@@ -11,8 +11,14 @@ export interface LinkPart {
   matrix: THREE.Matrix4; // relative to the link frame
 }
 
-// Link geometry per .glb URL; static library data, kept for the session (never disposed).
+// Link geometry per .glb URL; static library data, kept for the session (never disposed),
+// except an imported pack's when it is replaced or removed (forgetMeshes).
 const meshCache = new Map<string, Promise<Map<string, LinkPart[]>>>();
+
+/** Drop cached meshes whose URL starts with `prefix` (a replaced robot pack keeps its URL). */
+export function forgetMeshes(prefix: string) {
+  for (const url of [...meshCache.keys()]) if (url.startsWith(prefix)) meshCache.delete(url);
+}
 
 /** Parts per top-level node ("base_link".."link_6", or "torch") of a library .glb. */
 export function loadLinkParts(url: string): Promise<Map<string, LinkPart[]>> {

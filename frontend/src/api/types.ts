@@ -135,6 +135,8 @@ export interface ProgramView {
 export interface SessionView {
   config: ConfigView;
   program: ProgramView | null;
+  /** the robot at HOME in its cell, for the 3D view before a program loads; null without [robot], [base], [work_frame] */
+  robot_preview?: RobotPreview | null;
 }
 
 export interface Health {
@@ -173,7 +175,7 @@ export interface ExportResult {
   report: unknown;
 }
 
-export type DialogKind = "open_gcode" | "open_config" | "save_config" | "choose_folder";
+export type DialogKind = "open_gcode" | "open_config" | "save_config" | "choose_folder" | "open_pack";
 
 // ---- Robot simulation (v1.1 addition, docs/API.md "Robot simulation")
 
@@ -238,6 +240,8 @@ export interface RobotSummary {
   reach_mm: number | null;
   source: string;
   has_meshes: boolean;
+  /** imported from a .soopack (user data dir), not part of Soo's library (older back ends omit it) */
+  custom?: boolean;
 }
 
 export interface RobotList {
@@ -274,6 +278,8 @@ export interface RobotEntry extends RobotSummary {
     joint_map: { sign: number; offset_deg: number }[];
   } | null;
   mesh_base_url: string | null;
+  /** imported packs only: where and when the pack was made / imported */
+  pack?: PackInfo;
 }
 
 export interface CellBox {
@@ -283,7 +289,8 @@ export interface CellBox {
 }
 
 export interface RobotView {
-  status: "checked" | "not_checked";
+  /** "preview": SessionView.robot_preview, the robot at HOME (one sample, no checks) */
+  status: "checked" | "not_checked" | "preview";
   /** why not checked, e.g. "[robot] is unknown", "G-code errors" */
   reason: string | null;
   model: RobotModel | null;
@@ -301,4 +308,107 @@ export interface RobotView {
     as_built: "checked" | "not_checked";
   };
   cell: CellBox[];
+  /** display mesh of the imported cell pack [cell] came from (ROBROOT mm), or null */
+  cell_mesh_url?: string | null;
+}
+
+// ---- Packs (docs/PACKS.md, docs/API.md "Packs")
+
+export type PackKind = "robot" | "torch" | "cell";
+
+export interface PackInfo {
+  format_version: number;
+  created: string;
+  created_by: { tool: string; version: string };
+  installed_on: string;
+  file_name: string | null;
+  sha256: string;
+}
+
+export interface PackSummary {
+  kind: PackKind;
+  id: string;
+  name: string;
+  source: string;
+  created: string;
+  created_by: { tool: string; version: string };
+  installed_on: string;
+  file_name: string | null;
+  sha256: string;
+  has_mesh: boolean;
+  custom: true;
+  official: false;
+}
+
+export interface PackList {
+  /** the library folder in the user's data dir; null when the session has none */
+  library: string | null;
+  packs: Record<PackKind, PackSummary[]>;
+  /** stored packs that no longer validate (not used) */
+  problems: { kind: PackKind; folder: string; reasons: string[] }[];
+}
+
+export interface TorchCapsule {
+  name: string;
+  a: Vec3;
+  b: Vec3;
+  radius: number;
+}
+
+export interface Frame6 {
+  x: number;
+  y: number;
+  z: number;
+  a: number;
+  b: number;
+  c: number;
+}
+
+export interface TorchEntry {
+  id: string;
+  name: string;
+  status: string;
+  source: unknown;
+  /** nominal TCP (from CAD, never measured) in KUKA's $FLANGE frame (Z out of the flange): what [tool] frame takes */
+  tcp_kuka: Frame6;
+  /** collision capsules in KUKA's $FLANGE frame: what [tool] torch_capsules takes */
+  capsules_kuka: TorchCapsule[];
+  /** the same in Soo's internal flange frame (X out of the flange), the frame the torch mesh is in */
+  tcp_nominal: Frame6;
+  capsules: TorchCapsule[];
+  torch_axis: string;
+  capsule_method?: string | null;
+  mount?: string | null;
+  official: false;
+  custom: boolean;
+  mesh_url: string | null;
+  pack?: PackInfo;
+}
+
+export interface CellBoxValues {
+  name: string;
+  min: Vec3;
+  max: Vec3;
+}
+
+export interface CellDiff {
+  added: CellBoxValues[];
+  removed: CellBoxValues[];
+  changed: { name: string; from: { min: Vec3; max: Vec3 }; to: { min: Vec3; max: Vec3 } }[];
+  unchanged: CellBoxValues[];
+}
+
+export interface PackImportResult {
+  status: "installed" | "replaced" | "unchanged";
+  kind: PackKind;
+  id: string;
+  pack: PackSummary;
+  /** cell packs: what applying would change, and the current [cell] */
+  diff?: CellDiff;
+  current?: { status: Status; pack_id: string | null };
+}
+
+/** SessionView.robot_preview: a RobotView with one sample at HOME, plus the table outline ([limits]). */
+export interface RobotPreview extends RobotView {
+  work_volume: { min: Vec3; max: Vec3 } | null;
 }

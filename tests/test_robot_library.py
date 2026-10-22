@@ -220,11 +220,15 @@ def _robot_toml(values: dict) -> str:
     return toml_writer.dumps({"robot": {"status": "mock", **values}})
 
 
-def test_catalog_id_must_be_in_the_library():
-    with pytest.raises(ConversionError) as err:
-        parse_config(_robot_toml({"name": "x", "source": "y", "catalog_id": "kr9_nope", "dims": robots.entry(ARC)["dims_mm"],
+def test_catalog_id_not_in_the_library_loads_with_a_warning():
+    # a removed robot pack or a config from another PC still opens: stored values, no meshes
+    cfg = parse_config(_robot_toml({"name": "x", "source": "y", "catalog_id": "kr9_nope", "dims": robots.entry(ARC)["dims_mm"],
+                                    "joint_limits_deg": robots.entry(ARC)["joint_limits_deg"]}))
+    assert "not in the robot library" in cfg.warnings[0].message and cfg.robot().catalog_id == "kr9_nope"
+    assert robots.mesh_base_url("kr9_nope") is None
+    with pytest.raises(ConversionError):
+        parse_config(_robot_toml({"name": "x", "source": "y", "catalog_id": 7, "dims": robots.entry(ARC)["dims_mm"],
                                   "joint_limits_deg": robots.entry(ARC)["joint_limits_deg"]}))
-    assert "not in the robot library" in err.value.diagnostics[0].message
 
 
 # --- API -----------------------------------------------------------------------------------------
@@ -242,7 +246,7 @@ def test_robot_list_and_entry(client):
     listed = {r["id"]: r for r in body["robots"]}
     assert listed[ARC] == {
         "id": ARC, "name": "KR 8 R1440-2 arc HW", "family": "KR CYBERTECH", "official": True, "arc": True,
-        "reach_mm": 1440, "source": robots.entry(ARC)["source"], "has_meshes": True,
+        "reach_mm": 1440, "source": robots.entry(ARC)["source"], "has_meshes": True, "custom": False,
     }
     assert listed["kr6_r1840_2_arc_hw_cell"]["has_meshes"] is True  # from the cell CAD
     assert listed["kr560_r3100_2"]["has_meshes"] is False

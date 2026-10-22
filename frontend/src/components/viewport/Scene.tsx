@@ -21,7 +21,8 @@ import { derive, select, setTab, useApp } from "@/store/app";
 import { setPlaybackIndex, setPlaying, usePlayback } from "@/store/playback";
 import { nearestSampleForMove } from "@/lib/robot";
 import { CellBoxes, PlaybackDriver } from "./Robot";
-import { RobotBody } from "./RobotMeshes";
+import { CellMesh, RobotBody } from "./RobotMeshes";
+import { robotDrawn } from "@/lib/preview";
 import { useHover } from "./hover";
 import { dotTexture, ringTexture, tokenColor, tokenNumber } from "./three-utils";
 import { LINE_WIDTHS } from "@/theme";
@@ -466,7 +467,19 @@ const PRESET_DIRS: Record<"iso" | "top" | "front" | "cell", Vec3> = {
   front: [0, -1, 0.0008],
 };
 
-function CameraRig({ partBox, isoBox, cellBox, reserveRight = 0 }: { partBox: Bounds; isoBox: Bounds; cellBox: Bounds; reserveRight?: number }) {
+function CameraRig({
+  partBox,
+  isoBox,
+  cellBox,
+  reserveRight = 0,
+  reserveLeft = 0,
+}: {
+  partBox: Bounds;
+  isoBox: Bounds;
+  cellBox: Bounds;
+  reserveRight?: number;
+  reserveLeft?: number;
+}) {
   const ref = useRef<ElementRef<typeof CameraControls>>(null);
   const cam = useApp((s) => s.camera);
   const { camera, size } = useThree();
@@ -489,20 +502,20 @@ function CameraRig({ partBox, isoBox, cellBox, reserveRight = 0 }: { partBox: Bo
       const v = fitView(box, dir, [0, 0, 1], 35, aspect, pad);
       const n = Math.hypot(...dir) || 1;
       const far = 20000;
-      // Leave room on the right (Blueprint's title block) and shift the view centre left to match.
-      const w = Math.max(200, size.width - reserveRight);
+      // Leave room on the right (Blueprint's title block) / left (start screen) and shift the view centre to match.
+      const w = Math.max(200, size.width - reserveRight - reserveLeft);
       const zoom = Math.min(w / (2 * v.halfWidth * pad), size.height / (2 * v.halfHeight * pad));
       void c.setLookAt(v.center[0] + (dir[0] / n) * far, v.center[1] + (dir[1] / n) * far, v.center[2] + (dir[2] / n) * far, ...v.center, animate);
       void c.zoomTo(zoom, animate);
-      void c.setFocalOffset(reserveRight / 2 / zoom, 0, 0, animate);
+      void c.setFocalOffset((reserveRight - reserveLeft) / 2 / zoom, 0, 0, animate);
     } else {
       const fov = (camera as THREE.PerspectiveCamera).fov;
-      const w = Math.max(200, size.width - reserveRight);
+      const w = Math.max(200, size.width - reserveRight - reserveLeft);
       const v = fitView(box, dir, [0, 0, 1], fov, w / Math.max(1, size.height), pad);
       void c.setLookAt(...v.position, ...v.center, animate);
-      // world units per pixel at the target distance, to shift the view centre left
+      // world units per pixel at the target distance, to shift the view centre
       const perPx = (2 * v.distance * Math.tan(((fov / 2) * Math.PI) / 180)) / Math.max(1, size.height);
-      void c.setFocalOffset((reserveRight / 2) * perPx, 0, 0, animate);
+      void c.setFocalOffset(((reserveRight - reserveLeft) / 2) * perPx, 0, 0, animate);
     }
   }, [cam.seq]);
   return (
@@ -545,7 +558,11 @@ function IssueTicks({ program, size }: { program: ProgramView; size: number }) {
   );
 }
 
-export function Scene({ program }: { program: ProgramView }) {
+/**
+ * The 3D scene of a program, or (`reserveLeft` > 0, start screen) of the robot at HOME before
+ * one loads: then there is no title block on the right, and the left is kept for the drop zone.
+ */
+export function Scene({ program, reserveLeft = 0 }: { program: ProgramView; reserveLeft?: number }) {
   const view = useApp((s) => s.view);
   const pal = usePalette();
   const baseStatus = useApp((s) => s.session?.config.sections.find((x) => x.name === "base")?.status);
@@ -558,7 +575,7 @@ export function Scene({ program }: { program: ProgramView }) {
   const rb = program.robot?.base_in_work;
   const robotBase: Vec3 | null = rb ? [rb.x, rb.y, rb.z] : program.scene.robot_base_in_work;
   const cellBox = unionBounds(partBox, vol, robotBase ? { min: robotBase, max: [robotBase[0], robotBase[1], robotBase[2] + 150] } : null) ?? partBox;
-  const robotOn = view.showRobot && program.robot?.status === "checked" && (program.robot?.samples.length ?? 0) > 0;
+  const robotOn = robotDrawn(program, view.showRobot);
   const isoBox = (robotOn && unionBounds(partBox, boundsOfPoints(program.robot!.samples[0].points))) || partBox;
   const cellBoxes = program.robot?.cell ?? [];
   const ext = Math.max(partBox.max[0] - partBox.min[0], partBox.max[1] - partBox.min[1], partBox.max[2] - partBox.min[2]);
@@ -569,7 +586,7 @@ export function Scene({ program }: { program: ProgramView }) {
   const gridCenter = vol ? [(vol.min[0] + vol.max[0]) / 2, (vol.min[1] + vol.max[1]) / 2] : [0, 0];
   return (
     <>
-      <CameraRig partBox={partBox} isoBox={isoBox} cellBox={cellBox} reserveRight={TITLE_BLOCK_W} />
+      <CameraRig partBox={partBox} isoBox={isoBox} cellBox={cellBox} reserveRight={reserveLeft ? 0 : TITLE_BLOCK_W} reserveLeft={reserveLeft} />
       <hemisphereLight args={["#ffffff", "#40464f", 1.6]} position={[0, 0, 1]} />
       <directionalLight position={[-600, -900, 1400]} intensity={1.4} />
       {/* finite plane on the table: an infinite grid follows the camera (breaks with ortho) and would cut through the robot */}
@@ -591,6 +608,7 @@ export function Scene({ program }: { program: ProgramView }) {
       <Axes size={glyph * 1.4} />
       {vol && view.showVolume && <WorkVolume vol={vol} plate={cellBoxes.length === 0} />}
       {view.showVolume && cellBoxes.length > 0 && <CellBoxes boxes={cellBoxes} program={program} />}
+      {view.showVolume && program.robot?.cell_mesh_url && <CellMesh program={program} url={program.robot.cell_mesh_url} />}
       {robotBase && view.showVolume && !robotOn && <RobotBase at={robotBase} status={baseStatus} />}
       <PathLines program={program} filter={filter} grow={robotOn} />
       {view.showEvents && <EventMarkers program={program} filter={filter} />}

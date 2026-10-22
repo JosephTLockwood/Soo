@@ -1,0 +1,62 @@
+# Cell pack recipe: the ARC3D cell from Cell_ASM.step (inch file; read in mm).
+#   .venv\Scripts\python -I tools\make_pack.py cell <Cell_ASM.step> tools\pack_recipes\arc3d_cell.toml [--no-mesh]
+# Boxes = bounding boxes of the listed products in the robot part's frame (ROBROOT assumed). The first
+# four are config/mock_cell.toml [cell] (docs/cell_cad_findings.md sections 3-6); the guarding boxes are
+# new (its known gap). NOT VERIFIED.
+
+[pack]
+id = "arc3d_cell_step"
+name = "ARC3D cell (from Cell_ASM.step)"
+source = "Cell_ASM.step (Inventor export) by tools/make_pack.py; boxes in the robot part frame, ROBROOT assumed = WORLD. NOT VERIFIED"
+
+[step]
+robot = "KR_6_R1840-2_arc_HW_V01"   # product or instance name of the robot: its part frame is ROBROOT
+
+[[boxes]]
+name = "Weld table (top + legs)"
+match = ["Weldtable.asm"]
+
+[[boxes]]
+name = "Pedestal"
+match = ["Pedstal_ASM"]
+
+[[boxes]]
+name = "Reamer (Robacta)"
+match = ["ah0028"]
+
+[[boxes]]
+name = "Pallet / floor"
+match = ["Pallet"]
+
+# The guarding (not in config/mock_cell.toml [cell] yet: its known gap). One box per wall / post.
+[[boxes]]
+name = "Guarding: door wall (x 0)"
+match = ["A2212252PL - 1350 x 2300:1"]
+
+[[boxes]]
+name = "Guarding: mesh wall 1"
+match = ["A12036 - 2700 x 2300:1"]
+
+[[boxes]]
+name = "Guarding: mesh wall 2"
+match = ["A12036 - 2700 x 2300:2"]
+
+[[boxes]]
+name = "Guarding: mesh wall 3"
+match = ["A12036 - 2700 x 2300:3"]
+
+[[boxes]]
+name = "Guarding: corner post 3"
+match = ["A110120 - 2470 mm = 2300 mm Panel:3"]
+
+[[boxes]]
+name = "Guarding: corner post 4"
+match = ["A110120 - 2470 mm = 2300 mm Panel:4"]
+
+# Optional display mesh (drawn translucent in the 3D view, not used by the collision check).
+[mesh]
+include = ["Weldtable.asm", "Pedstal_ASM", "ah0028", "Pallet"]
+size_min = 5.0
+size_max = 150.0
+curvature = 0
+budget = 30000

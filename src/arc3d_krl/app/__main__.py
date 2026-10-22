@@ -15,6 +15,7 @@ import threading
 import time
 import webbrowser
 
+from .. import packs
 from .session import Session, default_settings_path, resource_root
 
 
@@ -52,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
 
     desktop = None if (args.dev or args.browser) else WebviewDesktop()
     token = "dev" if args.dev else secrets.token_urlsafe(24)
-    session = Session(settings_path=default_settings_path())
+    session = Session(settings_path=default_settings_path(), library_dir=packs.default_library_dir())
     app = create_app(session, token, desktop, _static_dir())
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)

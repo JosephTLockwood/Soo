@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import __version__, robots
+from .. import __version__, packs, robots
 from ..diagnostics import ConversionError
 from ..export import ExportBlocked, Mode, convert_text
 from .session import Session, SessionError, resource_root
@@ -34,6 +34,12 @@ class Desktop(Protocol):
 
 def _diag_list(diags) -> list[dict]:
     return [d.to_dict() for d in diags]
+
+
+def _asset_cache(entry: dict | None) -> dict[str, str]:
+    """Library meshes never change during a run; an imported pack's can be replaced under the
+    same id, so the browser must revalidate those."""
+    return {"Cache-Control": "no-cache" if entry and entry.get("custom") else "max-age=86400"}
 
 
 def create_app(session: Session, token: str, desktop: Desktop | None = None, static_dir: Path | None = None) -> FastAPI:
@@ -55,6 +61,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         if exc.diagnostics:
             body["status"] = "errors"
             body["diagnostics"] = _diag_list(exc.diagnostics)
+        body.update(exc.extra)
         return JSONResponse(body, status_code=exc.status)
 
     def _need(body: dict, key: str) -> Any:
@@ -119,7 +126,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         if path is None:
             return JSONResponse({"detail": "not found"}, status_code=404)
         media = "model/gltf-binary" if path.suffix == ".glb" else None
-        return FileResponse(path, media_type=media, headers={"Cache-Control": "max-age=86400"})
+        return FileResponse(path, media_type=media, headers=_asset_cache(robots.entry(robot_id)))
 
     # Torch meshes (cell CAD, tools/import_cell_cad.py): same rules as the robot meshes.
     @app.get(robots.TORCH_ASSET_ROUTE + "/{torch_id}/{name:path}", include_in_schema=False)
@@ -127,7 +134,69 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         path = robots.torch_asset_path(torch_id, name)
         if path is None:
             return JSONResponse({"detail": "not found"}, status_code=404)
-        return FileResponse(path, media_type="model/gltf-binary", headers={"Cache-Control": "max-age=86400"})
+        return FileResponse(path, media_type="model/gltf-binary", headers=_asset_cache(robots.torch_entry(torch_id)))
+
+    # Display meshes of imported cell packs: same rules.
+    @app.get(robots.CELL_ASSET_ROUTE + "/{cell_id}/{name:path}", include_in_schema=False)
+    def cell_asset(cell_id: str, name: str):
+        path = robots.cell_asset_path(cell_id, name)
+        if path is None:
+            return JSONResponse({"detail": "not found"}, status_code=404)
+        return FileResponse(path, media_type="model/gltf-binary", headers=_asset_cache(robots.cell_entry(cell_id)))
+
+    @app.get("/api/torches")
+    def torch_list():
+        return {"torches": robots.torch_list()}
+
+    # --- packs (docs/PACKS.md) -------------------------------------------------------
+    @app.get("/api/packs")
+    def pack_list():
+        return session.packs_view()
+
+    @app.post("/api/packs/import")
+    async def pack_import(request: Request):
+        """JSON {path, replace?} (desktop: the path from dialog "open_pack"), or the raw .soopack
+        bytes as application/octet-stream with ?name=<file name>&replace=true (browser)."""
+        if request.headers.get("content-type", "").split(";")[0].strip() == "application/json":
+            try:
+                body = await request.json()
+            except ValueError:
+                raise SessionError(422, "body is not valid JSON") from None
+            p = Path(_need(body, "path"))
+            replace = body.get("replace") is True
+            if not p.is_file():
+                raise SessionError(404, f"pack file not found: {p}")
+            if p.stat().st_size > packs.MAX_PACK_BYTES:
+                raise SessionError(422, "pack rejected", extra={"status": "invalid", "reasons": [
+                    f"the pack is {p.stat().st_size / 1e6:.1f} MB; the limit is {packs.MAX_PACK_BYTES / 1e6:.0f} MB"]})
+            data, name = p.read_bytes(), p.name
+            session.remember(last_pack_dir=str(p.parent))
+        else:
+            declared = request.headers.get("content-length")
+            if declared and declared.isdigit() and int(declared) > packs.MAX_PACK_BYTES:
+                raise SessionError(413, f"the pack is larger than {packs.MAX_PACK_BYTES / 1e6:.0f} MB")
+            chunks, size = [], 0
+            async for chunk in request.stream():
+                size += len(chunk)
+                if size > packs.MAX_PACK_BYTES:
+                    raise SessionError(413, f"the pack is larger than {packs.MAX_PACK_BYTES / 1e6:.0f} MB")
+                chunks.append(chunk)
+            data = b"".join(chunks)
+            if not data:
+                raise SessionError(422, "no pack: send JSON {path} or the .soopack bytes")
+            name = request.query_params.get("name")
+            replace = request.query_params.get("replace") in ("1", "true")
+        return session.import_pack(data, name, replace)
+
+    @app.delete("/api/packs/{kind}/{pack_id}")
+    def pack_remove(kind: str, pack_id: str):
+        session.remove_pack(kind, pack_id)
+        return {}
+
+    @app.post("/api/cell/apply-pack")
+    def cell_apply_pack(body: dict = Body(...)):
+        session.apply_cell_pack(str(_need(body, "id")))
+        return session.view()
 
     @app.post("/api/config/open")
     def config_open(body: dict = Body(...)):
@@ -217,6 +286,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
             "open_config": str(session.config_path.parent) if session.config_path else None,
             "save_config": str(session.config_path.parent) if session.config_path else None,
             "choose_folder": session.settings.get("last_out_dir"),
+            "open_pack": session.settings.get("last_pack_dir"),
         }
         if kind not in starts:
             raise SessionError(422, f"unknown dialog kind {kind!r}")

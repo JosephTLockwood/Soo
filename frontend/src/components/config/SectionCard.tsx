@@ -6,7 +6,9 @@ import { putSection, useApp } from "@/store/app";
 import { SeverityIcon, StatusBadge } from "@/components/ui/badges";
 import { Segmented, Textarea } from "@/components/ui/controls";
 import { editorFor, type SectionEditor } from "./editors";
+import { CellImportBar } from "./CellImport";
 import { RobotLibraryBar } from "./RobotPicker";
+import { TorchLibraryBar } from "./TorchPicker";
 import { getPath } from "./schema";
 import { VerifyDialog } from "./VerifyDialog";
 
@@ -220,6 +222,8 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
             </p>
           )}
           {section.name === "robot" && <RobotLibraryBar section={section} />}
+          {section.name === "tool" && <TorchLibraryBar section={section} />}
+          {section.name === "cell" && <CellImportBar section={section} />}
           <div
             onBlur={flush}
             onKeyDown={(e) => {

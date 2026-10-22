@@ -7,8 +7,29 @@ import { useMarkers } from "@/components/panels/GcodePanel";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { AppIcon } from "@/components/TopBar";
+import { PreviewView } from "@/components/viewport/Viewport";
+import { cn } from "@/lib/cn";
+import { hasPreview } from "@/lib/preview";
 
-export function EmptyState() {
+/** Space the floating drop zone keeps on the left of the 3D start view (px). */
+const START_PANEL_W = 500;
+
+/**
+ * No program yet: the robot at HOME in its cell (SessionView.robot_preview) fills the view and
+ * the drop zone floats on the left; without a preview, the drop zone alone.
+ */
+export function StartView() {
+  const preview = useApp((s) => s.session?.robot_preview);
+  if (!hasPreview(preview)) return <EmptyState />;
+  return (
+    <div className="relative h-full w-full">
+      <PreviewView preview={preview} reserveLeft={START_PANEL_W} />
+      <EmptyState floating />
+    </div>
+  );
+}
+
+export function EmptyState({ floating = false }: { floating?: boolean }) {
   const markers = useMarkers();
   const busy = useApp((s) => s.busy);
   const mock = useApp((s) => s.mock);
@@ -19,8 +40,20 @@ export function EmptyState() {
     void listExamples().then(setExamples);
   }, [mock]);
   return (
-    <div className="flex h-full items-center justify-center p-8">
-      <div className="flex w-full max-w-[520px] flex-col items-center text-center">
+    <div
+      className={
+        floating
+          ? "pointer-events-none absolute inset-y-0 left-0 z-20 flex items-center p-5"
+          : "flex h-full items-center justify-center p-8"
+      }
+      style={floating ? { width: START_PANEL_W } : undefined}
+    >
+      <div
+        className={cn(
+          "flex w-full max-w-[520px] flex-col items-center text-center",
+          floating && "pointer-events-auto max-h-full overflow-y-auto rounded-xl border border-line bg-panel/90 px-6 py-7 shadow-pop backdrop-blur-sm scrollbar-thin",
+        )}
+      >
         <AppIcon size={44} />
         <div className="wordmark mt-3 text-lg text-fg">{APP_NAME}</div>
         <div className="mt-0.5 text-xs text-faint">

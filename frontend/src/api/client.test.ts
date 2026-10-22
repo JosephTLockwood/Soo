@@ -71,6 +71,24 @@ describe("http transport", () => {
     expect(e.detail).toBe("production export blocked");
   });
 
+  it("uploads packs as raw bytes and removes them with DELETE; rejected packs keep their reasons", async () => {
+    const f = fakeFetch(200, { status: "installed" });
+    const api = createApi(createHttpTransport("tok", f as unknown as typeof fetch));
+    const bytes = new Uint8Array([80, 75, 3, 4]).buffer;
+    await api.importPackBytes("my robot.soopack", bytes, true);
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/packs/import?name=my%20robot.soopack&replace=true");
+    expect((init!.headers as Record<string, string>)["Content-Type"]).toBe("application/octet-stream");
+    expect(init!.body).toBe(bytes);
+    await api.removePack("torch", "a b");
+    expect(f.mock.calls[1][0]).toBe("/api/packs/torch/a%20b");
+    expect(f.mock.calls[1][1]!.method).toBe("DELETE");
+    const bad = createApi(createHttpTransport("tok", fakeFetch(422, { detail: "pack rejected: 2 problem(s)", status: "invalid", reasons: ["a", "b"] }) as unknown as typeof fetch));
+    const e = await bad.importPackPath("C:/x.soopack").catch((x) => x);
+    expect(e).toBeInstanceOf(ApiError);
+    expect(e.reasons).toEqual(["a", "b"]);
+  });
+
   it("network failure becomes status 0", async () => {
     const f = vi.fn(async () => {
       throw new TypeError("Failed to fetch");

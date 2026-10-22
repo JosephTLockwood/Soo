@@ -3,15 +3,16 @@
 import * as THREE from "three";
 import type { RobotEntry, RobotSummary, UrdfJoint } from "@/api/types";
 
-/** The cell's own robot first, then KUKA families A-Z. */
+/** The cell's own robot first, then robots imported as packs, then KUKA families A-Z. */
 const CELL_FAMILY = "ARC3D cell";
+export const CUSTOM_FAMILY = "Custom";
 
 /** Every word of the query must match the name, id, family or reach ("arc 1440", "quantec"). */
 export function searchRobots(list: readonly RobotSummary[], query: string): RobotSummary[] {
   const words = query.toLowerCase().split(/\s+/).filter(Boolean);
   if (!words.length) return [...list];
   return list.filter((r) => {
-    const hay = [r.name, r.id, r.family, r.reach_mm != null ? `r${r.reach_mm} ${r.reach_mm}` : "", r.arc ? "arc welding" : ""]
+    const hay = [r.name, r.id, r.family, r.reach_mm != null ? `r${r.reach_mm} ${r.reach_mm}` : "", r.arc ? "arc welding" : "", r.custom ? "custom imported pack" : ""]
       .join(" ")
       .toLowerCase();
     return words.every((w) => hay.includes(w));
@@ -25,9 +26,14 @@ export interface RobotGroup {
 
 export function groupByFamily(list: readonly RobotSummary[]): RobotGroup[] {
   const groups = new Map<string, RobotSummary[]>();
-  for (const r of list) groups.set(r.family, [...(groups.get(r.family) ?? []), r]);
+  // imported packs are one group whatever family they name: they are the user's, not KUKA's
+  for (const r of list) {
+    const g = r.custom ? CUSTOM_FAMILY : r.family;
+    groups.set(g, [...(groups.get(g) ?? []), r]);
+  }
+  const rank = (f: string) => (f === CELL_FAMILY ? 0 : f === CUSTOM_FAMILY ? 1 : 2);
   return [...groups.entries()]
-    .sort(([a], [b]) => (a === CELL_FAMILY ? -1 : b === CELL_FAMILY ? 1 : a.localeCompare(b)))
+    .sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
     .map(([family, robots]) => ({
       family,
       robots: [...robots].sort((a, b) => (a.reach_mm ?? 0) - (b.reach_mm ?? 0) || a.name.localeCompare(b.name)),
@@ -70,10 +76,20 @@ export function robotSectionValues(entry: RobotEntry, current: Record<string, un
 
 /** Note written with a library choice: where the values came from, and what is still unconfirmed. */
 export function robotSectionNote(entry: RobotEntry): string {
+  if (entry.custom)
+    return (
+      `Chosen from an imported robot pack: ${entry.name} (${entry.id}). Values are the pack's, not verified: ` +
+      "confirm dims, joint limits and speeds against the robot and the controller's software limits ($SOFTN_END/$SOFTP_END) before setting Verified."
+    );
   return (
     `Chosen from the robot library: ${entry.name}. Joint limits and speeds are KUKA's nominal values: ` +
     "confirm them against the controller's software limits ($SOFTN_END/$SOFTP_END) before setting Verified."
   );
+}
+
+/** The note without its first sentence (the dialog shows the name already). */
+export function robotNoteCaveat(entry: RobotEntry): string {
+  return robotSectionNote(entry).replace(/^Chosen from (?:the robot library|an imported robot pack): .+?\.\s+(?=[A-Z])/, "");
 }
 
 export interface ChangeRow {
@@ -121,7 +137,7 @@ export function editedFields(entry: Pick<RobotEntry, "dims_mm" | "joint_limits_d
 export function sourceLine(values: Record<string, unknown>, entry: RobotSummary | undefined, edited: readonly string[] = []): string {
   const id = typeof values.catalog_id === "string" ? values.catalog_id : null;
   const since = edited.length ? `, then edited by hand (${edited.join(", ")})` : "";
-  if (id && entry) return `${entry.official ? "Library" : "Library (this cell)"}${since} · ${entry.source}`;
+  if (id && entry) return `${entry.official ? "Library" : entry.custom ? "Imported pack" : "Library (this cell)"}${since} · ${entry.source}`;
   if (id) return `Robot library entry "${id}"${since} · ${String(values.source ?? "")}`;
   return values.source ? `Entered: ${String(values.source)}` : "No source given";
 }

@@ -1,0 +1,27 @@
+# Torch pack recipe: the Fronius MTB 500i W R/45/L209/H107 + CrashBox /i PAP XL from Weld_Torch.step.
+#   .venv\Scripts\python -I tools\make_pack.py torch <Weld_Torch.step> tools\pack_recipes\fronius_mtb500i.toml
+# Mount: as tools/import_cell_cad.py TORCH_IN_FLANGE (docs/cell_cad_findings.md section 10). The TCP is the
+# CAD's modelled wire tip: NOMINAL FROM CAD, NOT A MEASURED TCP.
+
+[pack]
+id = "fronius_mtb500i_step"
+name = "Fronius MTB 500i W R/45/L209/H107 (from STEP)"
+source = "Weld_Torch.step meshed by tools/make_pack.py; TCP = modelled wire tip, capsules auto-fitted. NOT A MEASURED TCP"
+
+[step]
+# The STEP frame on the flange: origin = the adapter's counterbore floor on the flange face,
+# clocking 180 deg from Cell_ASM.step per the team (2026-10-21). Confirm on the robot.
+torch_in_flange = { x = 0, y = 0, z = 0, a = 0, b = 0, c = -90 }
+mount = "adapter counterbore on the flange spigot, pins in the flange holes; clocking per the team, confirm on the robot"
+dark_parts = ["Z0158881_S", "Z0146436_S", "Z0175000_S", "BZ0009_MUTTER_S"]
+mesh = { size_min = 0.5, size_max = 8.0, curvature = 12 }
+budget = 4000
+
+[tcp]
+mode = "wire_tip"                # free end of the one thin rod in the file (the modelled wire); or "given" + frame = {...}
+wire_part = "260911_181116"
+torch_axis = "+X"
+
+[capsules]
+mode = "auto"                    # or "given" + list = [{ name, a, b, radius }], or "none"
+count = 3

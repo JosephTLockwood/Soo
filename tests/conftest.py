@@ -45,6 +45,21 @@ def cell_toml(status="mock", boxes='{ name = "table", min = [400.0, -400.0, 0.0]
     return f'[cell]\nstatus = "{status}"\n{signed}boxes = [ {boxes} ]\n'
 
 
+@pytest.fixture(scope="session")
+def _user_data(tmp_path_factory):
+    return tmp_path_factory.mktemp("appdata")
+
+
+@pytest.fixture(autouse=True)
+def _isolated_user_data(monkeypatch, _user_data):
+    """Tests never read or write the real %APPDATA% (settings, imported packs): the CLI and the
+    app register the user's pack library globally."""
+    from arc3d_krl import robots
+
+    monkeypatch.setenv("APPDATA", str(_user_data))
+    monkeypatch.setattr(robots, "_custom", None)
+
+
 @pytest.fixture
 def mock_cfg():
     """The mock cell as most tests were written for it: straight placeholder torch, A = 0.

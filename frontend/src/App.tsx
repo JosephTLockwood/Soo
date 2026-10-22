@@ -2,7 +2,7 @@ import { Loader2, PlugZap, ShieldX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { cameraPreset, loadProgramFile, openProgram, saveConfig, select, setExportOpen, setView, useApp } from "@/store/app";
 import { ConfigSidebar } from "@/components/config/ConfigSidebar";
-import { EmptyState } from "@/components/EmptyState";
+import { StartView } from "@/components/EmptyState";
 import { ExportDialog } from "@/components/ExportDialog";
 import { DropOverlay, PathPromptDialog, Toasts } from "@/components/Overlays";
 import { BottomPanel } from "@/components/panels/BottomPanel";
@@ -160,7 +160,7 @@ export function App() {
           <div className="flex min-h-0 flex-1">
             <ConfigSidebar />
             <main className="flex min-w-0 flex-1 flex-col">
-              <div className="relative min-h-0 flex-1">{program ? <Viewport program={program} /> : <EmptyState />}</div>
+              <div className="relative min-h-0 flex-1">{program ? <Viewport program={program} /> : <StartView />}</div>
               {program && <BottomPanel program={program} />}
             </main>
           </div>

@@ -440,8 +440,82 @@ def not_checked(cfg: CellConfig | None, reason: str) -> RobotCheck:
         "issues": [],
         "summary": {"min_abs_a5_deg": None, "joint_ranges_used_deg": None, "branch": None, "as_built": "not_checked"},
         "cell": _cell_in_work(boxes, to_work),
+        # display mesh of the imported cell pack [cell] came from (ROBROOT mm, drawn with base_in_work)
+        "cell_mesh_url": robots.cell_mesh_url(cfg.cell_pack()) if cfg is not None else None,
     }
     return RobotCheck(view)
+
+
+def preview(cfg: CellConfig) -> dict[str, Any] | None:
+    """RobotView of the robot standing at HOME, for the 3D view before a program is loaded
+    (SessionView.robot_preview): one sample at [robot] home_joints (DEFAULT_REFERENCE without
+    them, clamped into the limits), the TCP from [tool] through the same flange handling as the
+    check, and the cell. None unless [robot], [base] and [work_frame] are usable."""
+    if not cfg.section("robot").usable:
+        return None
+    to_work = robot_to_work(cfg)
+    if to_work is None:
+        return None
+    m = cfg.robot()
+    lim = np.array(m.joint_limits_deg)
+    q = np.clip(np.array(m.home_joints or DEFAULT_REFERENCE, dtype=float), lim[:, 0], lim[:, 1])
+    fk = forward(m.dims, q)
+    flange, rot6 = fk.points[0, 4], fk.rotation[0]
+    tcp = flange + rot6 @ tool_in_internal_flange(cfg)[1] if cfg.section("tool").usable else flange
+    rot, off = _frame_matrix(to_work)
+    pts = np.concatenate([fk.points[0], tcp[None, :]]) @ rot.T + off
+    boxes = cfg.cell_boxes() if cfg.section("cell").usable else []
+    vol = cfg.limits() if cfg.section("limits").usable else None
+    return {
+        "status": "preview",
+        "reason": "no program loaded: the robot at HOME",
+        "model": _model_dict(m, cfg),
+        "base_in_work": _frame_dict(to_work),
+        "home_joints": list(m.home_joints) if m.home_joints else None,
+        "samples": [
+            {
+                "move": 0,
+                "s": 0.0,
+                "joints": [_r(x, 3) for x in q],
+                "points": [[_r(c, 2) for c in p] for p in pts],
+                "flange_x": [_r(c, 4) for c in rot6[:, 0] @ rot.T],
+                "flange_z": [_r(c, 4) for c in rot6[:, 2] @ rot.T],
+                "ok": True,
+            }
+        ],
+        "issues": [],
+        "summary": {"min_abs_a5_deg": None, "joint_ranges_used_deg": None, "branch": None, "as_built": "not_checked"},
+        "cell": _cell_in_work(boxes, to_work),
+        "cell_mesh_url": robots.cell_mesh_url(cfg.cell_pack()),
+        # the table outline ([limits], work frame) the program view draws from ProgramView.scene
+        "work_volume": {"min": list(vol.min_xyz), "max": list(vol.max_xyz)} if vol else None,
+    }
+
+
+def library_warnings(cfg: CellConfig, m: RobotModel) -> list[Diagnostic]:
+    """A config can name a robot or torch from a custom pack that isn't imported on this computer.
+    It still loads (the numbers live in the config), but say what is missing."""
+    out = []
+    if m.catalog_id and m.catalog_id not in robots.ids():
+        out.append(
+            Diagnostic(
+                Severity.WARNING,
+                "ROBOT_PACK_MISSING",
+                f"[robot] names {m.catalog_id!r}, which is not in this computer's robot library (a custom pack "
+                "not imported here?). The check uses the numbers stored in the config; no 3D model is drawn",
+            )
+        )
+    torch = cfg.torch_model()
+    if torch and torch not in robots.torch_ids():
+        out.append(
+            Diagnostic(
+                Severity.WARNING,
+                "TORCH_PACK_MISSING",
+                f"[tool] names torch {torch!r}, which is not in this computer's torch library (a custom pack not "
+                "imported here?). Collisions use [tool] torch_capsules from the config; the torch is drawn as a line",
+            )
+        )
+    return out
 
 
 def check_path(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> RobotCheck:
@@ -460,7 +534,7 @@ class _Checker:
         self.moves = [p.move for p in planned.moves]
         self.limits = np.array(model.joint_limits_deg)
         self.issues: list[dict] = []
-        self.diags: list[Diagnostic] = []
+        self.diags: list[Diagnostic] = library_warnings(cfg, model)
         self.dropped = 0
         self.failed: set[str] = set()
         self.as_built = "not_checked"
@@ -1011,6 +1085,7 @@ class _Checker:
             "issues": self.issues,
             "summary": summary,
             "cell": _cell_in_work(boxes, self.to_work),
+            "cell_mesh_url": robots.cell_mesh_url(self.cfg.cell_pack()),
         }
 
 

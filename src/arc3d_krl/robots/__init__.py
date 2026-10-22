@@ -11,6 +11,11 @@ Every official entry's dims were validated by the importer against the URDF (Soo
 reproduces the URDF flange pose to < 0.1 mm / 0.01 deg). Its joint limits and speeds are
 KUKA's nominal values, not the cell controller's software limits: a robot chosen from
 the library is still status "mock" until checked on the controller.
+
+Imported packs (src/arc3d_krl/packs.py, docs/PACKS.md) are merged in from the user's library
+(use_custom_library, set by the app and the CLI): custom robots, torches and cells, flagged
+custom: true, official: false. Their ids never equal a built-in's (the importer refuses that),
+and their meshes are served through the same asset routes with the same path rules.
 """
 
 from __future__ import annotations
@@ -27,6 +32,7 @@ MESH_DIR = CATALOG_DIR / "meshes"
 ASSET_ROUTE = "/robot-assets"
 TORCHES_FILE = CATALOG_DIR / "torches.json"
 TORCH_ASSET_ROUTE = "/torch-assets"
+CELL_ASSET_ROUTE = "/cell-assets"
 _SAFE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
 _SUMMARY_KEYS = ("id", "name", "family", "official", "arc", "reach_mm", "source")
 DIM_TOL_MM = 1e-6
@@ -42,17 +48,47 @@ def _by_id() -> dict[str, dict[str, Any]]:
     return {r["id"]: r for r in catalog()["robots"]}
 
 
-def ids() -> frozenset[str]:
+# Imported packs (packs.Library in the user's data dir), or None. Set by the app and the CLI.
+_custom: Any = None
+
+
+def use_custom_library(library: Any) -> None:
+    global _custom
+    _custom = library
+
+
+def custom_library() -> Any:
+    return _custom
+
+
+def _custom_robots() -> dict[str, dict[str, Any]]:
+    return _custom.robot_entries() if _custom is not None else {}
+
+
+def builtin_ids() -> frozenset[str]:
     return frozenset(_by_id())
 
 
+def ids() -> frozenset[str]:
+    return frozenset(_by_id()) | frozenset(_custom_robots())
+
+
 def entry(robot_id: str) -> dict[str, Any] | None:
-    return _by_id().get(robot_id)
+    return _by_id().get(robot_id) or _custom_robots().get(robot_id)
+
+
+def _mesh_folder(robot_id: str) -> Path | None:
+    if robot_id in _by_id():
+        return MESH_DIR / robot_id
+    if robot_id in _custom_robots():
+        return _custom.folder("robot", robot_id)
+    return None
 
 
 def has_meshes(robot_id: str) -> bool:
     e = entry(robot_id)
-    return bool(e and e.get("meshes") and (MESH_DIR / robot_id / e["meshes"]["file"]).is_file())
+    folder = _mesh_folder(robot_id)
+    return bool(e and e.get("meshes") and folder and (folder / e["meshes"]["file"]).is_file())
 
 
 def mesh_base_url(robot_id: str | None, dims: dict[str, float] | None = None) -> str | None:
@@ -68,8 +104,12 @@ def mesh_base_url(robot_id: str | None, dims: dict[str, float] | None = None) ->
 
 
 def summaries() -> list[dict[str, Any]]:
-    """The list for the picker (GET /api/robots)."""
-    return [{**{k: r.get(k) for k in _SUMMARY_KEYS}, "has_meshes": has_meshes(r["id"])} for r in catalog()["robots"]]
+    """The list for the picker (GET /api/robots): the library, then imported packs."""
+    rows = list(catalog()["robots"]) + list(_custom_robots().values())
+    return [
+        {**{k: r.get(k) for k in _SUMMARY_KEYS}, "custom": bool(r.get("custom")), "has_meshes": has_meshes(r["id"])}
+        for r in rows
+    ]
 
 
 def full_entry(robot_id: str) -> dict[str, Any] | None:
@@ -77,19 +117,29 @@ def full_entry(robot_id: str) -> dict[str, Any] | None:
     e = entry(robot_id)
     if e is None:
         return None
-    return {**e, "has_meshes": has_meshes(robot_id), "mesh_base_url": mesh_base_url(robot_id)}
+    return {**e, "custom": bool(e.get("custom")), "has_meshes": has_meshes(robot_id), "mesh_base_url": mesh_base_url(robot_id)}
 
 
-def asset_path(robot_id: str, name: str) -> Path | None:
-    """A mesh file of a known model, or None. Only plain file names directly inside that
-    model's folder are served (no separators, no '..', no hidden files)."""
-    if robot_id not in ids() or not _SAFE_NAME.fullmatch(name) or ".." in name:
+def _file_in(folder: Path | None, name: str) -> Path | None:
+    """A .glb mesh directly inside `folder` (no separators, no '..', no hidden files; an imported
+    pack's folder also holds its manifest, which is not served)."""
+    if folder is None or not _SAFE_NAME.fullmatch(name) or ".." in name or not name.endswith(".glb"):
         return None
-    folder = (MESH_DIR / robot_id).resolve()
+    folder = folder.resolve()
     path = (folder / name).resolve()
     if path.parent != folder or not path.is_file():
         return None
     return path
+
+
+def asset_path(robot_id: str, name: str) -> Path | None:
+    """A mesh file of a known model (library or imported pack), or None. Only plain file
+    names directly inside that model's folder are served (no separators, no '..', no hidden files)."""
+    return _file_in(_mesh_folder(robot_id), name)
+
+
+def is_custom(robot_id: str) -> bool:
+    return robot_id not in _by_id() and robot_id in _custom_robots()
 
 
 # --- torches (tools/import_cell_cad.py) ------------------------------------------------------
@@ -102,28 +152,90 @@ def _torches() -> dict[str, dict[str, Any]]:
     return {t["id"]: t for t in json.loads(TORCHES_FILE.read_text(encoding="utf-8"))["torches"]}
 
 
-def torch_ids() -> frozenset[str]:
+def _custom_torches() -> dict[str, dict[str, Any]]:
+    return _custom.torch_entries() if _custom is not None else {}
+
+
+def builtin_torch_ids() -> frozenset[str]:
     return frozenset(_torches())
 
 
+def torch_ids() -> frozenset[str]:
+    return frozenset(_torches()) | frozenset(_custom_torches())
+
+
 def torch_entry(torch_id: str) -> dict[str, Any] | None:
-    return _torches().get(torch_id)
+    return _torches().get(torch_id) or _custom_torches().get(torch_id)
+
+
+def _torch_folder(torch_id: str) -> Path | None:
+    if torch_id in _torches():
+        return MESH_DIR / torch_id
+    if torch_id in _custom_torches():
+        return _custom.folder("torch", torch_id)
+    return None
+
+
+def _version(e: dict[str, Any]) -> str:
+    """Cache buster for an imported pack's mesh URL (a replaced pack keeps its id)."""
+    sha = (e.get("pack") or {}).get("sha256")
+    return f"?v={sha[:12]}" if sha else ""
 
 
 def torch_mesh_url(torch_id: str | None) -> str | None:
     """Where the viewer loads the torch mesh (flange frame, mm) from, or None."""
-    t = _torches().get(torch_id or "")
-    if not t or not t.get("meshes") or not (MESH_DIR / t["id"] / t["meshes"]["file"]).is_file():
+    t = torch_entry(torch_id or "")
+    folder = _torch_folder(torch_id or "")
+    if not t or not t.get("meshes") or not folder or not (folder / t["meshes"]["file"]).is_file():
         return None
-    return f"{TORCH_ASSET_ROUTE}/{t['id']}/{t['meshes']['file']}"
+    return f"{TORCH_ASSET_ROUTE}/{t['id']}/{t['meshes']['file']}{_version(t)}"
 
 
 def torch_asset_path(torch_id: str, name: str) -> Path | None:
     """A mesh file of a known torch, or None (same rules as asset_path)."""
-    if torch_id not in torch_ids() or not _SAFE_NAME.fullmatch(name) or ".." in name:
+    return _file_in(_torch_folder(torch_id), name)
+
+
+def torch_list() -> list[dict[str, Any]]:
+    """The torch picker's list (GET /api/torches): the built-in torch, then imported packs.
+    Built-in TCPs have tool +X along the wire (tools/import_cell_cad.py), hence torch_axis +X."""
+    return [
+        {
+            **t,
+            "torch_axis": t.get("torch_axis", "+X"),
+            "official": False,
+            "custom": bool(t.get("custom")),
+            "mesh_url": torch_mesh_url(t["id"]),
+        }
+        for t in list(_torches().values()) + list(_custom_torches().values())
+    ]
+
+
+# --- cells (imported packs only) ---------------------------------------------------------------
+
+
+def _custom_cells() -> dict[str, dict[str, Any]]:
+    return _custom.cell_entries() if _custom is not None else {}
+
+
+def cell_pack_ids() -> frozenset[str]:
+    return frozenset(_custom_cells())
+
+
+def cell_entry(cell_id: str) -> dict[str, Any] | None:
+    return _custom_cells().get(cell_id)
+
+
+def cell_mesh_url(cell_id: str | None) -> str | None:
+    """The cell pack's display mesh (ROBROOT, mm), or None."""
+    c = cell_entry(cell_id or "")
+    if not c or not c.get("mesh") or not (_custom.folder("cell", c["id"]) / c["mesh"]["file"]).is_file():
         return None
-    folder = (MESH_DIR / torch_id).resolve()
-    path = (folder / name).resolve()
-    if path.parent != folder or not path.is_file():
+    return f"{CELL_ASSET_ROUTE}/{c['id']}/{c['mesh']['file']}{_version(c)}"
+
+
+def cell_asset_path(cell_id: str, name: str) -> Path | None:
+    """A mesh file of an imported cell pack, or None (same rules as asset_path)."""
+    if cell_id not in _custom_cells():
         return None
-    return path
+    return _file_in(_custom.folder("cell", cell_id), name)

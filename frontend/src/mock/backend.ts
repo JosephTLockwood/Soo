@@ -2,7 +2,7 @@
 // Same status codes and payload shapes as the contract, plus a little latency.
 
 import { ApiError, type Transport } from "@/api/client";
-import type { ConfigView, Diagnostic, ExportRequest, RobotEntry, SectionUpdate, SessionView, SettingsUpdate } from "@/api/types";
+import type { ConfigView, Diagnostic, ExportRequest, RobotEntry, SectionUpdate, SessionView, SettingsUpdate, TorchEntry } from "@/api/types";
 import { validateKrlName } from "@/lib/krlName";
 import { bigPartGcode, fixtureConfig, robotReachGcode, sampleErrorGcode, samplePartGcode } from "./fixtures";
 import { analyse } from "./sim";
@@ -18,6 +18,34 @@ export interface MockOptions {
 const clone = <T,>(v: T): T => structuredClone(v);
 
 // Two robot library entries with the real catalog numbers (no meshes in mock mode).
+// Demo torch (the cell CAD's torch values, docs/cell_cad_findings.md section 10). Packs can't be
+// imported in demo mode: there is no back end to validate or store them.
+const MOCK_TORCHES: TorchEntry[] = [
+  {
+    id: "fronius_mtb500i_w_r45_l209_h107",
+    name: "Fronius MTB 500i W R/45°/L209/H107, CrashBox /i PAP XL",
+    status: "NOMINAL FROM CAD - NOT A MEASURED TCP",
+    source: { file: "Weld_Torch.step" },
+    tcp_kuka: { x: 107, y: 0, z: 306.6, a: 0, b: -45, c: 0 },
+    capsules_kuka: [
+      { name: "body", a: [0, 0, 0], b: [0, 0, 100], radius: 58 },
+      { name: "neck", a: [0, 0, 100], b: [51.85, 0, 251.45], radius: 36 },
+      { name: "nozzle", a: [51.85, 0, 251.45], b: [94.98, 0, 294.58], radius: 13 },
+    ],
+    tcp_nominal: { x: 306.6, y: 0, z: -107, a: 0, b: 45, c: 0 },
+    capsules: [
+      { name: "body", a: [0, 0, 0], b: [100, 0, 0], radius: 58 },
+      { name: "neck", a: [100, 0, 0], b: [251.45, 0, -51.85], radius: 36 },
+      { name: "nozzle", a: [251.45, 0, -51.85], b: [294.58, 0, -94.98], radius: 13 },
+    ],
+    torch_axis: "+X",
+    official: false,
+    custom: false,
+    mesh_url: null,
+  },
+];
+const NO_PACKS = () => new ApiError(501, "Importing packs needs the Soo back end; demo mode has none");
+
 const MOCK_ROBOTS: RobotEntry[] = [
   {
     id: "kr6_r1840_2_arc_hw_cell", name: "KR 6 R1840-2 arc HW", family: "ARC3D cell", official: false, arc: true, reach_mm: 1840,
@@ -213,6 +241,17 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
       source: { repo: "https://github.com/kuka-ros/kuka_robot_descriptions", commit: "mock", license: "Apache-2.0", url: "" },
       robots: MOCK_ROBOTS.map(({ id, name, family, official, arc, reach_mm, source, has_meshes }) => ({ id, name, family, official, arc, reach_mm, source, has_meshes })),
     }),
+    "GET /api/torches": () => ({ torches: clone(MOCK_TORCHES) }),
+    "GET /api/packs": () => ({ library: null, packs: { robot: [], torch: [], cell: [] }, problems: [] }),
+    "POST /api/packs/import": () => {
+      throw NO_PACKS();
+    },
+    "DELETE /api/packs/:kind/:id": () => {
+      throw NO_PACKS();
+    },
+    "POST /api/cell/apply-pack": () => {
+      throw NO_PACKS();
+    },
     "GET /api/robots/:id": (_b: unknown, path: string) => {
       const r = MOCK_ROBOTS.find((x) => x.id === decodeURIComponent(path.split("/").pop() ?? ""));
       if (!r) throw new ApiError(404, "no such robot in the library");
@@ -277,11 +316,14 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   return {
     async request<T>(method: string, path: string, body?: unknown): Promise<T> {
       await new Promise((r) => setTimeout(r, latency * (0.6 + Math.random() * 0.8)));
-      const key = path.startsWith("/api/config/sections/")
+      const bare = path.split("?")[0];
+      const key = bare.startsWith("/api/config/sections/")
         ? `${method} /api/config/sections`
-        : path.startsWith("/api/robots/")
+        : bare.startsWith("/api/robots/")
           ? `${method} /api/robots/:id`
-          : `${method} ${path}`;
+          : method === "DELETE" && bare.startsWith("/api/packs/")
+            ? `${method} /api/packs/:kind/:id`
+            : `${method} ${bare}`;
       const h = handlers[key];
       if (!h) throw new ApiError(404, `Mock: no handler for ${key}`);
       return h(body, path) as T;

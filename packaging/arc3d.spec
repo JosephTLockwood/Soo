@@ -27,7 +27,9 @@ a = Analysis(
         (str(robots / "meshes"), "arc3d_krl/robots/meshes"),
     ],
     hiddenimports=collect_submodules("uvicorn") + ["arc3d_krl.app.server", "arc3d_krl.app.desktop"],
-    excludes=["tkinter", "matplotlib", "PySide6", "PyQt5", "PyQt6"],
+    # gmsh / OpenCASCADE are dev-only (tools/import_cell_cad.py, tools/make_pack.py): Soo only reads
+    # finished packs (arc3d_krl/packs.py), so a CAD kernel must never end up in Soo.exe.
+    excludes=["tkinter", "matplotlib", "PySide6", "PyQt5", "PyQt6", "gmsh", "OCC", "OCP"],
 )
 pyz = PYZ(a.pure)
 exe = EXE(

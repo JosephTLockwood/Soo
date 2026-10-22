@@ -1,13 +1,15 @@
 import { Canvas } from "@react-three/fiber";
 import { MoveDiagonal, OctagonX } from "lucide-react";
-import { Suspense, useEffect, useRef, useState } from "react";
-import type { ProgramView } from "@/api/types";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import type { ProgramView, RobotPreview } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { categoryOf } from "@/lib/geometry";
 import { num, plural } from "@/lib/format";
+import { previewProgram } from "@/lib/preview";
 import { cameraPreset, derive, setTab, setView, useApp, type CameraPreset } from "@/store/app";
 import { Switch, Slider } from "@/components/ui/controls";
 import { Tooltip } from "@/components/ui/tooltip";
+import { StatusBadge } from "@/components/ui/badges";
 import { SelectionInfo, TitleBlock } from "@/components/Stats";
 import { PlaybackBar, RobotNotice, RobotToggle } from "./RobotOverlay";
 import { useHover } from "./hover";
@@ -239,7 +241,7 @@ function useSize(ref: React.RefObject<HTMLElement>) {
   return size;
 }
 
-function View3D({ program, children }: { program: ProgramView; children?: React.ReactNode }) {
+function View3D({ program, children, reserveLeft = 0 }: { program: ProgramView; children?: React.ReactNode; reserveLeft?: number }) {
   const ortho = useApp((s) => s.view.ortho);
   const root = useRef<HTMLDivElement>(null);
   const size = useSize(root);
@@ -259,10 +261,10 @@ function View3D({ program, children }: { program: ProgramView; children?: React.
         frameloop="demand"
       >
         <Suspense fallback={null}>
-          <Scene program={program} />
+          <Scene program={program} reserveLeft={reserveLeft} />
         </Suspense>
       </Canvas>
-      {program.moves.length === 0 && (
+      {program.moves.length === 0 && program.robot?.status !== "preview" && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="overlay px-4 py-3 text-center text-sm text-muted">
             <MoveDiagonal className="mx-auto mb-1 size-5 text-faint" />
@@ -311,6 +313,31 @@ export function Viewport({ program }: { program: ProgramView }) {
       </div>
       <div className={cn(layer, "bottom-0 right-0 flex flex-col items-end")}>
         <TitleBlock program={program} />
+      </div>
+    </View3D>
+  );
+}
+
+/**
+ * Start screen: the robot at HOME in its cell (SessionView.robot_preview) behind the drop zone,
+ * which keeps `reserveLeft` px on the left. Switches to the program's view once one loads.
+ */
+export function PreviewView({ preview, reserveLeft }: { preview: RobotPreview; reserveLeft: number }) {
+  const program = useMemo(() => previewProgram(preview), [preview]);
+  const model = preview.model!;
+  const q = preview.samples[0].joints;
+  return (
+    <View3D program={program} reserveLeft={reserveLeft}>
+      <div className={cn(layer, "right-3 top-3 flex justify-end")}>
+        <ViewButtons />
+      </div>
+      <div className={cn(layer, "bottom-3 right-3 flex justify-end")}>
+        <div className="overlay pointer-events-auto flex items-center gap-2 px-3 py-1.5 text-xs" data-testid="robot-preview-caption">
+          <span className="text-muted">At HOME</span>
+          <span className="font-medium text-fg">{model.name}</span>
+          <StatusBadge status={model.status} compact />
+          <span className="font-mono text-2xs text-faint tnum">{q.map((v) => Math.round(v)).join(" / ")}°</span>
+        </div>
       </div>
     </View3D>
   );

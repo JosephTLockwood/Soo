@@ -6,6 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from . import packs, robots
 from .diagnostics import ConversionError
 from .export import ExportBlocked, Mode, convert
 
@@ -22,6 +23,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--mode", choices=[m.value for m in Mode], default=Mode.MOCK.value)
     c.add_argument("--name", help="KRL module name (default: A3D_<file stem>)")
     args = parser.parse_args(argv)
+    # robots and torches imported as packs in the app (docs/PACKS.md) are valid catalog_id / torch_model here too
+    robots.use_custom_library(packs.Library(packs.default_library_dir()))
 
     try:
         result = convert(args.gcode, args.config, args.out, Mode(args.mode), args.name)

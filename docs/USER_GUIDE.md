@@ -91,6 +91,25 @@ the arm and torch don't hit the table, pedestal, reamer or the part printed so f
 dimensions are measured from the cell CAD and **not yet verified** against KUKA's data, so
 treat a "passed" as a good sign, not proof. KUKA's own simulator remains the reference.
 
+## Your own robot, torch or cell (packs)
+
+A **pack** (`.soopack` file) adds a robot, a torch or a cell layout without changing Soo. Someone
+makes it from the STEP files with `tools/make_pack.py` (step by step in `docs/PACKS.md`), and you
+import it:
+
+- **Robot:** Robot group → **Change robot…** → **Import robot pack…**. It appears under **Custom**.
+- **Torch:** **Choose torch…** (Tool (TCP) section, or the torch line in the Robot group) →
+  **Import torch pack…**. Choosing a torch sets the torch model and its collision capsules; the TCP
+  frame only changes if you switch that on, because a TCP from CAD is not a measured TCP.
+- **Cell:** Cell geometry section → **Import cell…**. Soo lists the boxes that would be added,
+  removed or changed, with the numbers. **Apply to [cell]** writes them; **Cancel** changes nothing.
+
+Soo checks every pack before it keeps it and lists every problem it finds. Anything taken from a
+pack is **Mock**, with a note naming the pack. Imported packs live in
+`%APPDATA%\arc3d-krl\library`; remove one by hovering it in the picker and clicking the bin.
+A config that uses an imported pack needs that pack imported to open, so pass the `.soopack`
+along with the `.toml`.
+
 ## When something looks wrong
 
 | You see | Usually means |

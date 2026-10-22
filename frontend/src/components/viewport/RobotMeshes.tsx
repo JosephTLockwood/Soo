@@ -6,8 +6,10 @@ import { abcQuaternion, linkPoses, movableJoints, rpyQuaternion, urdfJointValues
 import { torchMode } from "@/lib/torch";
 import { useRobotEntry } from "@/store/robotLibrary";
 import { usePlayback } from "@/store/playback";
+import { useApp } from "@/store/app";
 import { type LinkPart, loadLinkParts } from "./meshParts";
 import { RobotArm, useRobotColors } from "./Robot";
+import { tokenColor } from "./three-utils";
 import { TorchMesh, useTorchParts } from "./Torch";
 
 /** The meshes must put the flange where the back end's kinematics does, within this (mm). */
@@ -181,4 +183,54 @@ function MeshArm({ program, entry, links, torchLine }: { program: ProgramView; e
       {torchLine && <primitive object={rig.torch} />}
     </group>
   );
+}
+
+/**
+ * The imported cell pack's display mesh (guarding, table, ...; ROBROOT mm) placed with the
+ * robot base: quiet and translucent, display only (the check uses the [cell] boxes).
+ */
+export function CellMesh({ program, url }: { program: ProgramView; url: string }) {
+  const theme = useApp((s) => s.theme);
+  const invalidate = useThree((s) => s.invalidate);
+  const [parts, setParts] = useState<{ url: string; list: LinkPart[] } | null>(null);
+  useEffect(() => {
+    let live = true;
+    loadLinkParts(url).then(
+      (links) => live && setParts({ url, list: [...links.values()].flat() }),
+      (e) => console.warn(`cell mesh not loaded (${url}):`, e),
+    );
+    return () => {
+      live = false;
+    };
+  }, [url]);
+  const rig = useMemo(() => {
+    const base = baseMatrix(program);
+    if (!base || parts?.url !== url) return null;
+    void theme;
+    const mat = new THREE.MeshStandardMaterial({
+      color: tokenColor("vp-volume"),
+      roughness: 0.9,
+      metalness: 0,
+      transparent: true,
+      opacity: 0.16,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const group = new THREE.Group();
+    group.matrixAutoUpdate = false;
+    group.matrix.copy(base);
+    for (const p of parts.list) {
+      const m = new THREE.Mesh(p.geometry, mat);
+      m.matrixAutoUpdate = false;
+      m.matrix.copy(p.matrix);
+      m.renderOrder = -3;
+      group.add(m);
+    }
+    return { group, mat };
+  }, [program, parts, url, theme]);
+  useEffect(() => {
+    invalidate();
+    return () => rig?.mat.dispose(); // geometry is the shared cache's
+  }, [rig, invalidate]);
+  return rig ? <primitive object={rig.group} /> : null;
 }

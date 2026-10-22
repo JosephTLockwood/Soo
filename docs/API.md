@@ -152,11 +152,17 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 | POST | /api/program/open | `{path}` | `SessionView` |
 | POST | /api/program/text | `{name, text}` | `SessionView` |
 | POST | /api/export | `{mode:"mock"\|"production", out_dir, name?}` | `{status:"written", out_dir, files: string[], report}` |
-| POST | /api/dialog | `{kind:"open_gcode"\|"open_config"\|"save_config"\|"choose_folder"}` | `{path: string \| null}` (null = cancelled) |
+| POST | /api/dialog | `{kind:"open_gcode"\|"open_config"\|"save_config"\|"choose_folder"\|"open_pack"}` | `{path: string \| null}` (null = cancelled) |
 | POST | /api/reveal | `{path}` | `{}` (opens Explorer) |
 | GET | /api/robots | – | `RobotList` (see "Robot library") |
 | GET | /api/robots/{id} | – | `RobotEntry`; 404 for an unknown id |
 | GET | /robot-assets/{id}/{file} | – | mesh file (`visual.glb`); **no token**, see "Robot library" |
+| GET | /api/torches | – | `{torches: TorchEntry[]}` (see "Packs") |
+| GET | /api/packs | – | `PackList` |
+| POST | /api/packs/import | JSON `{path, replace?}` **or** the raw `.soopack` bytes | `PackImportResult`; 409 / 422, see "Packs" |
+| DELETE | /api/packs/{kind}/{id} | – | `{}`; 404 not imported, 409 in use |
+| POST | /api/cell/apply-pack | `{id}` | `SessionView` |
+| GET | /torch-assets/{id}/{file}, /cell-assets/{id}/{file} | – | mesh file; **no token**, same rules as /robot-assets |
 
 Errors: `{detail: string, diagnostics?: Diagnostic[]}` with
 - 401 bad/missing token
@@ -221,6 +227,8 @@ interface RobotView {
              branch: string | null;            // e.g. "front / elbow up / wrist +"
              as_built: "checked" | "not_checked" };  // collision check against beads already deposited
   cell: { name: string; min: Vec3; max: Vec3 }[];   // simplified cell boxes, converted to the work frame (config [cell] is in ROBROOT)
+  cell_mesh_url: string | null;     // display mesh of the cell pack [cell] pack_id names (ROBROOT mm, place it with
+                                    // base_in_work); "/cell-assets/<id>/<file>?v=<rev>"; display only, not checked
 }
 ```
 
@@ -251,7 +259,8 @@ interface RobotSummary {
   id: string;              // "kr8_r1440_2_arc_hw"
   name: string;            // "KR 8 R1440-2 arc HW"
   family: string;          // "KR CYBERTECH", ... ("ARC3D cell" for the cell's own robot)
-  official: boolean;       // false = not from KUKA's ROS descriptions (the cell's own robot)
+  official: boolean;       // false = not from KUKA's ROS descriptions (the cell's own robot, imported packs)
+  custom: boolean;         // true = imported from a pack (user data dir), see "Packs"
   arc: boolean;            // arc-welding variant
   reach_mm: number | null; // rated reach from the model name
   source: string;          // where the numbers come from (written to [robot] source)
@@ -308,3 +317,64 @@ carry `torch_capsules` (list of {name, a: Vec3, b: Vec3, radius} in the flange f
 robot check instead of the flange→TCP centre line. `ProgramView.robot.model.torch_mesh_url` is the
 torch mesh (flange frame) or null; meshes are served without a token under `/torch-assets/<id>/`,
 with the same path rules as `/robot-assets`.
+
+## Packs (v1.3 addition)
+
+Users add robots, torches and cell layouts as **packs** (`.soopack`: a zip of `manifest.json` +
+GLB meshes; format and checks in `docs/PACKS.md`). Imported packs are stored in the user's data
+dir (`%APPDATA%\arc3d-krl\library\<kind>\<id>\`, next to `settings.json`; injectable for tests
+through `Session(library_dir=...)`), never in the app. A session without a library answers the
+pack endpoints with 501.
+
+```ts
+interface PackSummary {
+  kind: "robot" | "torch" | "cell"; id: string; name: string; source: string;
+  created: string; created_by: { tool: string; version: string };
+  installed_on: string; file_name: string | null; sha256: string;   // of the .soopack
+  has_mesh: boolean; custom: true; official: false;
+}
+interface PackList { library: string | null; packs: Record<"robot" | "torch" | "cell", PackSummary[]>;
+                     problems: { kind; folder: string; reasons: string[] }[] }   // stored packs that no longer validate (not used)
+interface TorchEntry {                // torches.json entry shape; GET /api/torches lists built-in, then imported
+  id; name; status; source; tcp_nominal: {x,y,z,a,b,c};   // flange frame; NOMINAL, never a measured TCP
+  torch_axis: "+X" | ...; capsules: {name, a: Vec3, b: Vec3, radius}[]; capsule_method?; mount?;
+  official: false; custom: boolean; mesh_url: string | null; pack?: PackInfo;
+}
+interface CellDiff {                  // matched by box name; ROBROOT mm
+  added: CellBox[]; removed: CellBox[]; unchanged: CellBox[];
+  changed: { name: string; from: { min: Vec3; max: Vec3 }; to: { min: Vec3; max: Vec3 } }[];
+}
+interface PackImportResult {
+  status: "installed" | "replaced" | "unchanged";   // unchanged: the identical file was already imported
+  kind; id; pack: PackSummary;
+  diff?: CellDiff;                                   // cell packs only: against the current [cell] boxes
+  current?: { status: Status; pack_id: string | null };
+}
+```
+
+- **Import.** One endpoint, two ways to send the pack. The desktop app sends JSON `{path, replace?}`
+  with the path from `POST /api/dialog {kind:"open_pack"}` (filter "Soo pack (*.soopack)"); the
+  browser (dev mode) sends the file itself as the request body with `Content-Type:
+  application/octet-stream` and `?name=<file name>&replace=true`. No multipart, so no extra
+  dependency. Over 50 MB is refused before it is read (413 for an upload).
+- **Rejected:** 422 `{status: "invalid", detail, reasons: string[]}` listing every problem found.
+  An id that is a built-in robot or torch is one of those reasons.
+- **Same id, different contents:** 409 `{status: "exists", detail, kind, id, existing: PackSummary,
+  incoming: {name, source, created}}`. Send again with `replace: true` (JSON) / `&replace=true`
+  (upload) after the user confirms. The identical file again is a 200 with `status: "unchanged"`.
+- **Custom robots and torches** appear in `GET /api/robots` (`custom: true`, `official: false`, the
+  pack's `source`, family "Custom" unless the pack names one), `GET /api/robots/{id}` (plus
+  `pack: PackInfo` and `validation`, the mesh-chain check) and `GET /api/torches`. Choosing one is the
+  normal `PUT /api/config/sections/robot` / `tool` with status `"mock"`: `[robot] catalog_id` and
+  `[tool] torch_model` accept imported ids. Their meshes are served by the existing asset routes
+  with the same path rules (only `*.glb`, plain names inside that pack's folder); imported packs'
+  meshes are sent with `Cache-Control: no-cache`, and torch / cell mesh URLs carry `?v=<sha>`,
+  because a replaced pack keeps its id.
+- **Cell packs are not applied on import.** The import result carries `diff`; `POST
+  /api/cell/apply-pack {id}` then writes the boxes into `[cell]` with status `mock`, `pack_id = id`
+  and a note naming the pack (the normal section validation applies). `[cell] pack_id` must name an
+  imported cell pack; its display mesh appears as `RobotView.cell_mesh_url`.
+- **Remove:** `DELETE /api/packs/{kind}/{id}`. 409 while the current config uses it (`[robot]
+  catalog_id`, `[tool] torch_model`, `[cell] pack_id`); built-ins can't be removed (404).
+- A config that names an imported pack opens only where that pack is imported (422 with "import its
+  pack first" otherwise). The CLI uses the same user library.
