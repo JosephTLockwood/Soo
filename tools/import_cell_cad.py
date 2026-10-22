@@ -88,9 +88,11 @@ TORCH_MESH = {"size_min": 0.5, "size_max": 8.0, "curvature": 12}
 # Torch frame (Weld_Torch.step) in the flange frame. Origin: the adapter Z0158881_S has 6 x
 # dia 4 dowel pins on the flange's dia 58 hole circle and a dia 65 x 4 mm counterbore for the
 # flange's r 32.5 spigot; the counterbore floor (adapter z = 4) is the torch frame origin and
-# seats on the flange face. Rotation Rx(+90): torch Y = flange Z, so the neck (torch -Y)
-# points to flange -Z, the clocking measured in Cell_ASM.step at A6 = 0.
-TORCH_IN_FLANGE = (0.0, 0.0, 0.0, 0.0, 0.0, 90.0)  # x, y, z, a, b, c (KUKA ABC)
+# seats on the flange face. Rotation Rx(-90): torch Y = flange -Z, so the neck (torch -Y)
+# points to flange +Z. Cell_ASM.step showed the opposite clocking (neck to flange -Z at A6 = 0),
+# but the team reports the torch is mounted the other way up (2026-10-21): 180 deg about the
+# flange axis from the CAD. Confirm on the robot when the TCP is measured.
+TORCH_IN_FLANGE = (0.0, 0.0, 0.0, 0.0, 0.0, -90.0)  # x, y, z, a, b, c (KUKA ABC)
 ADAPTER = "Z0158881_S"
 ADAPTER_SEAT_Z_MM = 4.0  # counterbore depth: adapter local z of the counterbore floor
 NECK = "Z0134684_3D_EXPORT_S"
@@ -412,8 +414,8 @@ def build_torch(step: Path, budget: int) -> dict:
         "frame": "flange",
         "torch_frame_in_flange": tf,
         "mount": "torch frame origin = flange face centre: adapter Z0158881_S counterbore (dia 65 x 4) over the "
-                 "flange spigot, 6 x dia 4 pins in the flange's dia 58 holes; clocking from Cell_ASM.step (neck to "
-                 "flange -Z at A6 = 0)",
+                 "flange spigot, 6 x dia 4 pins in the flange's dia 58 holes; clocking per the team (neck to "
+                 "flange +Z; Cell_ASM.step had it the other way up)",
         "tcp_nominal": tcp,
         "wire": {"diameter_mm": _r(w_dia), "stickout_mm": _r(w_len), "direction_in_flange": [_r(v, 4) for v in x]},
         "nozzle_front_in_flange": [_r(v) for v in to_f(noz_front)],

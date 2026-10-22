@@ -15,7 +15,7 @@ DEF A3D_SQUARE( )
 ; Source : square.gcode
 ;          sha256 c8bb5d1183bc9d8180951e643424651bb70d07546336d1f4164574beb6c62cc8
 ; Config : mock_cell.toml
-;          sha256 b8e3681708c71c6467429dd39c8dafff618c8c89cbcda04e4570b1ac0261417a
+;          sha256 eb4b4ca3c9613bf63483e264074e01266c4f4244c515a71820e9671a5606d88f
 ; By     : arc3d-krl 0.2.0 at 2000-01-01T00:00:00+00:00
 ; Beads 1, moves 7, weld 160.0 mm, travel 8.0 mm (travel excludes the unplanned approach)
 ; Trailing ';Lnn' on each LIN = source line in the G-code file.
@@ -25,7 +25,7 @@ BAS(#INITMOV,0)
 ; MOCK output: stop here so nobody runs this on the real cell by accident.
 HALT
 $BASE={X 874.800,Y -863.600,Z 419.100,A 0.000,B 0.000,C 0.000} ; MOCK: example base, NOT calibrated
-$TOOL={X 306.600,Y 0.000,Z -107.000,A 0.000,B 45.000,C 0.000} ; MOCK: example TCP, NOT measured
+$TOOL={X 306.600,Y 0.000,Z 107.000,A 0.000,B -45.000,C 0.000} ; MOCK: example TCP, NOT measured
 ; $LOAD is NOT set: tool load data must come from a verified measurement.
 $IPO_MODE=#BASE
 ARC3D_MOCK_ARC=FALSE
@@ -34,19 +34,19 @@ ARC3D_MOCK_ARC=FALSE
 PTP $AXIS_ACT
 ;--- PATH ---------------------------------------------------------
 $VEL.CP=0.050000 ; m/s <- travel (config)
-LIN {X 314.800,Y 467.200,Z 5.000,A 180.000,B 90.000,C 0.000} ; L3 G0 X10 Y10 Z5 | rapid
+LIN {X 314.800,Y 467.200,Z 5.000,A 0.000,B 90.000,C 0.000} ; L3 G0 X10 Y10 Z5 | rapid
 $VEL.CP=0.010000 ; m/s <- F600 mm/min
-LIN {X 314.800,Y 467.200,Z 1.000,A 180.000,B 90.000,C 0.000} ; L4 G1 Z1 F600 | travel
+LIN {X 314.800,Y 467.200,Z 1.000,A 0.000,B 90.000,C 0.000} ; L4 G1 Z1 F600 | travel
 ; L5 M100 -> bead 1 START: MOCK arc-on flag at the START point of the next LIN (no I/O)
 TRIGGER WHEN DISTANCE=0 DELAY=0 DO ARC3D_MOCK_ARC=TRUE
-LIN {X 354.800,Y 467.200,Z 1.000,A 180.000,B 90.000,C 0.000} ; L6 G1 X50 Y10 F600 | weld b1
-LIN {X 354.800,Y 507.200,Z 1.000,A 180.000,B 90.000,C 0.000} ; L7 G1 X50 Y50 | weld b1
-LIN {X 314.800,Y 507.200,Z 1.000,A 180.000,B 90.000,C 0.000} ; L8 G1 X10 Y50 | weld b1
+LIN {X 354.800,Y 467.200,Z 1.000,A 0.000,B 90.000,C 0.000} ; L6 G1 X50 Y10 F600 | weld b1
+LIN {X 354.800,Y 507.200,Z 1.000,A 0.000,B 90.000,C 0.000} ; L7 G1 X50 Y50 | weld b1
+LIN {X 314.800,Y 507.200,Z 1.000,A 0.000,B 90.000,C 0.000} ; L8 G1 X10 Y50 | weld b1
 ; L10 M101 -> bead 1 END: MOCK arc-off flag at the END point of the next LIN (no I/O)
 TRIGGER WHEN DISTANCE=1 DELAY=0 DO ARC3D_MOCK_ARC=FALSE
-LIN {X 314.800,Y 467.200,Z 1.000,A 180.000,B 90.000,C 0.000} ; L9 G1 X10 Y10 | weld b1
+LIN {X 314.800,Y 467.200,Z 1.000,A 0.000,B 90.000,C 0.000} ; L9 G1 X10 Y10 | weld b1
 $VEL.CP=0.050000 ; m/s <- travel (config)
-LIN {X 314.800,Y 467.200,Z 5.000,A 180.000,B 90.000,C 0.000} ; L11 G0 Z5 | rapid
+LIN {X 314.800,Y 467.200,Z 5.000,A 0.000,B 90.000,C 0.000} ; L11 G0 Z5 | rapid
 ;--- END ----------------------------------------------------------
 ARC3D_MOCK_ARC=FALSE
 END

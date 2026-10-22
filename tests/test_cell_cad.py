@@ -137,19 +137,19 @@ def test_importer_keeps_the_cell_meshes_while_the_dims_match():
 def test_torch_library_entry():
     t = robots.torch_entry(TORCH)
     assert t["frame"] == "flange" and "NOT A MEASURED TCP" in t["status"]
-    assert t["tcp_nominal"] == {"x": 306.6, "y": 0.0, "z": -107.0, "a": 0.0, "b": 45.0, "c": 0.0}
+    assert t["tcp_nominal"] == {"x": 306.6, "y": 0.0, "z": 107.0, "a": 0.0, "b": -45.0, "c": 0.0}
     assert t["wire"]["diameter_mm"] == 1.2 and t["wire"]["stickout_mm"] == 17.0
     assert t["catalogue_check"]["L_mm"] == 209.0 and t["catalogue_check"]["H_mm"] == 107.0
     # the contact tip ends flush with the nozzle; the wire tip is a stick-out beyond both
-    assert t["contact_tip_front_in_flange"] == t["nozzle_front_in_flange"] == [294.58, 0.0, -94.98]
+    assert t["contact_tip_front_in_flange"] == t["nozzle_front_in_flange"] == [294.58, 0.0, 94.98]
     tip = np.array([t["tcp_nominal"][k] for k in "xyz"])
     assert np.linalg.norm(tip - np.array(t["nozzle_front_in_flange"])) == pytest.approx(17.0, abs=0.01)
     assert [c["name"] for c in t["capsules"]] == ["body", "neck", "nozzle"]
     assert [c["radius"] for c in t["capsules"]] == [58.0, 36.0, 13.0]
     assert t["meshes"]["triangles"] <= 6000 and (robots.MESH_DIR / TORCH / "visual.glb").is_file()
     (pts,) = read_glb(robots.MESH_DIR / TORCH / "visual.glb").values()
-    # flange frame: nothing beyond the wire tip, the neck bends to -Z
-    assert pts[:, 0].max() <= 307.0 + 1 and pts[:, 2].min() >= -108.0 - 1 and pts[:, 2].min() < -100
+    # flange frame: nothing beyond the wire tip, the neck bends to +Z (torch mounted neck up, per the team)
+    assert pts[:, 0].max() <= 307.0 + 1 and pts[:, 2].max() <= 108.0 + 1 and pts[:, 2].max() > 100
 
 
 def test_mock_config_carries_the_library_torch():
@@ -162,10 +162,10 @@ def test_mock_config_carries_the_library_torch():
     assert cfg.section("tool").status.value == "mock"
     # the shipped TCP is the CAD wire tip (nominal, not measured): no TCP/torch mismatch warning
     f = cfg.frame("tool")
-    assert (f.x, f.y, f.z, f.a, f.b, f.c) == (306.6, 0.0, -107.0, 0.0, 45.0, 0.0)
+    assert (f.x, f.y, f.z, f.a, f.b, f.c) == (306.6, 0.0, 107.0, 0.0, -45.0, 0.0)
     v = analyze(SQUARE.read_text(encoding="utf-8"), cfg, None, "square.gcode", None)
     assert v["ok"] and "ROBOT_TORCH_TCP" not in [d["code"] for d in v["diagnostics"]]
-    assert v["robot"]["summary"]["min_abs_a5_deg"] > 45  # A = 180 keeps the wrist away from A5 = 0
+    assert v["robot"]["summary"]["min_abs_a5_deg"] > 45  # this mounting at A = 0 keeps the wrist away from A5 = 0
 
 
 def test_torch_assets_are_public_and_traversal_safe():

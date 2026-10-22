@@ -81,7 +81,7 @@ def corner_origin(text: str) -> str:
 # torch capsules but still the placeholder 400 mm straight TCP; tests written for the centre-line
 # torch strip them, capsule tests put the TCP at the CAD's wire tip.
 PLACEHOLDER_TCP = "frame = { x = 400.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }"
-NOMINAL_TCP = "frame = { x = 306.6, y = 0.0, z = -107.0, a = 0.0, b = 45.0, c = 0.0 }"
+NOMINAL_TCP = "frame = { x = 306.6, y = 0.0, z = 107.0, a = 0.0, b = -45.0, c = 0.0 }"
 
 
 def without_torch(text: str) -> str:
@@ -92,9 +92,9 @@ def without_torch(text: str) -> str:
     return out
 
 
-# The shipped mock now uses the CAD-nominal TCP and A = 180 (wrist away from its singularity).
+# The shipped mock now uses the CAD-nominal TCP (torch neck to flange +Z) and A = 0.
 # Geometry tests written for the earlier straight 400 mm placeholder and A = 0 use legacy_tool().
-ORIENT_SHIPPED = "a = 180.0" + "\n" + "b = 90.0"
+ORIENT_SHIPPED = "a = 0.0" + "\n" + "b = 90.0"
 ORIENT_LEGACY = "a = 0.0" + "\n" + "b = 90.0"
 
 
