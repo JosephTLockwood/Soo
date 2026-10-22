@@ -9,7 +9,7 @@ import { cameraPreset, derive, setTab, setView, useApp, type CameraPreset } from
 import { Switch, Slider } from "@/components/ui/controls";
 import { Tooltip } from "@/components/ui/tooltip";
 import { SelectionInfo, TitleBlock } from "@/components/Stats";
-import { JointPanel, PlaybackBar, RobotNotice, RobotToggle } from "./RobotOverlay";
+import { PlaybackBar, RobotNotice, RobotToggle } from "./RobotOverlay";
 import { useHover } from "./hover";
 import { Scene } from "./Scene";
 
@@ -310,7 +310,6 @@ export function Viewport({ program }: { program: ProgramView }) {
         {robotOn ? <PlaybackBar program={program} /> : showRobot && <RobotNotice program={program} />}
       </div>
       <div className={cn(layer, "bottom-0 right-0 flex flex-col items-end")}>
-        {robotOn && <JointPanel program={program} />}
         <TitleBlock program={program} />
       </div>
     </View3D>

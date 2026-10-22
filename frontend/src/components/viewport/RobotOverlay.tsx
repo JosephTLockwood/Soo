@@ -142,24 +142,19 @@ export function PlaybackBar({ program }: { program: ProgramView }) {
   );
 }
 
-/** A1–A6 at the current sample, each with its limits as a small bar. Docked above the title block. */
-export function JointPanel({ program }: { program: ProgramView }) {
+/** A1–A6 at the current playback sample, each with its limits as a small bar. Lives in the left sidebar. */
+export function JointReadout({ program }: { program: ProgramView }) {
   const robot = program.robot!;
   const index = usePlayback((s) => s.index);
   const wrist = useWristLimits();
   const s = robot.samples[Math.min(index, robot.samples.length - 1)];
-  const status = robotStatusText(robot);
   const limits = robot.model?.joint_limits_deg ?? [];
   return (
-    <div className="pointer-events-auto w-[372px] border-l border-t border-rule bg-raised text-fg">
-      <div className="flex items-center gap-2 border-b border-rule/60 px-2 py-1.5">
-        <span className="caps">Robot</span>
-        <span className={cn("min-w-0 flex-1 truncate text-2xs", status.tone === "bad" ? "text-bad" : status.tone === "warn" ? "text-warn" : "text-muted")}>
-          {status.text}
-        </span>
-        {s && !s.ok && <span className="shrink-0 rounded bg-bad/15 px-1 font-mono text-2xs font-semibold text-bad">ISSUE HERE</span>}
-      </div>
-      <div className="grid grid-cols-2 gap-x-4 gap-y-1 px-2 py-1.5">
+    <div className="text-fg">
+      {s && !s.ok && (
+        <div className="mb-1.5 inline-block rounded bg-bad/15 px-1 font-mono text-2xs font-semibold text-bad">ISSUE AT THIS POINT</div>
+      )}
+      <div className="grid grid-cols-2 gap-x-3 gap-y-1">
         {(s?.joints ?? []).map((j, i) => {
           const lim = limits[i];
           const f = limitFraction(j, lim);

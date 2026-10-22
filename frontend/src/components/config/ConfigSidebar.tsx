@@ -1,9 +1,11 @@
-import { ChevronRight, FolderOpen, Save, SaveAll, SlidersHorizontal } from "lucide-react";
+import { Bot, ChevronRight, FolderOpen, Save, SaveAll, SlidersHorizontal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import type { ConfigView } from "@/api/types";
+import type { ConfigView, ProgramView } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { configLabel } from "@/lib/format";
-import { openConfig, putSettings, saveConfig, useApp } from "@/store/app";
+import { robotStatusText } from "@/lib/robot";
+import { openConfig, putSettings, saveConfig, useApp, useProgram } from "@/store/app";
+import { JointReadout } from "@/components/viewport/RobotOverlay";
 import { IconButton } from "@/components/ui/button";
 import { Field, Input, Select, Switch } from "@/components/ui/controls";
 import { SeverityIcon } from "@/components/ui/badges";
@@ -119,10 +121,65 @@ function SettingsCard({ config, open, onToggle }: { config: ConfigView; open: bo
   );
 }
 
+type Group = "robot" | "cell";
+const GROUPS_KEY = "arc3d.sidebarGroups";
+
+/** Which sidebar groups are open; remembered per viewer. Both open by default. */
+function useGroups() {
+  const [open, setOpen] = useState<Record<Group, boolean>>(() => {
+    try {
+      return { robot: true, cell: true, ...JSON.parse(localStorage.getItem(GROUPS_KEY) ?? "{}") };
+    } catch {
+      return { robot: true, cell: true };
+    }
+  });
+  const toggle = (g: Group) =>
+    setOpen((o) => {
+      const next = { ...o, [g]: !o[g] };
+      try {
+        localStorage.setItem(GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        /* per-viewer convenience only */
+      }
+      return next;
+    });
+  return [open, toggle] as const;
+}
+
+function GroupToggle({ title, open, onToggle, controls }: { title: string; open: boolean; onToggle: () => void; controls: string }) {
+  return (
+    <button onClick={onToggle} aria-expanded={open} aria-controls={controls} className="-ml-1 flex items-center gap-1 rounded px-1 hover:bg-hover/60">
+      <ChevronRight className={cn("size-3.5 text-faint transition-transform", open && "rotate-90 text-muted")} />
+      <span className="caps">{title}</span>
+    </button>
+  );
+}
+
+function RobotGroup({ program, open, onToggle }: { program: ProgramView | null; open: boolean; onToggle: () => void }) {
+  const robot = program?.robot;
+  const status = program ? robotStatusText(robot) : { tone: "muted" as const, text: "Load a G-code file to simulate the robot" };
+  const hasSamples = robot?.status === "checked" && robot.samples.length > 0;
+  const tone = status.tone === "bad" ? "text-bad" : status.tone === "warn" ? "text-warn" : "text-muted";
+  return (
+    <section className="shrink-0 border-b border-line px-4 py-3" aria-label="Robot">
+      <div className="flex items-center gap-2">
+        <GroupToggle title="Robot" open={open} onToggle={onToggle} controls="sidebar-robot" />
+        <Bot className="ml-auto size-3.5 text-faint" />
+      </div>
+      <div id="sidebar-robot" className="mt-1.5 space-y-2">
+        <p className={cn("text-xs leading-snug", tone, !open && "truncate")}>{status.text}</p>
+        {open && hasSamples && program && <JointReadout program={program} />}
+      </div>
+    </section>
+  );
+}
+
 export function ConfigSidebar() {
   const config = useApp((s) => s.session?.config);
   const mock = useApp((s) => s.mock);
+  const program = useProgram();
   const [open, setOpen] = useState<Set<string>>(new Set());
+  const [groups, toggleGroup] = useGroups();
   if (!config) return null;
   const toggle = (n: string) =>
     setOpen((o) => {
@@ -133,11 +190,12 @@ export function ConfigSidebar() {
     });
   const name = configLabel(config.path);
   return (
-    <aside className="flex shrink-0 flex-col border-r border-line bg-panel" style={{ width: "var(--sidebar-w)" }} aria-label="Cell configuration">
-      <div className="shrink-0 space-y-3 border-b border-line px-4 pb-4 pt-3.5">
+    <aside className="flex shrink-0 flex-col border-r border-line bg-panel" style={{ width: "var(--sidebar-w)" }} aria-label="Robot and cell configuration">
+      <RobotGroup program={program} open={groups.robot} onToggle={() => toggleGroup("robot")} />
+      <div className={cn("shrink-0 space-y-3 px-4 pt-3.5", groups.cell ? "border-b border-line pb-4" : "pb-3")}>
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
-            <div className="caps">Cell config</div>
+            <GroupToggle title="Cell config" open={groups.cell} onToggle={() => toggleGroup("cell")} controls="sidebar-cell" />
             <Tooltip content={config.path ?? "Built-in mock example config. Save as… to write it to a file."}>
               <div className="mt-1 flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-sm font-medium text-fg">{name}</span>
@@ -157,10 +215,10 @@ export function ConfigSidebar() {
             </IconButton>
           </div>
         </div>
-        <ConfigStatusSummary config={config} compact />
-        {config.dirty && <p className="text-xs text-faint">Edits apply to this session now. Save to keep them in a .toml file.</p>}
+        {groups.cell && <ConfigStatusSummary config={config} compact />}
+        {groups.cell && config.dirty && <p className="text-xs text-faint">Edits apply to this session now. Save to keep them in a .toml file.</p>}
       </div>
-      {config.diagnostics.length > 0 && (
+      {groups.cell && config.diagnostics.length > 0 && (
         <ul className="shrink-0 space-y-1 border-b border-line bg-bad/[0.06] px-3 py-2">
           {config.diagnostics.map((d, i) => (
             <li key={i} className="flex gap-2 text-xs text-fg">
@@ -172,7 +230,7 @@ export function ConfigSidebar() {
           ))}
         </ul>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto scrollbar-thin">
+      <div id="sidebar-cell" className="min-h-0 flex-1 overflow-y-auto scrollbar-thin" hidden={!groups.cell}>
         {config.sections.map((s) => (
           <SectionCard key={s.name} section={s} open={open.has(s.name)} onToggle={() => toggle(s.name)} />
         ))}
