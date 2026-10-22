@@ -145,7 +145,7 @@ def convert_text(
         raise ConversionError("robot", robot.diagnostics)
 
     name = validate_name(name) if name else default_name(Path(source_name).stem)
-    info = header_info(source_name, _sha256(gcode_text.encode("utf-8")), cfg, generated_at)
+    info = header_info(source_name, _sha256(gcode_text.encode("utf-8")), cfg, generated_at, robot)
     krl = emit_mock(toolpath, planned, cfg, name, info)
     report = build_report(mode, toolpath, planned, cfg, krl, info, robot)
 
@@ -188,8 +188,24 @@ def remove_stale_files(target: Path, name: str, keep: set[str]) -> list[str]:
     return removed
 
 
-def header_info(source_name: str, source_sha256: str, cfg: CellConfig, generated_at: str | None = None) -> HeaderInfo:
+_HEADER_CHECKS = (
+    ("Reachability", "reachability"),
+    ("Singularities", "singularities"),
+    ("Collisions (cell)", "collisions"),
+    ("Collisions (as-built)", "as_built_collisions"),
+)
+
+
+def header_info(
+    source_name: str,
+    source_sha256: str,
+    cfg: CellConfig,
+    generated_at: str | None = None,
+    robot: RobotCheck | None = None,
+) -> HeaderInfo:
+    labels = check_labels(cfg, robot)
     return HeaderInfo(
+        checks=tuple((label, labels[key]) for label, key in _HEADER_CHECKS),
         tool_version=__version__,
         generated_at=generated_at or datetime.now(timezone.utc).isoformat(timespec="seconds"),
         source_name=source_name,

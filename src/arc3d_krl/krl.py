@@ -100,6 +100,8 @@ class HeaderInfo:
     source_sha256: str
     config_name: str
     config_sha256: str
+    # (label, result) pairs from the robot check, written into the header verbatim.
+    checks: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -434,8 +436,10 @@ def _header_lines(
         "; NOT ROBOT-READY. Do not run on the real cell or with the arc enabled.",
         f"; Config sections with MOCK example values: {', '.join(mock_sections) or 'none'}",
         f"; Config sections UNKNOWN (not used):       {', '.join(unknown_sections) or 'none'}",
-        "; Reachability / singularities: NOT CHECKED",
-        "; Collisions:                   NOT CHECKED",
+        *(
+            [f"; {label + ':':<23}{krl_comment(result)}" for label, result in info.checks]
+            or ["; Reachability / singularities: NOT CHECKED", "; Collisions:                   NOT CHECKED"]
+        ),
         f"; Weld on/off: MOCK flag {MOCK_FLAG} via TRIGGER, no I/O is switched",
         ";" + "-" * 68,
         f"; Source : {krl_comment(info.source_name)}",

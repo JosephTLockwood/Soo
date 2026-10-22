@@ -6,8 +6,10 @@ DEF A3D_SQUARE( )
 ; NOT ROBOT-READY. Do not run on the real cell or with the arc enabled.
 ; Config sections with MOCK example values: base, cell, limits, markers, orientation, process, robot, speeds, tool, weld, work_frame
 ; Config sections UNKNOWN (not used):       home, load
-; Reachability / singularities: NOT CHECKED
-; Collisions:                   NOT CHECKED
+; Reachability:          passed (nominal model, NOT VERIFIED)
+; Singularities:         passed (nominal model, NOT VERIFIED)
+; Collisions (cell):     passed (nominal model, NOT VERIFIED; cell boxes NOT VERIFIED)
+; Collisions (as-built): passed (nominal model, NOT VERIFIED; bead geometry NOT VERIFIED)
 ; Weld on/off: MOCK flag ARC3D_MOCK_ARC via TRIGGER, no I/O is switched
 ;--------------------------------------------------------------------
 ; Source : square.gcode

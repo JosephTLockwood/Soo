@@ -113,7 +113,9 @@ def test_mock_is_labelled_and_switches_nothing(tmp_path):
     src, dat = r.krl.main.src, r.krl.main.dat
     for text in (src, dat):
         assert "MOCK / PREVIEW - OFFLINE-GENERATED, UNVERIFIED KRL" in text
-    assert "NOT CHECKED" in src
+    # The header states what the robot check found, and never without "NOT VERIFIED".
+    assert "; Reachability:          passed (nominal model, NOT VERIFIED)" in src
+    assert "; Collisions (as-built): passed" in src
     assert "HALT" in src
     assert "MOCK: example TCP" in src and "MOCK: example base" in src
     # No physical I/O, no ArcTech, no load data in mock output.
@@ -281,3 +283,14 @@ def test_convert_text_production_blocked_before_parsing(tmp_path):
         # Unparseable G-code: production must refuse before the parser ever sees it.
         convert_text("@@@ not g-code", "bad.gcode", cfg, tmp_path / "out", mode=Mode.PRODUCTION)
     assert not (tmp_path / "out").exists()
+
+
+def test_header_says_not_checked_without_a_robot_model(tmp_path):
+    """With [robot] unknown the header must say NOT CHECKED, not 'passed'."""
+    text = MOCK_CONFIG.read_text(encoding="utf-8").replace('[robot]\nstatus = "mock"', '[robot]\nstatus = "unknown"')
+    assert '[robot]\nstatus = "unknown"' in text
+    cfg = tmp_path / "no_robot.toml"
+    cfg.write_text(text, encoding="utf-8")
+    src = _convert(tmp_path / "out", config=cfg).krl.main.src
+    assert "; Reachability:          NOT CHECKED" in src
+    assert "passed (nominal model" not in src

@@ -96,7 +96,7 @@ def test_split_program_modules(tmp_path):
     for module in r.krl.modules:
         for text in (module.src, module.dat):
             assert "MOCK / PREVIEW - OFFLINE-GENERATED, UNVERIFIED KRL" in text
-        assert "NOT CHECKED" in module.src
+        assert "; Reachability:" in module.src and "NOT VERIFIED" in module.src
     for p in parts:
         code = [l.split(";")[0].strip() for l in p.src.splitlines()]
         assert code[2] == f"DEF {p.name}( )"

@@ -143,7 +143,7 @@ def _analyze(
     if planned is not None and not failed:
         assert cfg is not None
         try:
-            info = header_info(name, hashlib.sha256(text.encode("utf-8")).hexdigest(), cfg)
+            info = header_info(name, hashlib.sha256(text.encode("utf-8")).hexdigest(), cfg, robot=robot)
             krl = emit_mock(toolpath, planned, cfg, default_name(Path(name).stem), info)
         except ValueError as exc:  # module naming
             add([Diagnostic(Severity.ERROR, "KRL_NAME", str(exc))], "plan")
