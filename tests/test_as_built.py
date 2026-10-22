@@ -146,7 +146,7 @@ def test_as_built_issues_name_the_bead_and_layer(mock_cfg):
 
 
 def test_other_issue_kinds_have_no_bead_fields(mock_cfg):
-    far = parse_config(mock_cfg.raw_text.replace("work_volume_max = [609.6, 914.4, 400.0]", "work_volume_max = [5000.0, 5000.0, 4000.0]"))
+    far = parse_config(mock_cfg.raw_text.replace("work_volume_max = [304.8, 457.2, 400.0]", "work_volume_max = [5000.0, 5000.0, 4000.0]"))
     v = analyze("G21\nG90\nG0 X10 Y10 Z5\nG1 X4000 Y4000 Z300 F600\n", far, None, "far.gcode", None)
     assert v["robot"]["issues"] and all("bead" not in i and "layer" not in i for i in v["robot"]["issues"])
 

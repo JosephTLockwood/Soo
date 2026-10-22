@@ -54,8 +54,8 @@ frame = { x = 874.8, y = -863.6, z = 419.1, a = 0.0, b = 0.0, c = 0.0 }
 
 [work_frame]
 status = "mock"
-note = "G-code origin expressed in BASE. Placeholder: identity."
-frame = { x = 0.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }
+note = "G-code origin expressed in BASE. Team decision 2026-10-21: G-code 0,0 at the centre of the table top (half of the CAD nominal 609.6 x 914.4 mm). Re-measure once the real BASE is calibrated."
+frame = { x = 304.8, y = 457.2, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }
 
 [orientation]
 status = "mock"
@@ -78,9 +78,9 @@ travel_max_m_s = 0.250   # upper limit for G1 non-weld moves
 
 [limits]
 status = "mock"
-note = "Allowed volume, G-code (work frame) mm. XY = CAD nominal table top 609.6 x 914.4; Z max is an example."
-work_volume_min = [0.0, 0.0, 0.0]
-work_volume_max = [609.6, 914.4, 400.0]
+note = "Allowed volume, G-code (work frame) mm, origin at the table centre. XY = CAD nominal table top 609.6 x 914.4; Z max is an example."
+work_volume_min = [-304.8, -457.2, 0.0]
+work_volume_max = [304.8, 457.2, 400.0]
 
 [weld]
 status = "mock"

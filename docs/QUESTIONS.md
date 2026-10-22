@@ -4,6 +4,28 @@ Each answer unblocks a specific piece of the converter. Items marked **[blocks p
 must be answered (and the value verified on the cell) before production export can be enabled.
 Record answers in `config/cell.toml` with `status = "verified"`, plus who verified it and when.
 
+## 0. What the KUKA quotation tells us (added 2026-10-21)
+
+From KUKA's quotation for 4D Systems (confidential; technical configuration only, not committed).
+Two identical robot systems are on the order. Confirm that what was delivered matches.
+
+- **Robot:** KR 6 R1840-2 arc HW, art. 355822 (KR CYBERTECH nano-2 ARC), positionally accurate robot option
+- **Controller:** KR C5 dualcab, **KSS 8.7 UL**, EtherNet/IP adapter + CIP Safety, smartPAD-2
+- **Options:** **KUKA.ArcTech Basic 3.8**, KUKA.PathMode 1.0, KUKA.LoadDataDetermination 7.2,
+  KUKA.SafeOperation 3.6 UL, KUKA.GripperSpotTech 5.0, KUKA.EtherNet/IP M/S 5.1
+- **Welding:** Fronius TPS 400i MV water-cooled push system, robot interface **RI MOD/i CC EtherCAT**,
+  MTB 500i W R/45°/L209/H107 torch, CrashBox /i PAP XL, MHP 700i hosepack, WF 25i R feeder,
+  contact tip and feed roller for **1.2 mm (0.045") wire**, Robacta Reamer V Easy (without wire cutter)
+- **Integration:** "Arc Ready Robot": KUKA mounted the weld equipment, set up the robot ↔ Fronius
+  communication and ran basic weld trials at their facility
+
+What this answers or changes:
+- The weld on/off interface will almost certainly be **ArcTech** (ArcOn / ArcSwi / ArcOff inline forms with weld data
+  sets) over the EtherCAT link KUKA already configured. Soo's production weld output should target ArcTech Basic 3.8.
+- Tool load can be measured with KUKA.LoadDataDetermination (installed).
+- **Ask KUKA or the team for the WorkVisual project / controller archive from the Arc Ready integration.** It contains
+  the configured I/O, ArcTech settings and weld data sets, and probably a tool already defined.
+
 ## 1. NX / CAM side
 - [ ] NX version and CAM module in use (Mill/Additive/Multi-axis Deposition? "Robotics"/Robot Machining add-on licensed?)
 - [ ] Which postprocessor writes our G-code? Is it a stock post, Post Builder, or Post Configurator? Can we edit it?
@@ -47,7 +69,7 @@ Record answers in `config/cell.toml` with `status = "verified"`, plus who verifi
 - [ ] Substrate plate size and clamping. Is the print volume limited by fixtures?
 
 ## 5. Cell & validation
-- [ ] Does the KR C5 run **KSS 8.x** (KUKA System Software) or **iiQKA.OS2**? The KRL dialect and the right simulator depend on it. **[blocks production]**
+- [ ] Controller OS: the KUKA quotation lists **KSS 8.7 UL** (not iiQKA.OS2). The team believed iiQKA.OS2. **Confirm on the smartPAD (Help → Info)**. The KRL dialect and the right simulator depend on it. **[blocks production]**
 - [ ] **iiQWorks.Sim** (available to us): which edition, Basic or Advanced? Is the **Virtual Robot Controller (VRC)** add-on licensed? Can it load our exported `.src/.dat`, and for which controller OS?
 - [x] ~~Robot kinematics, motion ranges and speeds~~: confirmed by the KUKA datasheet 0000-355-822 V3.1 (see `docs/cell_cad_findings.md` §9). Still needed: the controller's **software** limits ($SOFTN_END / $SOFTP_END).
 - [ ] Bead width and layer height for our weld settings (used by the as-built collision check), at least nominal.

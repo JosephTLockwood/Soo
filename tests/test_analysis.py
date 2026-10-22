@@ -52,8 +52,8 @@ def test_square(mock_cfg):
     assert v["bounds"] == {"min": [10.0, 10.0, 1.0], "max": [50.0, 50.0, 5.0]}
     # Mock base 874.8/-863.6/419.1 with identity rotations and work frame.
     assert v["scene"] == {
-        "work_volume": {"min": [0.0, 0.0, 0.0], "max": [609.6, 914.4, 400.0]},
-        "robot_base_in_work": [-874.8, 863.6, -419.1],
+        "work_volume": {"min": [-304.8, -457.2, 0.0], "max": [304.8, 457.2, 400.0]},
+        "robot_base_in_work": [-1179.6, 406.4, -419.1],
         "torch_axis_in_work": [0.0, 0.0, -1.0],
     }
     (module,) = v["krl"]["modules"]
@@ -70,7 +70,7 @@ def test_square(mock_cfg):
 
 def test_robot_base_uses_both_inverses():
     text = MOCK_CONFIG.read_text(encoding="utf-8").replace(
-        "frame = { x = 0.0, y = 0.0, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }",
+        "frame = { x = 304.8, y = 457.2, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }",
         "frame = { x = 100.0, y = 0.0, z = 0.0, a = 90.0, b = 0.0, c = 0.0 }",
     )  # work frame: 100 mm along BASE X, turned 90 deg
     v = analyze(SQUARE.read_text(encoding="utf-8"), parse_config(text), None, "square.gcode", None)

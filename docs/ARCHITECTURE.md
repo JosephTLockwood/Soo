@@ -171,3 +171,12 @@ G-code text
 14. **ROBROOT = WORLD** is assumed (`$ROBROOT` may be offset on the controller).
 15. **Branch naming** (front/back, elbow up/down, wrist ±) is descriptive only; it is not
     mapped to KUKA Status bits, and no S/T is written.
+
+## Controller target (from the KUKA quotation, 2026-10-21)
+
+The quotation lists **KSS 8.7 UL** with **KUKA.ArcTech Basic 3.8** (to be confirmed on the smartPAD).
+Soo's KRL uses KSS 8.x constructs (BAS(#INITMOV), TRIGGER WHEN DISTANCE, PTP $AXIS_ACT), which fits.
+When production weld output is built, it should generate ArcTech's own commands (ArcOn / ArcSwi /
+ArcOff with weld data sets) rather than raw I/O, since ArcTech already handles ignition, crater fill
+and arc-established waiting. The exact KRL that ArcTech's inline forms expand to must be taken from
+a program taught on the controller (or the ArcTech manual), not guessed.

@@ -13,11 +13,11 @@ from arc3d_krl.export import convert_text, production_blockers
 from arc3d_krl.frames import matrix_to_abc
 from arc3d_krl.robot import BRANCHES, JOINT_SIGN, branch_name, forward, inverse, inverse_all, segment_box_distance
 
-from conftest import ERRORS, MOCK_CONFIG, SQUARE, SYNTH_DIMS, cell_toml, robot_toml
+from conftest import ERRORS, MOCK_CONFIG, SQUARE, SYNTH_DIMS, cell_toml, corner_origin, robot_toml
 
 DIMS = RobotDims(**SYNTH_DIMS)
 PEDESTAL = '{ name = "pedestal", min = [-300.0, -300.0, -600.0], max = [300.0, 300.0, 0.0] }'
-MOCK_NO_ROBOT = MOCK_CONFIG.read_text(encoding="utf-8").split("[robot]")[0]
+MOCK_NO_ROBOT = corner_origin(MOCK_CONFIG.read_text(encoding="utf-8")).split("[robot]")[0]
 
 
 def mock_with_robot(robot_extra="", cell=PEDESTAL, robot_status="mock", process=None):
