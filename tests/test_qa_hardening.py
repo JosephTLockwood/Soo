@@ -594,3 +594,77 @@ def test_random_garbage_lines_never_crash():
         assert "INTERNAL" not in _codes(v)
         for d in v["diagnostics"]:
             assert d["message"] and (d["line"] is None or 1 <= d["line"] <= v["line_count"])
+
+
+# --- Packs on Windows ---------------------------------------------------------------------------
+
+from arc3d_krl import packs  # noqa: E402
+
+import test_packs as TP  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def exported(tmp_path_factory):
+    out = tmp_path_factory.mktemp("packs")
+    paths = TP.make_pack.export(out, "_pack", MOCK_CONFIG)
+    return {TP.manifest_of(p.read_bytes())["kind"]: p.read_bytes() for p in paths}
+
+
+@pytest.mark.parametrize("bad", ["nul", "con", "com1", "lpt9", "aux"])
+def test_windows_device_names_are_refused_as_pack_ids(exported, bad):
+    # "nul" was a PermissionError (500) when storing the folder; "con" etc. made folders Explorer
+    # can hardly delete.
+    reasons = TP.reasons(TP.rebuild(exported["cell"], lambda m: m.__setitem__("id", bad)))
+    assert any("Windows device name" in r for r in reasons)
+
+
+def test_windows_device_names_are_refused_as_mesh_names(exported):
+    entries = TP.unzip(exported["torch"])
+    m = json.loads(entries.pop("manifest.json"))
+    (old,) = entries
+    m["torch"]["meshes"]["file"] = "nul.glb"
+    reasons = TP.reasons(packs.build_pack(m, {"nul.glb": entries[old]}))
+    assert any("Windows device name" in r for r in reasons)
+
+
+def test_mesh_names_differing_only_in_case_are_refused(exported):
+    entries = TP.unzip(exported["torch"])
+    (old,) = [n for n in entries if n != "manifest.json"]
+    data = TP.raw_zip([("manifest.json", entries["manifest.json"]), (old, entries[old]), (old.upper().replace(".GLB", ".glb"), entries[old])])
+    assert any("appears twice" in r for r in TP.reasons(data))
+
+
+def test_failed_replace_keeps_the_old_pack(exported, tmp_path, monkeypatch):
+    lib = packs.Library(tmp_path / "library")
+    monkeypatch.setattr(TP.robots, "_custom", lib)
+    lib.install(packs.read_pack(exported["cell"]))
+    pid = TP.manifest_of(exported["cell"])["id"]
+    newer = packs.read_pack(TP.rebuild(exported["cell"], lambda m: m.__setitem__("name", "newer")))
+    real = packs.os.replace
+    calls = []
+
+    def flaky(a, b):
+        calls.append((a, b))
+        if len(calls) == 2:  # the new folder into place
+            raise PermissionError("in use")
+        return real(a, b)
+
+    monkeypatch.setattr(packs.os, "replace", flaky)
+    with pytest.raises(PermissionError):
+        lib.install(newer, replace=True)
+    monkeypatch.setattr(packs.os, "replace", real)
+    lib.invalidate()
+    kept = lib.get("cell", pid)
+    assert kept is not None and kept.manifest["name"] != "newer" and not lib.problems
+
+
+def test_remove_is_all_or_nothing(exported, tmp_path, monkeypatch):
+    lib = packs.Library(tmp_path / "library")
+    monkeypatch.setattr(TP.robots, "_custom", lib)
+    lib.install(packs.read_pack(exported["cell"]))
+    pid = TP.manifest_of(exported["cell"])["id"]
+    monkeypatch.setattr(packs.os, "replace", lambda a, b: (_ for _ in ()).throw(PermissionError("in use")))
+    with pytest.raises(PermissionError):
+        lib.remove("cell", pid)
+    lib.invalidate()
+    assert lib.get("cell", pid) is not None and not lib.problems

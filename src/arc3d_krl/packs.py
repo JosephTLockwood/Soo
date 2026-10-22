@@ -64,6 +64,13 @@ MAX_FILES = 16
 MAX_COMPRESSION_RATIO = 200  # a real GLB compresses ~2-4x; far more is a bomb
 
 ID_RE = re.compile(r"[a-z0-9][a-z0-9_]{1,63}")
+# Windows device names: a folder or file with one of these names (with or without an extension)
+# can't be created ("nul") or is hard to delete. Pack ids become folders, mesh names files.
+WINDOWS_RESERVED = frozenset({"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))})
+
+
+def windows_reserved(name: str) -> bool:
+    return name.split(".")[0].lower() in WINDOWS_RESERVED
 FILE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}\.glb")
 NODE_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}")
 MAX_NAME = 100
@@ -242,6 +249,9 @@ def _mesh_ref(m: object, what: str, reasons: list[str]) -> str | None:
     if not isinstance(m["file"], str) or not FILE_RE.fullmatch(m["file"]):
         reasons.append(f"{what}.file must be a plain .glb file name (letters, digits, _ . -)")
         return None
+    if windows_reserved(m["file"]):
+        reasons.append(f"{what}.file {m['file']!r} is a Windows device name; rename the mesh")
+        return None
     for k in ("triangles", "bytes", "cell_mm", "dense_triangles"):
         if k in m and not (_is_num(m[k]) and m[k] >= 0):
             reasons.append(f"{what}.{k} must be a number >= 0")
@@ -267,6 +277,8 @@ def check_manifest(m: object) -> tuple[list[str], list[str]]:
     pid = m.get("id")
     if not isinstance(pid, str) or not ID_RE.fullmatch(pid):
         reasons.append("id must be 2-64 characters: lowercase letters, digits and _, starting with a letter or digit")
+    elif windows_reserved(pid):
+        reasons.append(f"id {pid!r} is a Windows device name (the pack is stored in a folder of that name); choose another")
     for k, n in (("name", MAX_NAME), ("source", MAX_TEXT)):
         if k in m and (why := _bad_text(m[k], n)):
             reasons.append(f"{k} {why}")
@@ -604,8 +616,9 @@ def read_pack(data: bytes) -> Pack:
         for info in infos:
             n = info.filename
             mode = info.external_attr >> 16
-            if n in seen:
-                reasons.append(f"{n!r}: appears twice")
+            if n in seen or n.lower() in {s.lower() for s in seen}:
+                # Windows file names ignore case: Mesh.glb and mesh.glb are the same file on disk
+                reasons.append(f"{n!r}: appears twice (file names are compared ignoring case)")
                 continue
             seen.add(n)
             if n.startswith(("/", "\\")) or re.match(r"[A-Za-z]:", n) or "\\" in n or ".." in n.split("/"):
@@ -797,9 +810,20 @@ class Library:
                 }, indent=1) + "\n", encoding="utf-8")
                 dest = self.folder(pack.kind, pack.id)
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                # Swap by renaming, so a failure (a mesh open in another program, a full disk)
+                # leaves the old pack as it was instead of half deleted.
+                old_dir = None
                 if dest.exists():
-                    shutil.rmtree(dest)
-                os.replace(tmp, dest)
+                    old_dir = self.root / f".old-{uuid.uuid4().hex}"
+                    os.replace(dest, old_dir)
+                try:
+                    os.replace(tmp, dest)
+                except OSError:
+                    if old_dir is not None:
+                        os.replace(old_dir, dest)
+                    raise
+                if old_dir is not None:
+                    shutil.rmtree(old_dir, ignore_errors=True)
             finally:
                 if tmp.exists():
                     shutil.rmtree(tmp, ignore_errors=True)
@@ -813,7 +837,10 @@ class Library:
         with self._lock:
             if self.get(kind, pack_id) is None:
                 return False
-            shutil.rmtree(self.folder(kind, pack_id))
+            # Rename first (one step: the pack is gone or still whole), then delete what was moved.
+            trash = self.root / f".removed-{uuid.uuid4().hex}"
+            os.replace(self.folder(kind, pack_id), trash)
+            shutil.rmtree(trash, ignore_errors=True)
             self.invalidate()
             return True
 

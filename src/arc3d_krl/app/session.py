@@ -407,7 +407,10 @@ class Session:
                 raise SessionError(
                     409, f"the current config uses this pack ([{section}] {key} = {pack_id!r}); choose another {what} first"
                 )
-            lib.remove(kind, pack_id)
+            try:
+                lib.remove(kind, pack_id)
+            except OSError as exc:
+                raise SessionError(500, f"could not remove the pack from {lib.root} (is a file of it open?): {exc}") from exc
             self._program_cache = None
 
     def apply_cell_pack(self, pack_id: str) -> None:
