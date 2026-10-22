@@ -50,10 +50,13 @@ def test_free_text_cannot_create_krl_lines(tmp_path):
         _cfg(
             (
                 '[base]\nstatus = "mock"',
-                '[base]\nstatus = "verified"\nverified_by = "Bob\\r\\n$OUT[7]=TRUE"\nverified_on = "2026\\n$OUT[9]=TRUE"',
+                '[base]\nstatus = "verified"\nverified_by = "Bob\\r\\n$OUT[7]=TRUE"\nverified_on = 2026-01-02',
             )
         )
     )
+    # verified_on must be a date: text after it is refused before it gets anywhere near the KRL
+    bad_date = '[base]\nstatus = "verified"\nverified_by = "Bob"\nverified_on = "2026-01-02\\n$OUT[9]=TRUE"'
+    assert _config_errors(_cfg(('[base]\nstatus = "mock"', bad_date))) == ["CFG_VALUE"]
     r = convert_text(SQUARE.read_text(encoding="utf-8"), "sq.gcode\r\n$OUT[8]=TRUE", cfg, tmp_path, name="A3D_SQ")
     for module in r.krl.modules:
         for text in (module.src, module.dat):
@@ -62,7 +65,7 @@ def test_free_text_cannot_create_krl_lines(tmp_path):
             assert not any("$OUT" in l.split(";")[0] for l in lines)
     src = r.krl.main.src
     assert "; Source : sq.gcode  $OUT[8]=TRUE" in src
-    assert "; verified by Bob  $OUT[7]=TRUE on 2026 $OUT[9]=TRUE" in src
+    assert "; verified by Bob  $OUT[7]=TRUE on 2026-01-02" in src
 
 
 @pytest.mark.parametrize(

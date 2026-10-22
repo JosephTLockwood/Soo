@@ -11,6 +11,7 @@ Production export requires every section in PRODUCTION_SECTIONS to be verified.
 
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import math
 import re
@@ -289,6 +290,27 @@ def _is_num(x: object) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def _is_date(x: object) -> bool:
+    if isinstance(x, dt.date):  # TOML date or datetime
+        return True
+    if not isinstance(x, str):
+        return False
+    try:
+        dt.date.fromisoformat(x)  # the whole string: "2026-10-22", nothing after it
+        return len(x) == 10
+    except ValueError:
+        return False
+
+
+# Plausibility bounds. These are not machine values: a number outside them is a typo or a unit
+# mistake (and would not even fit KRL's REAL with 0.001 resolution), so it is an error.
+MAX_POSITION_MM = 100_000.0  # frame X/Y/Z, work volume, cell boxes: 100 m
+MAX_ANGLE_DEG = 360.0  # frame and orientation A/B/C
+MAX_ROBOT_DIM_MM = 20_000.0
+# $VEL.CP is in m/s; a value above this is almost certainly mm/s or mm/min typed by mistake.
+SPEED_WARN_M_S = 3.0
+
+
 # Keys each section must provide when its status is not 'unknown'.
 _REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     "markers": ("deposit_on", "deposit_off"),
@@ -388,12 +410,22 @@ def parse_config(text: str, path: Path | None = None, diags: Diagnostics | None 
             diags.error("CFG_STATUS", f"[{name}] status must be one of unknown/mock/verified, got '{status_text}'")
             continue
         values = {k: v for k, v in raw.items() if k not in ("status", "verified_by", "verified_on", "note")}
+        meta_ok = True
+        for key in ("note", "verified_by"):
+            if key in raw and not isinstance(raw[key], str):
+                diags.error("CFG_VALUE", f"[{name}] {key} must be text, got {type(raw[key]).__name__}")
+                meta_ok = False
+        if "verified_on" in raw and not _is_date(raw["verified_on"]):
+            diags.error("CFG_VALUE", f"[{name}] verified_on must be a date (YYYY-MM-DD), got {raw['verified_on']!r}")
+            meta_ok = False
+        if not meta_ok:
+            continue
         section = Section(
             name,
             status,
             values,
             verified_by=raw.get("verified_by"),
-            verified_on=str(raw["verified_on"]) if "verified_on" in raw else None,
+            verified_on=str(raw["verified_on"])[:10] if "verified_on" in raw else None,
             note=raw.get("note", ""),
         )
         if status is Status.VERIFIED and not (section.verified_by and section.verified_on):
@@ -477,8 +509,20 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
             return False
         return True
 
-    if "frame" in v:
-        numbers(v["frame"], _FRAME_KEYS, "frame", "CFG_FRAME")
+    def within(values: list, limit: float, what: str, unit: str) -> None:
+        if any(abs(x) > limit for x in values):
+            bad(f"{what} must be within +-{limit:g} {unit} (got {max(values, key=abs):g}): a typo or wrong units?")
+
+    # Every section rejects keys it doesn't know: a typo in an optional key would silently switch
+    # a check off, and an unknown key ("job = 3") would look like it does something.
+    known = set(_REQUIRED_KEYS[s.name]) | set(_OPTIONAL_KEYS.get(s.name, ()))
+    for k in v:
+        if k not in known:
+            bad(f"unknown key '{k}' (known: {', '.join(sorted(known))})", "CFG_UNKNOWN_KEY")
+
+    if "frame" in v and numbers(v["frame"], _FRAME_KEYS, "frame", "CFG_FRAME"):
+        within([v["frame"][k] for k in "xyz"], MAX_POSITION_MM, "frame x, y, z", "mm")
+        within([v["frame"][k] for k in "abc"], MAX_ANGLE_DEG, "frame a, b, c", "deg")
     if s.name == "tool":
         if v["torch_axis"] not in _TORCH_AXES:
             bad(f"torch_axis must be one of {', '.join(_TORCH_AXES)}", "CFG_TORCH_AXIS")
@@ -501,14 +545,19 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
             bad("mass_kg must be a finite number > 0")
         numbers(v["cog"], ("x", "y", "z"), "cog")
         numbers(v["inertia"], ("x", "y", "z"), "inertia")
-    if s.name == "orientation" and not all(_is_num(v[k]) for k in ("a", "b", "c")):
-        bad("a, b, c must be finite numbers (degrees)")
+    if s.name == "orientation":
+        if not all(_is_num(v[k]) for k in ("a", "b", "c")):
+            bad("a, b, c must be finite numbers (degrees)")
+        else:
+            within([v[k] for k in "abc"], MAX_ANGLE_DEG, "a, b, c", "deg")
     if s.name == "home":
         axes = v["axes"]
         if not isinstance(axes, dict) or not axes or not set(axes) <= set(_HOME_AXES):
             bad("axes must be a table with keys from a1..a6 (and e1..e6)")
         elif not all(_is_num(x) for x in axes.values()):
             bad("axes values must be finite numbers (degrees)")
+        else:
+            within(list(axes.values()), 720.0, "axes", "deg")
     if s.name == "speeds":
         sp = {k: v[k] for k in _REQUIRED_KEYS["speeds"]}
         if not all(_is_num(x) for x in sp.values()):
@@ -520,6 +569,13 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
                 bad("weld_min_m_s > weld_max_m_s", "CFG_SPEEDS")
             if sp["travel_m_s"] > sp["travel_max_m_s"]:
                 bad("travel_m_s > travel_max_m_s", "CFG_SPEEDS")
+            fast = [k for k, x in sp.items() if x > SPEED_WARN_M_S]
+            if fast:
+                diags.warning(
+                    "CFG_SPEED_HIGH",
+                    f"[speeds] {', '.join(fast)} above {SPEED_WARN_M_S:g} m/s: these are $VEL.CP values in m/s "
+                    "(F in the G-code is mm/min). Check the units",
+                )
     if s.name == "limits":
         lo, hi = v["work_volume_min"], v["work_volume_max"]
         if not all(isinstance(x, list) and len(x) == 3 for x in (lo, hi)):
@@ -528,11 +584,8 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
             bad("work_volume_min/max values must be finite numbers")
         elif any(a >= b for a, b in zip(lo, hi)):
             bad("work_volume_min/max must be [x,y,z] with min < max", "CFG_LIMITS")
-    if s.name in _OPTIONAL_KEYS:
-        known = set(_REQUIRED_KEYS[s.name]) | set(_OPTIONAL_KEYS[s.name])
-        for k in v:
-            if k not in known:
-                bad(f"unknown key '{k}' (known: {', '.join(sorted(known))})", "CFG_UNKNOWN_KEY")
+        else:
+            within(lo + hi, MAX_POSITION_MM, "work_volume_min/max", "mm")
     if s.name == "robot":
         _validate_robot(v, bad, numbers)
         if isinstance(v.get("catalog_id"), str) and v["catalog_id"] not in robots.ids():
@@ -555,6 +608,8 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
                     bad(f"boxes[{i}] ({b['name']}) min/max must be [x,y,z] finite numbers")
                 elif any(lo >= hi for lo, hi in zip(b["min"], b["max"])):
                     bad(f"boxes[{i}] ({b['name']}) needs min < max on every axis")
+                else:
+                    within(b["min"] + b["max"], MAX_POSITION_MM, f"boxes[{i}] ({b['name']}) min/max", "mm")
     if s.name == "process":
         w, h = v["bead_width_mm"], v["bead_height_mm"]
         clearance = v.get("clearance_mm", DEFAULT_AS_BUILT_CLEARANCE_MM)
@@ -587,7 +642,8 @@ def _validate_torch(v: dict[str, Any], bad) -> None:
             continue
         if not isinstance(c["name"], str) or not c["name"].strip() or c["name"] in names:
             bad(f"{what} name must be non-empty text, unique", "CFG_TORCH")
-        names.add(c["name"])
+        else:
+            names.add(c["name"])
         if not all(isinstance(x, list) and len(x) == 3 and all(_is_num(q) for q in x) for x in (c["a"], c["b"])):
             bad(f"{what} a and b must be [x,y,z] finite numbers (flange frame, mm)", "CFG_TORCH")
         elif any(math.hypot(*x) > TORCH_CAPSULE_MAX_REACH_MM for x in (c["a"], c["b"])):
@@ -606,6 +662,8 @@ def _validate_robot(v: dict[str, Any], bad, numbers) -> None:
         d = v["dims"]
         if not (d["d1"] > 0 and d["a2"] > 0 and d["d4"] > 0 and d["a1"] >= 0 and d["d6"] >= 0):
             bad("dims need d1, a2, d4 > 0 and a1, d6 >= 0 (a3 may be negative)")
+        elif any(abs(x) > MAX_ROBOT_DIM_MM for x in d.values()):
+            bad(f"dims must be within +-{MAX_ROBOT_DIM_MM:g} mm: a typo or wrong units?")
 
     def six(key: str) -> list | None:
         x = v[key]

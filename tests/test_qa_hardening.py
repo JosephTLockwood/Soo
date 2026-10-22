@@ -349,3 +349,119 @@ def test_toolpath_cache_follows_markers_and_gcode_settings():
     assert "GC_NO_UNITS" in _codes(analyze(no_units, CFG, None, "a.gcode"))
     assume = _variant(("assume_mm_if_no_units = false", "assume_mm_if_no_units = true"))
     assert analyze(no_units, assume, None, "a.gcode")["ok"]
+
+
+# --- Config validation found by fuzzing every field -----------------------------------------
+
+from arc3d_krl.diagnostics import ConversionError  # noqa: E402
+
+
+def _config_codes(*replacements):
+    with pytest.raises(ConversionError) as e:
+        _variant(*replacements)
+    return [d.code for d in e.value.errors]
+
+
+def test_torch_capsule_name_of_the_wrong_type_is_an_error_not_a_crash():
+    # TypeError: unhashable type 'list' escaped parse_config
+    assert "CFG_TORCH" in _config_codes(('{ name = "body"', "{ name = []"))
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        (TOOL_FRAME, TOOL_FRAME.replace("c = 0.0", "c = 1e12")),  # written verbatim into $TOOL
+        (TOOL_FRAME, TOOL_FRAME.replace("x = 107.0", "x = 1e6")),
+        ("a = 0.0\nb = 90.0\nc = 0.0", "a = 0.0\nb = 90.0\nc = 400.0"),  # [orientation]
+        ("work_volume_max = [", "work_volume_max = [1e7, "),
+    ],
+)
+def test_absurd_frames_angles_and_volumes_are_refused(old, new):
+    if old.startswith("work_volume_max"):
+        text = MOCK_CONFIG.read_text(encoding="utf-8")
+        line = next(ln for ln in text.splitlines() if ln.startswith("work_volume_max"))
+        old, new = line, "work_volume_max = [1e7" + line[line.index(","):]
+    assert "CFG_VALUE" in _config_codes((old, new))
+
+
+def test_huge_robot_dims_are_refused_not_an_overflow():
+    # a2 = 1e300 overflowed in the kinematics: INTERNAL error in the robot stage
+    text = MOCK_CONFIG.read_text(encoding="utf-8")
+    line = next(ln for ln in text.splitlines() if ln.startswith("dims ="))
+    a2 = line[line.index("a2 = ") :].split(",")[0]
+    assert "CFG_VALUE" in _config_codes((a2, "a2 = 1e300"))
+
+
+@pytest.mark.parametrize("key, value", [("note", "1e12"), ("note", "[1, 2]"), ("verified_by", "5")])
+def test_notes_and_signatures_must_be_text(key, value):
+    import tomllib
+
+    from arc3d_krl.app import toml_writer
+    from arc3d_krl.config import parse_config
+
+    data = tomllib.loads(MOCK_CONFIG.read_text(encoding="utf-8"))
+    data["weld"][key] = tomllib.loads(f"v = {value}")["v"]
+    with pytest.raises(ConversionError) as e:
+        parse_config(toml_writer.dumps(data))
+    assert [x.code for x in e.value.errors] == ["CFG_VALUE"]
+
+
+@pytest.mark.parametrize("section_head", ['[weld]\nstatus = "mock"', '[speeds]\nstatus = "mock"', '[markers]\nstatus = "mock"'])
+def test_unknown_keys_are_refused_in_every_section(section_head):
+    # Only some sections rejected unknown keys: "[weld] job = 3" silently did nothing.
+    assert "CFG_UNKNOWN_KEY" in _config_codes((section_head, f"{section_head}\njob = 3"))
+
+
+def test_speeds_in_the_wrong_unit_warn():
+    cfg = _variant(("travel_max_m_s = ", "travel_max_m_s = 25.0 #"))
+    assert [w.code for w in cfg.warnings] == ["CFG_SPEED_HIGH"]
+
+
+def test_config_fuzz_never_crashes_or_writes_absurd_krl():
+    """Every leaf value of the mock config set to an odd value: parse_config refuses it, or the
+    analysis runs with no INTERNAL error and gives strict JSON."""
+    import copy
+    import math
+
+    from arc3d_krl.app import toml_writer
+    from arc3d_krl.config import parse_config
+    from arc3d_krl.robot import preview
+
+    from conftest import ARCS
+
+    prog = ARCS.read_text(encoding="utf-8")
+    odd = [0, -1.0, 1e12, float("nan"), "", "abc", True, [], {}, [1, 2, 3]]
+
+    def leaves(d, path=()):
+        if isinstance(d, dict):
+            for k, x in d.items():
+                yield from leaves(x, path + (k,))
+        elif isinstance(d, list) and d and all(isinstance(x, (dict, list)) for x in d):
+            for i, x in enumerate(d):
+                yield from leaves(x, path + (i,))
+        else:
+            yield path
+
+    for path in leaves(CFG.data):
+        for value in odd:
+            data = copy.deepcopy(CFG.data)
+            target = data
+            for k in path[:-1]:
+                target = target[k]
+            is_nan = isinstance(value, float) and math.isnan(value)
+            target[path[-1]] = 12345.678 if is_nan else value
+            text = toml_writer.dumps(data)
+            if is_nan:
+                text = text.replace("12345.678", "nan", 1)
+            try:
+                cfg = parse_config(text)
+            except ConversionError:
+                continue
+            v = analyze(prog, cfg, None, "t.gcode")
+            _strict_json(v)
+            _strict_json(preview(cfg))
+            assert "INTERNAL" not in _codes(v), (path, value)
+            if v["krl"]:
+                for m in v["krl"]["modules"]:
+                    for num in __import__("re").findall(r"-?\d+\.\d+", m["src"]):
+                        assert abs(float(num)) < 1e6, (path, value, num)
