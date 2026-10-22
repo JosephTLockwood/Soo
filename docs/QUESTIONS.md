@@ -51,6 +51,8 @@ Record answers in `config/cell.toml` with `status = "verified"`, plus who verifi
 - [ ] **iiQWorks.Sim** (available to us): which edition, Basic or Advanced? Is the **Virtual Robot Controller (VRC)** add-on licensed? Can it load our exported `.src/.dat`, and for which controller OS?
 - [ ] Read the KR 6 R1840-2 arc HW kinematics and joint limits from iiQWorks.Sim's robot model, and compare with the CAD-measured values in `docs/cell_cad_findings.md` §8.
 - [ ] Bead width and layer height for our weld settings (used by the as-built collision check), at least nominal.
+
+Step-by-step for turning the mock config into the real one: `docs/MAKING_CONFIG_REAL.md`.
 - [ ] Robot kinematic data for the **KR 6 R1840-2 arc HW**: axis dimensions (datasheet dimension drawing), joint limits as configured on our controller ($SOFTN_END / $SOFTP_END), and max joint speeds. **Unlocks the in-app reach / singularity / joint-limit check.**
 - [ ] Per-axis robot CAD (one model per link A1–A6, from KUKA's download portal) so the app can animate the robot and check collisions. The cell STEP has the robot as one rigid block.
 - [ ] Torch + CrashBox CAD at the real mounting, for torch collision checks.
