@@ -203,10 +203,13 @@ def _read_stl(data: bytes) -> tuple[np.ndarray, np.ndarray]:
 def _weld(v: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Merge coincident vertices (STL stores each triangle's corners separately)."""
     key = np.round(v / 1e-4).astype(np.int64)
-    uniq, inv = np.unique(key, axis=0, return_inverse=True)
-    first = np.full(len(uniq), -1, dtype=np.int64)
-    first[inv[::-1]] = np.arange(len(v))[::-1]
-    f = inv.reshape(-1)[f]
+    order = np.lexsort((key[:, 2], key[:, 1], key[:, 0]))
+    ks = key[order]
+    new = np.r_[True, (ks[1:] != ks[:-1]).any(axis=1)]
+    inv = np.empty(len(v), dtype=np.int64)
+    inv[order] = np.cumsum(new) - 1
+    first = order[new]
+    f = inv[f]
     keep = (f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 2] != f[:, 0])
     return v[first], f[keep]
 
@@ -235,6 +238,9 @@ def _orient(v: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, int, list[str]]:
     e1, e2 = order[pairs], order[pairs + 1]
     f1, f2 = face[e1], face[e2]
     same = forward[e1] == forward[e2]  # neighbours walk the shared edge the same way: one is flipped
+    if not same.any():  # already consistent (nearly every STL): vectorised, no search needed
+        comp, bodies = _components(m, f1, f2)
+        return _outward(v, f, np.zeros(m, dtype=bool), comp, bodies), bodies, notes
     adj: list[list[tuple[int, bool]]] = [[] for _ in range(m)]
     for x, y, s in zip(f1.tolist(), f2.tolist(), same.tolist()):
         adj[x].append((y, s))
@@ -261,6 +267,31 @@ def _orient(v: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, int, list[str]]:
         bodies += 1
     if conflicts:
         notes.append("the mesh is not orientable (inside and outside are mixed); sections may be wrong")
+    return _outward(v, f, flip, comp, bodies), bodies, notes
+
+
+def _components(m: int, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, int]:
+    """Connected pieces of m faces joined by the pairs (a[i], b[i]): union-find with numpy
+    (hook the larger root onto the smaller, then compress paths), labels 0..pieces-1."""
+    root = np.arange(m)
+    while True:
+        ra, rb = root[a], root[b]
+        lo, hi = np.minimum(ra, rb), np.maximum(ra, rb)
+        todo = lo != hi
+        if not todo.any():
+            break
+        np.minimum.at(root, hi[todo], lo[todo])
+        while True:
+            nxt = root[root]
+            if (nxt == root).all():
+                break
+            root = nxt
+    labels, comp = np.unique(root, return_inverse=True)
+    return comp.reshape(-1), len(labels)
+
+
+def _outward(v: np.ndarray, f: np.ndarray, flip: np.ndarray, comp: np.ndarray, bodies: int) -> np.ndarray:
+    """Apply `flip`, then turn every piece whose enclosed volume comes out negative inside out."""
     f = f.copy()
     f[flip] = f[flip][:, ::-1]
     p0, p1, p2 = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
@@ -268,7 +299,7 @@ def _orient(v: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, int, list[str]]:
     comp_vol = np.bincount(comp, weights=vol, minlength=bodies)
     inward = comp_vol[comp] < 0
     f[inward] = f[inward][:, ::-1]
-    return f, bodies, notes
+    return f
 
 
 def _step_worker(path: str, conn) -> None:  # runs in a child process
@@ -487,11 +518,15 @@ def _islands(paths) -> list[list]:
     return out
 
 
-def section(v: np.ndarray, f: np.ndarray, z: float) -> tuple[list[np.ndarray], int]:
+def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, np.ndarray] | None = None
+            ) -> tuple[list[np.ndarray], int]:
     """Closed XY loops where the plane at height z cuts an outward-oriented mesh, outer
-    boundaries counter-clockwise. Returns (loops, open chains that could not be closed)."""
-    fz = v[:, 2][f]
-    cand = f[(fz.min(axis=1) < z) & (fz.max(axis=1) >= z)]
+    boundaries counter-clockwise, simplified to SIMPLIFY_MM. Returns (loops, open chains that
+    could not be closed). fz_range: each face's (min z, max z), when slicing many layers."""
+    if fz_range is None:
+        fz = v[:, 2][f]
+        fz_range = (fz.min(axis=1), fz.max(axis=1))
+    cand = f[(fz_range[0] < z) & (fz_range[1] >= z)]
     if not len(cand):
         return [], 0
     above = v[:, 2] >= z  # a vertex exactly on the plane counts as above: no degenerate cases
@@ -534,7 +569,8 @@ def section(v: np.ndarray, f: np.ndarray, z: float) -> tuple[list[np.ndarray], i
         if j != i:
             broken += 1
             continue
-        loop = pts[chain, 0]
+        # A fine mesh cuts into thousands of tiny segments: simplify here, before any polygon work.
+        loop = _simplify(np.vstack([pts[chain, 0], pts[chain[0], 0]]), SIMPLIFY_MM)[:-1]
         if len(loop) >= 3:
             loops.append(loop)
     return loops, broken
@@ -776,6 +812,10 @@ def slice_plate(plate: Plate) -> tuple[list[Layer], list[Finding], dict[str, Any
     if not plate.parts:
         raise SliceError("the plate is empty")
     placed = [(p, p.placed()) for p in plate.parts]
+    fz_ranges = {}
+    for part, v in placed:
+        fz = v[:, 2][part.mesh.faces]
+        fz_ranges[part.id] = (fz.min(axis=1), fz.max(axis=1))
     height = max(float(v[:, 2].max()) for _, v in placed)
     h = st.layer_height_mm
     n_layers = max(1, int(round(height / h)))
@@ -789,7 +829,7 @@ def slice_plate(plate: Plate) -> tuple[list[Layer], list[Finding], dict[str, Any
         z_cut = (i + 0.5) * h
         beads: list[Bead] = []
         for part, v in placed:
-            loops, broken = section(v, part.mesh.faces, z_cut)
+            loops, broken = section(v, part.mesh.faces, z_cut, fz_ranges[part.id])
             if broken:
                 findings.append(Finding("SLICE_OPEN_SECTION", Severity.WARNING, i, part.name, broken,
                                         "Layers {layers}: the section has {value:.0f} open outline(s) that were "

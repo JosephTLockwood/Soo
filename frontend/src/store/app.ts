@@ -321,8 +321,11 @@ export async function loadModelFile(file: File, mode: ModelMode) {
     return;
   }
   try {
-    const bytes = await file.arrayBuffer();
-    const s = await withBusy(`Slicing ${file.name}…`, () => requestSession(() => api().importModelBytes(file.name, bytes, mode)));
+    // busy (and the loader) from the moment of the drop: reading a big file takes time too
+    const s = await withBusy(`Slicing ${file.name}…`, async () => {
+      const bytes = await file.arrayBuffer();
+      return requestSession(() => api().importModelBytes(file.name, bytes, mode));
+    });
     slicedToast(s, file.name);
   } catch (e) {
     reportError(e, `Could not slice ${file.name}`);

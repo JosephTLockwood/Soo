@@ -100,6 +100,17 @@ def test_inside_out_mesh_is_turned_outward():
     assert sliced(flipped).text.split("\n")[5:] == sliced(BOX).text.split("\n")[5:]
 
 
+def test_mixed_up_faces_are_made_consistent():
+    tris = box_tris(0, 0, 0, 60, 40, 10)
+    mixed = stl_binary([t[::-1] if i % 3 == 0 else t for i, t in enumerate(tris)])  # the slow path
+    assert sliced(mixed).text.split("\n")[5:] == sliced(BOX).text.split("\n")[5:]
+
+
+def test_separate_bodies_are_counted():
+    two = slicer.load_model("two.stl", stl_binary(box_tris(0, 0, 0, 10, 10, 10) + box_tris(20, 0, 0, 30, 10, 10)))
+    assert two.bodies == 2
+
+
 @pytest.mark.parametrize("data, why", [
     (b"", "empty"),
     (b"hello world, no triangles here", "not a valid STL"),
