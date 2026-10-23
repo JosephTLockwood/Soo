@@ -413,6 +413,25 @@ class Session:
                 raise SessionError(422, str(exc)) from exc
             self._reslice(plate)
 
+    def suggest_orientation(self, part_id: str) -> dict[str, Any]:
+        """Ranked up axis / turn candidates for one part (slicer.suggest_orientation). Nothing
+        changes: the app applies a choice with update_part."""
+        with self.lock:
+            plate = self._plate()
+            try:
+                part = plate.part(part_id)
+            except slicer.SliceError as exc:
+                raise SessionError(404, str(exc)) from exc
+            settings = plate.settings
+            limits = self.cfg.limits() if self.cfg.section("limits").usable else None
+        volume = (limits.min_xyz, limits.max_xyz) if limits else None
+        try:  # a few seconds for a big part: outside the lock (the part is not changed)
+            candidates = slicer.suggest_orientation(part, settings, volume)
+        except slicer.SliceError as exc:
+            raise SessionError(422, str(exc)) from exc
+        return {"part_id": part_id, "candidates": candidates, "volume_checked": volume is not None,
+                "max_overhang_deg": settings.max_overhang_deg}
+
     def remove_part(self, part_id: str) -> None:
         with self.lock:
             old = self._plate()

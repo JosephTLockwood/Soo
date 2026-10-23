@@ -279,6 +279,10 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         session.update_part(part_id, body)
         return session.view()
 
+    @app.post("/api/plate/parts/{part_id}/suggest-orientation")
+    async def plate_part_suggest(part_id: str):
+        return await run_in_threadpool(session.suggest_orientation, part_id)
+
     @app.delete("/api/plate/parts/{part_id}")
     def plate_part_remove(part_id: str):
         session.remove_part(part_id)

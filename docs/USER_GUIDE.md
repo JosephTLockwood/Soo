@@ -70,6 +70,12 @@ program to try a part:
    infill, weld speed and the overhang limit. A change applies when you press Enter or leave
    the field, and the part is sliced again. The defaults come from the config's `[process]`
    bead size.
+   **Suggest orientation** (in an open part) tries every up axis and the turns 0, 45, 90 and
+   135° and scores them by the area the slicer would flag as overhanging, summed over all
+   layers, then the worst layer, then height. It lists the best turn of each up axis (and the
+   current one), with whether the footprint fits the `[limits]` work volume; **Apply** sets it.
+   With flat layers a turn never changes an overhang: it only decides the fit. Nothing changes
+   until you apply a row.
 4. **Read the Problems tab.** The slicer's findings are listed first, tagged SLICE, each
    pointing at the first layer it affects:
    - *overhangs the layer below*: model area with nothing underneath to weld onto;

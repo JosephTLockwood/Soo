@@ -838,7 +838,7 @@ def slice_plate(plate: Plate) -> tuple[list[Layer], list[Finding], dict[str, Any
             islands = _islands(region_paths)
             below = prev.get(part.id)
             if below is not None and region_paths:
-                over = _open_area(_bool(region_paths, _offset(below, reach), pyclipper.CT_DIFFERENCE))
+                over = _unsupported_mm2(region_paths, below, reach)
                 if over > 0.25 * st.bead_width_mm ** 2:
                     findings.append(Finding("SLICE_OVERHANG", Severity.WARNING, i, part.name, over,
                                             f"Layers {{layers}}: up to {{value:.0f}} mm2 overhangs the layer below by "
@@ -855,6 +855,90 @@ def slice_plate(plate: Plate) -> tuple[list[Layer], list[Finding], dict[str, Any
                                 f"The model is {height:.2f} mm tall; {n_layers} layers of {h:g} mm build "
                                 "{value:.2f} mm" + " (layers {layers})"))
     return layers, findings, stats
+
+
+def _unsupported_mm2(region, below, reach_mm: float) -> float:
+    """Area of `region` further than reach_mm outside `below` (the layer under it): what
+    SLICE_OVERHANG reports. Slivers thinner than SLIVER_MM don't count."""
+    return _open_area(_bool(region, _offset(below, reach_mm), pyclipper.CT_DIFFERENCE))
+
+
+# --- orientation suggestion ---------------------------------------------------------------
+
+SUGGEST_TURNS_DEG = (0.0, 45.0, 90.0, 135.0)
+
+
+def overhang_profile(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> list[float]:
+    """Unsupported area per layer (mm2) of placed vertices v (bottom at Z 0), measured as
+    slice_plate measures it; layers under the SLICE_OVERHANG threshold count as 0. The first
+    layer sits on the table and is supported."""
+    h = st.layer_height_mm
+    n = max(1, int(round(float(v[:, 2].max()) / h)))
+    if n > MAX_LAYERS:
+        raise SliceError(f"{n} layers of {h:g} mm; the limit is {MAX_LAYERS}")
+    reach = h * math.tan(math.radians(st.max_overhang_deg))
+    floor = 0.25 * st.bead_width_mm ** 2
+    out: list[float] = []
+    below = None
+    fz = v[:, 2][f]
+    fz_range = (fz.min(axis=1), fz.max(axis=1))
+    for i in range(n):
+        loops, _ = section(v, f, (i + 0.5) * h, fz_range)
+        region = _bool([_to_int(lp) for lp in loops], None, pyclipper.CT_UNION)
+        over = _unsupported_mm2(region, below, reach) if below is not None and region else 0.0
+        out.append(over if over > floor else 0.0)
+        below = region
+    return out
+
+
+def suggest_orientation(part: Part, st: SliceSettings,
+                        volume: tuple[tuple[float, ...], tuple[float, ...]] | None = None) -> list[dict[str, Any]]:
+    """Every up axis x SUGGEST_TURNS_DEG for `part`, best first. Nothing is applied here.
+
+    Score: unsupported area summed over all layers (what SLICE_OVERHANG flags), then the
+    worst layer, then height (fewer layers). With planar layers and a vertical build
+    direction a turn about the vertical cannot change any overhang; turns only decide
+    whether the footprint fits `volume` ((min xyz, max xyz) in the G-code frame: the
+    [limits] work volume) and break ties (the part's current turn, then the smaller
+    footprint). A candidate that does not fit ranks below every one that does."""
+    st.validate()
+    out: list[dict[str, Any]] = []
+    for up in UP_AXES:
+        v0 = replace(part, up=up, rotate_deg=0.0).placed()
+        height = float(v0[:, 2].max())
+        try:
+            prof = overhang_profile(v0, part.mesh.faces, st)
+        except SliceError as exc:
+            out.append({"up": up, "rotate_deg": 0.0, "error": str(exc), "height_mm": round(height, 3)})
+            continue
+        total, worst = float(sum(prof)), float(max(prof))
+        flagged = [i + 1 for i, a in enumerate(prof) if a > 0]
+        mine = part.rotate_deg % 360.0
+        turns = SUGGEST_TURNS_DEG if up != part.up or mine in SUGGEST_TURNS_DEG else (*SUGGEST_TURNS_DEG, mine)
+        for turn in turns:
+            x0, y0, x1, y1, _ = replace(part, up=up, rotate_deg=turn).footprint()
+            fits = None
+            if volume is not None:
+                lo, hi = volume
+                fits = bool(lo[0] <= x0 and x1 <= hi[0] and lo[1] <= y0 and y1 <= hi[1] and height <= hi[2])
+            out.append({
+                "up": up, "rotate_deg": turn, "unsupported_mm2": round(total, 1), "worst_layer_mm2": round(worst, 1),
+                "overhang_layers": len(flagged), "first_overhang_layer": flagged[0] if flagged else None,
+                "height_mm": round(height, 3), "layers": len(prof),
+                "footprint_mm": [round(x1 - x0, 1), round(y1 - y0, 1)], "fits": fits,
+                "current": up == part.up and turn == mine,
+            })
+
+    def key(c: dict[str, Any]):
+        if "error" in c:
+            return (2, math.inf, math.inf, math.inf, 1, math.inf)
+        return (0 if c["fits"] is not False else 1, round(c["unsupported_mm2"]), round(c["worst_layer_mm2"]),
+                round(c["height_mm"], 1), 0 if c["current"] else 1, c["footprint_mm"][0] * c["footprint_mm"][1])
+
+    out.sort(key=key)
+    for rank, c in enumerate(out, start=1):
+        c["rank"] = rank
+    return out
 
 
 def _order(layers: list[Layer]) -> None:

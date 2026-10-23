@@ -163,6 +163,32 @@ export interface PlatePart {
   notes: string[];
 }
 
+/** One up axis + turn scored by slicer.suggest_orientation (best first). */
+export interface OrientationCandidate {
+  up: UpAxis;
+  rotate_deg: number;
+  rank: number;
+  /** summed over every layer the slicer would flag SLICE_OVERHANG; absent with `error` */
+  unsupported_mm2?: number;
+  worst_layer_mm2?: number;
+  overhang_layers?: number;
+  first_overhang_layer?: number | null;
+  height_mm: number;
+  layers?: number;
+  footprint_mm?: [number, number];
+  /** null: no [limits] work volume to check against */
+  fits?: boolean | null;
+  current?: boolean;
+  error?: string;
+}
+
+export interface OrientationSuggestion {
+  part_id: string;
+  candidates: OrientationCandidate[];
+  volume_checked: boolean;
+  max_overhang_deg: number;
+}
+
 export type PartUpdate = Partial<Pick<PlatePart, "up" | "rotate_deg" | "x_mm" | "y_mm">>;
 
 /** Parts dropped in as STEP/STL; the program is the G-code the slicer made from them. */

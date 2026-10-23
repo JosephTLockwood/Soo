@@ -1,8 +1,9 @@
-import { Box, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { Box, ChevronRight, Compass, Plus, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import type { PlatePart, PlateView, SliceSettings, UpAxis } from "@/api/types";
+import type { OrientationSuggestion, PlatePart, PlateView, SliceSettings, UpAxis } from "@/api/types";
 import { cn } from "@/lib/cn";
-import { addPart, putPart, putSliceSettings, removePart } from "@/store/app";
+import { suggestionRows, unsupportedText } from "@/lib/orientation";
+import { addPart, putPart, putSliceSettings, removePart, suggestOrientation } from "@/store/app";
 import { Button, IconButton } from "@/components/ui/button";
 import { Field, Input, Select, Switch } from "@/components/ui/controls";
 import { Tooltip } from "@/components/ui/tooltip";
@@ -60,6 +61,63 @@ function size(p: PlatePart) {
   return p.size_mm.map((v) => v.toFixed(0)).join(" × ") + " mm";
 }
 
+/** "Suggest orientation": every up axis and a few turns scored by unsupported area; one click applies. */
+function OrientationSuggest({ part, upAxes }: { part: PlatePart; upAxes: UpAxis[] }) {
+  const [result, setResult] = useState<OrientationSuggestion | null>(null);
+  const [running, setRunning] = useState(false);
+  // a changed part (or new settings) makes the scores stale
+  useEffect(() => setResult(null), [part.id, part.up, part.rotate_deg, part.sha256]);
+  const run = async () => {
+    setRunning(true);
+    try {
+      setResult(await suggestOrientation(part.id));
+    } finally {
+      setRunning(false);
+    }
+  };
+  if (!upAxes.length) return null;
+  const rows = result ? suggestionRows(result.candidates) : [];
+  return (
+    <div className="space-y-1.5">
+      <Button size="sm" variant="ghost" className="h-6 px-2" disabled={running} onClick={() => void run()}>
+        <Compass />
+        {running ? "Scoring…" : result ? "Score again" : "Suggest orientation"}
+      </Button>
+      {result && (
+        <>
+          <ul className="space-y-1" aria-label="Orientation candidates">
+            {rows.map((c) => (
+              <li key={`${c.up}@${c.rotate_deg}`} className="flex items-center gap-2 rounded border border-line bg-raised/60 px-2 py-1">
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline gap-1.5">
+                    <span className="font-mono text-xs text-fg">
+                      {UP_LABEL[c.up]} · {c.rotate_deg}°
+                    </span>
+                    {c.current && <span className="text-2xs text-faint">current</span>}
+                    {c.fits === false && <span className="text-2xs text-warn">does not fit the work volume</span>}
+                  </div>
+                  <div className={cn("text-2xs tnum", c.unsupported_mm2 ? "text-warn" : "text-good")}>
+                    {unsupportedText(c)} · {c.height_mm.toFixed(0)} mm tall
+                  </div>
+                </div>
+                {!c.current && (
+                  <Button size="sm" variant="ghost" className="h-6 shrink-0 px-2" onClick={() => void putPart(part.id, { up: c.up, rotate_deg: c.rotate_deg })}>
+                    Apply
+                  </Button>
+                )}
+              </li>
+            ))}
+          </ul>
+          <p className="text-2xs leading-snug text-faint">
+            Scored with planar layers and a vertical torch at {result.max_overhang_deg}° max overhang. Turning about the vertical does not
+            change overhang; it decides the fit{result.volume_checked ? " in the [limits] work volume" : " (no [limits] to check against)"}.
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 function PartRow({ part, upAxes, only }: { part: PlatePart; upAxes: UpAxis[]; only: boolean }) {
   const [open, setOpen] = useState(only);
   return (
@@ -97,6 +155,7 @@ function PartRow({ part, upAxes, only }: { part: PlatePart; upAxes: UpAxis[]; on
             <NumberField label="Centre X" unit="mm" value={part.x_mm} onCommit={(v) => void putPart(part.id, { x_mm: v })} />
             <NumberField label="Centre Y" unit="mm" value={part.y_mm} onCommit={(v) => void putPart(part.id, { y_mm: v })} />
           </div>
+          <OrientationSuggest part={part} upAxes={upAxes} />
           <p className="text-2xs leading-snug text-faint">
             The part sits on Z 0 with its footprint centred at X, Y in the G-code frame (0, 0 is the work origin).
           </p>

@@ -7,6 +7,7 @@ import type {
   PackImportResult,
   PackKind,
   PackList,
+  OrientationSuggestion,
   PartUpdate,
   RobotEntry,
   RobotList,
@@ -189,6 +190,8 @@ export function createApi(t: Transport) {
       t.request<SessionView>("POST", `/api/model/import?name=${encodeURIComponent(name)}&mode=${mode}`, new RawBody(bytes)),
     putSliceSettings: (update: Partial<SliceSettings>) => t.request<SessionView>("PUT", "/api/plate/settings", update),
     putPart: (id: string, update: PartUpdate) => t.request<SessionView>("PUT", `/api/plate/parts/${encodeURIComponent(id)}`, update),
+    suggestOrientation: (id: string) =>
+      t.request<OrientationSuggestion>("POST", `/api/plate/parts/${encodeURIComponent(id)}/suggest-orientation`),
     removePart: (id: string) => t.request<SessionView>("DELETE", `/api/plate/parts/${encodeURIComponent(id)}`),
   };
 }

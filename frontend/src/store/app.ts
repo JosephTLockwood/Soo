@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { ApiError, type Api, type ModelMode } from "@/api/client";
-import type { Diagnostic, DialogKind, PartUpdate, ProgramView, SectionUpdate, SessionView, SettingsUpdate, SliceSettings } from "@/api/types";
+import type { Diagnostic, DialogKind, OrientationSuggestion, PartUpdate, ProgramView, SectionUpdate, SessionView, SettingsUpdate, SliceSettings } from "@/api/types";
 import { effectiveLayers, movesByLine } from "@/lib/geometry";
 import { buildTraceIndex, type TraceIndex } from "@/lib/trace";
 import { buildRobotIndex, type RobotIndex } from "@/lib/robot";
@@ -353,6 +353,16 @@ async function plateEdit(fn: () => Promise<SessionView>) {
 export const putSliceSettings = (update: Partial<SliceSettings>) => plateEdit(() => api().putSliceSettings(update));
 export const putPart = (id: string, update: PartUpdate) => plateEdit(() => api().putPart(id, update));
 export const removePart = (id: string) => plateEdit(() => api().removePart(id));
+
+/** Ranked up axis / turn candidates for a part; nothing is applied (that is putPart). */
+export async function suggestOrientation(id: string): Promise<OrientationSuggestion | null> {
+  try {
+    return await withBusy("Scoring orientations…", () => api().suggestOrientation(id));
+  } catch (e) {
+    reportError(e, "Could not score orientations");
+    return null;
+  }
+}
 
 /** Add a part next to the ones on the plate (file dialog). */
 export async function addPart() {
