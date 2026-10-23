@@ -1,5 +1,5 @@
-import { CheckCircle2, FolderInput, Info, OctagonX, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { Boxes, CheckCircle2, FilePlus2, FolderInput, Info, OctagonX, Replace, X } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 import { dismissToast, useApp } from "@/store/app";
 import { Button } from "@/components/ui/button";
@@ -79,14 +79,113 @@ export function Toasts() {
   );
 }
 
-export function DropOverlay({ active }: { active: boolean }) {
+export type DropTargets = "open" | "replace" | "add-replace";
+
+function DropTarget({ active, icon, title, detail }: { active: boolean; icon: ReactNode; title: string; detail: string }) {
+  return (
+    <div
+      className={cn(
+        "flex min-w-0 flex-1 flex-col items-center justify-center rounded-2xl border-2 border-dashed px-10 py-12 text-center transition-colors",
+        active ? "border-accent bg-accent/10 shadow-pop" : "border-line-strong bg-panel/70",
+      )}
+    >
+      <div
+        className={cn(
+          "mb-3 flex size-11 items-center justify-center rounded-xl border",
+          active ? "border-accent/50 bg-accent/15 text-accent" : "border-line bg-raised text-muted",
+        )}
+      >
+        {icon}
+      </div>
+      <div className={cn("text-lg font-semibold", active ? "text-fg" : "text-muted")}>{title}</div>
+      <div className="mt-1 max-w-[340px] text-sm text-muted">{detail}</div>
+    </div>
+  );
+}
+
+/** Shown while files are dragged over the window. The drop itself is handled in App (useFileDrop). */
+export function DropOverlay({
+  active,
+  zone,
+  targets,
+  current,
+}: {
+  active: boolean;
+  zone: "add" | "replace";
+  targets: DropTargets;
+  current: string | null;
+}) {
   if (!active) return null;
   return (
-    <div className="pointer-events-none fixed inset-0 z-[90] flex animate-fade-in items-center justify-center bg-bg/80">
-      <div className="rounded-2xl border-2 border-dashed border-accent bg-panel/90 px-12 py-10 text-center shadow-pop">
-        <div className="text-lg font-semibold text-fg">Drop to open G-code</div>
-        <div className="mt-1 text-sm text-muted">The file is read locally and sent to the converter</div>
-      </div>
+    <div className="pointer-events-none fixed inset-0 z-[90] flex animate-fade-in items-center justify-center gap-4 bg-bg/85 p-10">
+      {targets === "open" ? (
+        <div className="flex w-full max-w-[640px]">
+          <DropTarget
+            active
+            icon={<FilePlus2 className="size-5" />}
+            title="Drop to open"
+            detail="G-code (.gcode, .nc, .txt), or a part to slice (.step, .stp, .stl)"
+          />
+        </div>
+      ) : (
+        <div className={cn("flex h-full max-h-[420px] w-full gap-4", targets === "replace" && "max-w-[640px]")}>
+          {targets === "add-replace" && (
+            <DropTarget
+              active={zone === "add"}
+              icon={<Boxes className="size-5" />}
+              title="Add to plate"
+              detail="Slice this part together with the parts already loaded. STEP or STL only."
+            />
+          )}
+          <DropTarget
+            active={zone === "replace"}
+            icon={<Replace className="size-5" />}
+            title="Replace"
+            detail={current ? `Close ${current} and open the dropped file instead` : "Open the dropped file instead"}
+          />
+        </div>
+      )}
     </div>
+  );
+}
+
+/** Opening a part (Open… button) while parts are on the plate: add it or start over. */
+export function PlateChoiceDialog() {
+  const c = useApp((s) => s.plateChoice);
+  const parts = useApp((s) => s.session?.plate?.parts);
+  if (!c) return null;
+  const names = (parts ?? []).map((p) => p.name);
+  return (
+    <Dialog open onOpenChange={(o) => !o && c.resolve(null)}>
+      <DialogContent
+        title={`Open ${c.name}`}
+        description={`On the plate now: ${names.join(", ")}`}
+        icon={
+          <div className="flex size-9 items-center justify-center rounded-lg border border-line-strong bg-raised">
+            <Boxes className="size-[18px] text-muted" />
+          </div>
+        }
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => c.resolve(null)}>
+              Cancel
+            </Button>
+            <Button variant="secondary" onClick={() => c.resolve("replace")}>
+              <Replace />
+              Replace
+            </Button>
+            <Button variant="primary" autoFocus onClick={() => c.resolve("add")}>
+              <Boxes />
+              Add to plate
+            </Button>
+          </>
+        }
+      >
+        <p className="text-sm text-muted">
+          <span className="font-medium text-fg">Add to plate</span> slices it together with the parts already loaded, placed beside
+          them. <span className="font-medium text-fg">Replace</span> starts a new plate with only this part.
+        </p>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -235,3 +235,18 @@
 ::-webkit-scrollbar-corner {
   background: transparent;
 }
+
+/* Soo Locks loader (components/LockLoader.tsx): the water surface drifts */
+@keyframes lock-ripple {
+  to {
+    stroke-dashoffset: -34;
+  }
+}
+.lock-ripple {
+  animation: lock-ripple 1.6s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lock-ripple {
+    animation: none;
+  }
+}

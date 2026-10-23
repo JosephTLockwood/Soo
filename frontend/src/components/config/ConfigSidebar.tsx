@@ -15,6 +15,7 @@ import { RobotPickerDialog, useRobotSource } from "./RobotPicker";
 import { TorchPickerDialog, useTorchSource } from "./TorchPicker";
 import { parseNumber } from "./schema";
 import { SectionCard } from "./SectionCard";
+import { PlatePanel } from "./PlatePanel";
 
 function SettingsCard({ config, open, onToggle }: { config: ConfigView; open: boolean; onToggle: () => void }) {
   const errors = useApp((s) => s.settingsErrors);
@@ -123,16 +124,16 @@ function SettingsCard({ config, open, onToggle }: { config: ConfigView; open: bo
   );
 }
 
-type Group = "robot" | "cell";
+type Group = "plate" | "robot" | "cell";
 const GROUPS_KEY = "arc3d.sidebarGroups";
 
-/** Which sidebar groups are open; remembered per viewer. Both open by default. */
+/** Which sidebar groups are open; remembered per viewer. All open by default. */
 function useGroups() {
   const [open, setOpen] = useState<Record<Group, boolean>>(() => {
     try {
-      return { robot: true, cell: true, ...JSON.parse(localStorage.getItem(GROUPS_KEY) ?? "{}") };
+      return { plate: true, robot: true, cell: true, ...JSON.parse(localStorage.getItem(GROUPS_KEY) ?? "{}") };
     } catch {
-      return { robot: true, cell: true };
+      return { plate: true, robot: true, cell: true };
     }
   });
   const toggle = (g: Group) =>
@@ -218,6 +219,7 @@ function RobotGroup({ program, config, open, onToggle }: { program: ProgramView 
 
 export function ConfigSidebar() {
   const config = useApp((s) => s.session?.config);
+  const plate = useApp((s) => s.session?.plate ?? null);
   const mock = useApp((s) => s.mock);
   const program = useProgram();
   const [open, setOpen] = useState<Set<string>>(new Set());
@@ -233,6 +235,7 @@ export function ConfigSidebar() {
   const name = configLabel(config.path);
   return (
     <aside className="flex shrink-0 flex-col border-r border-line bg-panel" style={{ width: "var(--sidebar-w)" }} aria-label="Robot and cell configuration">
+      {plate && <PlatePanel plate={plate} open={groups.plate} onToggle={() => toggleGroup("plate")} />}
       <RobotGroup program={program} config={config} open={groups.robot} onToggle={() => toggleGroup("robot")} />
       <div className={cn("shrink-0 space-y-3 px-4 pt-3.5", groups.cell ? "border-b border-line pb-4" : "pb-3")}>
         <div className="flex items-start gap-2">

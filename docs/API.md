@@ -151,6 +151,10 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 | GET | /api/config/toml | – | `{text}` |
 | POST | /api/program/open | `{path}` | `SessionView` |
 | POST | /api/program/text | `{name, text}` | `SessionView` |
+| POST | /api/model/import | JSON `{path, mode?}` **or** the raw STEP/STL bytes with `?name=&mode=` | `SessionView`; see "Parts from CAD" |
+| PUT | /api/plate/settings | `Partial<SliceSettings>` | `SessionView` (re-sliced) |
+| PUT | /api/plate/parts/{id} | `{up?, rotate_deg?, x_mm?, y_mm?}` | `SessionView` (re-sliced) |
+| DELETE | /api/plate/parts/{id} | – | `SessionView`; the last part removed clears the program |
 | POST | /api/export | `{mode:"mock"\|"production", out_dir, name?}` | `{status:"written", out_dir, files: string[], report}` |
 | POST | /api/dialog | `{kind:"open_gcode"\|"open_config"\|"save_config"\|"choose_folder"\|"open_pack"}` | `{path: string \| null}` (null = cancelled) |
 | POST | /api/reveal | `{path}` | `{}` (opens Explorer) |
@@ -317,6 +321,40 @@ carry `torch_capsules` (list of {name, a: Vec3, b: Vec3, radius} in the flange f
 robot check instead of the flange→TCP centre line. `ProgramView.robot.model.torch_mesh_url` is the
 torch mesh (flange frame) or null; meshes are served without a token under `/torch-assets/<id>/`,
 with the same path rules as `/robot-assets`.
+
+## Parts from CAD (v1.4 addition)
+
+A STEP / STP / STL part can be opened instead of G-code. The back end slices it
+(`arc3d_krl/slicer.py`) into planar layers and the **program becomes the G-code it wrote**
+(`name` = `<part stem>.gcode`, `path` = null); everything else (checks, KRL, export) is the same.
+
+- `POST /api/model/import`: `mode` `"replace"` (default) starts a new plate with the part;
+  `"add"` puts it beside the parts already there. JSON `{path}` is the desktop path (from the
+  `open_gcode` dialog, which also lists part files); otherwise the body is the file's bytes
+  (`application/octet-stream`, at most 200 MB). 422 with a reason for a file that can't be read
+  or sliced; the session is unchanged. STEP files are read by gmsh/OpenCASCADE in a child
+  process with a 180 s limit. `POST /api/program/open` with a model path opens it as `replace`.
+- Loading G-code (`/api/program/*`) clears the plate.
+- `SessionView.plate` is null unless the program was sliced:
+
+```ts
+type UpAxis = "+Z" | "-Z" | "+Y" | "-Y" | "+X" | "-X";
+interface SliceSettings { layer_height_mm; bead_width_mm; step_over_mm; perimeters: number /* int */;
+  infill: boolean; infill_angle_deg; weld_feed_mm_min; max_overhang_deg; seam_step_deg }
+interface PlatePart { id: string; name: string; sha256: string; up: UpAxis; rotate_deg: number;
+  x_mm: number; y_mm: number;            // footprint centre in the G-code frame; bottom at Z 0
+  size_mm: Vec3; triangles: number; bodies: number; notes: string[] }   // notes: unit / mesh repairs
+interface PlateView { settings: SliceSettings; parts: PlatePart[]; up_axes: UpAxis[];
+  stats: { layers; height_mm; printed_height_mm; beads; weld_length_mm } }
+```
+
+- What the slicer found is in `program.diagnostics` with `stage: "slice"` (listed first), codes
+  `SLICE_OVERHANG`, `SLICE_NOT_DEPOSITED`, `SLICE_THIN_WALL`, `SLICE_OPEN_SECTION`, `SLICE_MODEL`,
+  `SLICE_HEIGHT`; `line` is the layer's comment line in the generated G-code. Slicer findings are
+  warnings or info: a plate that can't be sliced at all is a 422, not a program.
+- `PUT /api/plate/settings` remembers the settings in `settings.json` for the next plate.
+- Export of a sliced program also writes `<name>_source.gcode` (byte-identical, so its sha256 is the
+  KRL header's) and adds `report.slicer = {parts, settings, stats, diagnostics}`.
 
 ## Packs (v1.3 addition)
 

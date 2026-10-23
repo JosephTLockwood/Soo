@@ -3,7 +3,8 @@
 export type Vec3 = [number, number, number];
 export type Status = "unknown" | "mock" | "verified";
 export type Severity = "error" | "warning" | "info";
-export type Stage = "config" | "gcode" | "plan" | "robot";
+/** "slice": what the slicer found when the program was made from a STEP/STL part */
+export type Stage = "config" | "gcode" | "plan" | "robot" | "slice";
 
 export interface Diagnostic {
   severity: Severity;
@@ -132,9 +133,51 @@ export interface ProgramView {
   robot?: RobotView;
 }
 
+export type UpAxis = "+Z" | "-Z" | "+Y" | "-Y" | "+X" | "-X";
+
+export interface SliceSettings {
+  layer_height_mm: number;
+  bead_width_mm: number;
+  /** centre-to-centre distance of neighbouring beads in one layer */
+  step_over_mm: number;
+  perimeters: number;
+  infill: boolean;
+  infill_angle_deg: number;
+  weld_feed_mm_min: number;
+  max_overhang_deg: number;
+  seam_step_deg: number;
+}
+
+export interface PlatePart {
+  id: string;
+  name: string;
+  sha256: string;
+  up: UpAxis;
+  rotate_deg: number;
+  /** footprint centre in the G-code frame */
+  x_mm: number;
+  y_mm: number;
+  size_mm: Vec3;
+  triangles: number;
+  bodies: number;
+  notes: string[];
+}
+
+export type PartUpdate = Partial<Pick<PlatePart, "up" | "rotate_deg" | "x_mm" | "y_mm">>;
+
+/** Parts dropped in as STEP/STL; the program is the G-code the slicer made from them. */
+export interface PlateView {
+  settings: SliceSettings;
+  parts: PlatePart[];
+  stats: { layers: number; height_mm: number; printed_height_mm: number; beads: number; weld_length_mm: number };
+  up_axes: UpAxis[];
+}
+
 export interface SessionView {
   config: ConfigView;
   program: ProgramView | null;
+  /** null unless the program was sliced from parts */
+  plate?: PlateView | null;
   /** the robot at HOME in its cell, for the 3D view before a program loads; null without [robot], [base], [work_frame] */
   robot_preview?: RobotPreview | null;
 }

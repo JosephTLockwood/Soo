@@ -7,11 +7,11 @@ name = "arc3d-krl"
 version = "0.2.0"
 description = "Offline NX G-code to KUKA KRL converter for the ARC3D WAAM cell"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26"]
+dependencies = ["numpy>=1.26", "pyclipper>=1.3"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
-app = ["fastapi>=0.115", "uvicorn>=0.30", "pywebview>=5"]
+app = ["fastapi>=0.115", "uvicorn>=0.30", "pywebview>=5", "gmsh>=4.13"]  # gmsh: STEP import
 
 [project.scripts]
 arc3d-krl = "arc3d_krl.cli:main"

@@ -1,0 +1,325 @@
+"""Slicer: STEP/STL part -> planar WAAM layers -> G-code the converter reads (slicer.py)."""
+
+import math
+import re
+import struct
+from pathlib import Path
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from arc3d_krl import slicer
+from arc3d_krl.analysis import analyze
+from arc3d_krl.app.server import create_app
+from arc3d_krl.app.session import Session
+from arc3d_krl.config import load_config
+
+from conftest import MOCK_CONFIG, SQUARE
+
+TOKEN = "test-token"
+H = {"X-Arc3d-Token": TOKEN}
+
+
+# --- test models -----------------------------------------------------------------------
+
+
+def box_tris(x0, y0, z0, x1, y1, z1):
+    """12 outward triangles of an axis-aligned box."""
+    c = np.array([[x, y, z] for z in (z0, z1) for y in (y0, y1) for x in (x0, x1)], dtype=float)
+    quads = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    return [t for a, b, cc, d in quads for t in ((c[a], c[b], c[cc]), (c[a], c[cc], c[d]))]
+
+
+def tube_tris(r_out, r_in, h, n=48, r_out_top=None, r_in_top=None):
+    """A ring-section tube (or, with top radii, a cone shell), outward triangles."""
+    rt_o = r_out if r_out_top is None else r_out_top
+    rt_i = r_in if r_in_top is None else r_in_top
+    tris = []
+    for k in range(n):
+        a0, a1 = 2 * math.pi * k / n, 2 * math.pi * (k + 1) / n
+
+        def p(r, a, z):
+            return np.array([r * math.cos(a), r * math.sin(a), z])
+
+        ob0, ob1, ot0, ot1 = p(r_out, a0, 0), p(r_out, a1, 0), p(rt_o, a0, h), p(rt_o, a1, h)
+        ib0, ib1, it0, it1 = p(r_in, a0, 0), p(r_in, a1, 0), p(rt_i, a0, h), p(rt_i, a1, h)
+        tris += [(ob0, ob1, ot1), (ob0, ot1, ot0)]  # outside wall
+        tris += [(ib0, it1, ib1), (ib0, it0, it1)]  # inside wall, facing the axis
+        tris += [(ot0, ot1, it1), (ot0, it1, it0)]  # top
+        tris += [(ob0, ib1, ob1), (ob0, ib0, ib1)]  # bottom
+    return tris
+
+
+def stl_binary(tris) -> bytes:
+    out = bytearray(80) + struct.pack("<I", len(tris))
+    for t in tris:
+        out += struct.pack("<3f", 0, 0, 0) + b"".join(struct.pack("<3f", *v) for v in t) + b"\0\0"
+    return bytes(out)
+
+
+def stl_ascii(tris) -> bytes:
+    lines = ["solid t"]
+    for t in tris:
+        lines += ["facet normal 0 0 0", "outer loop", *[f"vertex {v[0]} {v[1]} {v[2]}" for v in t],
+                  "endloop", "endfacet"]
+    return ("\n".join(lines + ["endsolid t"]) + "\n").encode()
+
+
+BOX = stl_binary(box_tris(0, 0, 0, 60, 40, 10))
+
+
+def sliced(data: bytes, name="part.stl", **settings) -> slicer.SliceResult:
+    plate = slicer.Plate(slicer.SliceSettings().updated(settings) if settings else slicer.SliceSettings())
+    plate.add(name, data)
+    return slicer.run(plate)
+
+
+def codes(result) -> set[str]:
+    return {d.code for d in result.diagnostics}
+
+
+def g1_points(text):
+    return [(float(m[1]), float(m[2])) for m in re.finditer(r"^G1 X(\S+) Y(\S+)", text, re.MULTILINE)]
+
+
+# --- reading models --------------------------------------------------------------------
+
+
+def test_binary_and_ascii_stl_read_the_same_closed_box():
+    a = slicer.load_model("a.stl", BOX)
+    b = slicer.load_model("b.stl", stl_ascii(box_tris(0, 0, 0, 60, 40, 10)))
+    for m in (a, b):
+        assert len(m.vertices) == 8 and len(m.faces) == 12 and m.bodies == 1
+        assert np.allclose(m.bounds()[1] - m.bounds()[0], [60, 40, 10])
+        assert m.notes == ("STL files have no unit: read as mm",)
+
+
+def test_inside_out_mesh_is_turned_outward():
+    flipped = stl_binary([t[::-1] for t in box_tris(0, 0, 0, 60, 40, 10)])
+    assert sliced(flipped).text.split("\n")[5:] == sliced(BOX).text.split("\n")[5:]
+
+
+@pytest.mark.parametrize("data, why", [
+    (b"", "empty"),
+    (b"hello world, no triangles here", "not a valid STL"),
+    (stl_binary(box_tris(0, 0, 0, 6000, 10, 10)), "nothing over 5 m"),
+])
+def test_bad_stl_is_refused_with_a_reason(data, why):
+    with pytest.raises(slicer.SliceError, match=why):
+        slicer.load_model("x.stl", data)
+
+
+def test_only_model_suffixes_and_real_step_headers():
+    with pytest.raises(slicer.SliceError, match="not a model file"):
+        slicer.load_model("x.gcode", BOX)
+    with pytest.raises(slicer.SliceError, match="not a STEP file"):
+        slicer.load_model("x.step", b"solid nonsense")
+
+
+def test_open_mesh_is_reported():
+    r = sliced(stl_binary(box_tris(0, 0, 0, 60, 40, 10)[:-2]))  # one side missing
+    notes = [d.message for d in r.diagnostics if d.code == "SLICE_MODEL"]
+    assert any("not closed" in n for n in notes)
+
+
+# --- slicing ---------------------------------------------------------------------------
+
+
+def test_box_slices_into_layers_the_converter_accepts():
+    r = sliced(BOX)
+    assert r.name == "part.gcode"
+    assert r.stats["layers"] == 5 and r.stats["printed_height_mm"] == 10
+    text = r.text
+    assert text.count("M100") == text.count("M101") == r.stats["beads"]
+    zs = sorted({float(z) for z in re.findall(r"^G1 Z(\S+) F", text, re.MULTILINE)})
+    assert zs == [2, 4, 6, 8, 10]
+    # Every bead centre stays half a bead inside the part, which is centred on the origin.
+    pts = np.array(g1_points(text))
+    assert (np.abs(pts[:, 0]) <= 30 - 3 + 0.01).all() and (np.abs(pts[:, 1]) <= 20 - 3 + 0.01).all()
+    view = analyze(text, load_config(MOCK_CONFIG), None, r.name, None)
+    assert view["ok"], [d for d in view["diagnostics"] if d["severity"] == "error"]
+    assert not {"SLICE_NOT_DEPOSITED", "SLICE_OVERHANG"} & codes(r)
+
+
+def test_settings_change_the_toolpath():
+    plain = sliced(BOX)
+    no_infill = sliced(BOX, infill=False, perimeters=2)
+    assert no_infill.stats["beads"] == 10  # two closed loops a layer
+    assert no_infill.stats["weld_length_mm"] < plain.stats["weld_length_mm"]
+    assert "F300" in sliced(BOX, weld_feed_mm_min=300).text
+
+
+def test_seams_move_round_the_part():
+    r = sliced(BOX, infill=False)
+    starts = re.findall(r"^G0 X(\S+) Y(\S+)", r.text, re.MULTILINE)
+    assert len(set(starts)) > 2  # not every layer starts at the same corner
+
+
+def test_thin_tube_wall_is_one_centre_line_bead():
+    r = sliced(stl_binary(tube_tris(42, 38, 20)))  # 4 mm wall, 6 mm bead
+    assert "SLICE_THIN_WALL" in codes(r)
+    assert r.stats["beads"] == 10  # one loop a layer
+    radii = np.hypot(*np.array(g1_points(r.text)).T)
+    assert np.allclose(radii, 40, atol=0.5)
+
+
+def test_overhang_is_flagged_at_its_layers():
+    # A cone shell that flares out 45 deg: nothing below the outer edge to weld onto.
+    r = sliced(stl_binary(tube_tris(30, 20, 20, r_out_top=50, r_in_top=40)))
+    d = next(d for d in r.diagnostics if d.code == "SLICE_OVERHANG")
+    assert d.severity.value == "warning" and d.source is not None
+    assert d.source.text.startswith("; layer 2 of 10")
+
+
+def test_features_too_small_are_reported_not_dropped_silently():
+    r = sliced(stl_binary(box_tris(0, 0, 0, 60, 40, 4) + box_tris(100, 0, 0, 102, 2, 4)))
+    assert "SLICE_NOT_DEPOSITED" in codes(r)
+
+
+def test_settings_are_validated():
+    with pytest.raises(slicer.SliceError, match="step-over"):
+        slicer.SliceSettings().updated({"step_over_mm": 10})
+    with pytest.raises(slicer.SliceError, match="unknown"):
+        slicer.SliceSettings().updated({"speed": 1})
+    with pytest.raises(slicer.SliceError, match="whole number"):
+        slicer.SliceSettings().updated({"perimeters": 1.5})
+    with pytest.raises(slicer.SliceError, match="nothing would be deposited"):
+        slicer.SliceSettings().updated({"perimeters": 0, "infill": False})
+
+
+# --- the plate -------------------------------------------------------------------------
+
+
+def test_added_parts_sit_side_by_side_and_slice_together():
+    plate = slicer.Plate(slicer.SliceSettings())
+    a = plate.add("a.stl", BOX)
+    b = plate.add("b.stl", BOX)
+    assert a.footprint()[2] + slicer.PLACE_GAP_MM == pytest.approx(b.footprint()[0], abs=0.1)
+    r = slicer.run(plate)
+    assert r.name == "a_plus1.gcode"
+    assert r.stats["beads"] == 2 * sliced(BOX).stats["beads"]
+
+
+def test_up_axis_and_turn():
+    plate = slicer.Plate(slicer.SliceSettings())
+    p = plate.add("tall.stl", stl_binary(box_tris(0, 0, 0, 10, 20, 30)))
+    assert p.footprint()[4] == pytest.approx(30)
+    p.update({"up": "+Y"})
+    assert p.footprint()[4] == pytest.approx(20)
+    p.update({"up": "-X", "rotate_deg": 90, "x_mm": 100, "y_mm": -50})
+    x0, y0, x1, y1, h = p.footprint()
+    assert h == pytest.approx(10) and (x0 + x1) / 2 == pytest.approx(100) and (y0 + y1) / 2 == pytest.approx(-50)
+    with pytest.raises(slicer.SliceError):
+        p.update({"up": "Z"})
+
+
+# --- STEP (needs gmsh) -------------------------------------------------------------------
+
+
+@pytest.fixture(scope="module")
+def step_block(tmp_path_factory):
+    gmsh = pytest.importorskip("gmsh")
+    path = tmp_path_factory.mktemp("step") / "block.step"
+    gmsh.initialize(readConfigFiles=False, interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        box = gmsh.model.occ.addBox(0, 0, 0, 50, 30, 8)
+        hole = gmsh.model.occ.addCylinder(25, 15, -1, 0, 0, 10, 6)
+        gmsh.model.occ.cut([(3, box)], [(3, hole)])
+        gmsh.model.occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path.read_bytes()
+
+
+def test_step_is_read_in_mm_and_sliced(step_block):
+    m = slicer.load_model("block.step", step_block)
+    assert m.bodies == 1
+    assert np.allclose(m.bounds()[1] - m.bounds()[0], [50, 30, 8], atol=1e-6)
+    plate = slicer.Plate(slicer.SliceSettings())
+    plate.add_mesh("block.step", "0" * 64, m)
+    r = slicer.run(plate)
+    assert r.stats["layers"] == 4
+    radii = np.hypot(*np.array(g1_points(r.text)).T)
+    assert radii.min() >= 6 + 3 - 0.2  # the hole's perimeter keeps half a bead off its edge
+
+
+def test_broken_step_is_an_error_not_a_crash():
+    with pytest.raises(slicer.SliceError):
+        slicer.load_model("bad.step", b"ISO-10303-21;\nHEADER;\nthis is not step\n")
+
+
+# --- app -----------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def client():
+    return TestClient(create_app(Session(settings_path=None), TOKEN))
+
+
+def _drop(client, data=BOX, name="part.stl", mode="replace"):
+    return client.post(f"/api/model/import?name={name}&mode={mode}", content=data,
+                       headers={**H, "content-type": "application/octet-stream"})
+
+
+def test_dropping_a_model_makes_it_the_program(client):
+    r = _drop(client)
+    assert r.status_code == 200, r.text
+    s = r.json()
+    assert s["program"]["name"] == "part.gcode" and s["program"]["ok"]
+    assert s["plate"]["parts"][0]["name"] == "part.stl"
+    assert s["plate"]["parts"][0]["size_mm"] == pytest.approx([60, 40, 10])
+    assert s["plate"]["settings"]["bead_width_mm"] == 6.0  # the mock config's [process] bead
+    assert any(d["stage"] == "slice" for d in s["program"]["diagnostics"])
+
+
+def test_add_or_replace(client):
+    _drop(client, name="a.stl")
+    s = _drop(client, name="b.stl", mode="add").json()
+    assert [p["name"] for p in s["plate"]["parts"]] == ["a.stl", "b.stl"]
+    s = _drop(client, name="c.stl", mode="replace").json()
+    assert [p["name"] for p in s["plate"]["parts"]] == ["c.stl"]
+
+
+def test_plate_edits_reslice(client):
+    s = _drop(client).json()
+    pid = s["plate"]["parts"][0]["id"]
+    s = client.put("/api/plate/settings", json={"perimeters": 2, "infill": False}, headers=H).json()
+    assert s["plate"]["stats"]["beads"] == 10
+    s = client.put(f"/api/plate/parts/{pid}", json={"x_mm": 50}, headers=H).json()
+    assert s["plate"]["parts"][0]["x_mm"] == 50
+    bad = client.put("/api/plate/settings", json={"layer_height_mm": -1}, headers=H)
+    assert bad.status_code == 422 and "layer height" in bad.json()["detail"]
+    assert client.get("/api/session", headers=H).json()["plate"]["settings"]["perimeters"] == 2  # unchanged
+    s = client.delete(f"/api/plate/parts/{pid}", headers=H).json()
+    assert s["plate"] is None and s["program"] is None
+
+
+def test_bad_model_keeps_the_current_program(client):
+    _drop(client)
+    r = _drop(client, data=b"junk", name="x.stl", mode="add")
+    assert r.status_code == 422 and "STL" in r.json()["detail"]
+    assert len(client.get("/api/session", headers=H).json()["plate"]["parts"]) == 1
+
+
+def test_gcode_replaces_the_plate(client):
+    _drop(client)
+    s = client.post("/api/program/text", json={"name": "square.gcode", "text": SQUARE.read_text()}, headers=H).json()
+    assert s["plate"] is None and s["program"]["name"] == "square.gcode"
+
+
+def test_export_keeps_the_generated_gcode_and_slicer_record(client, tmp_path):
+    _drop(client)
+    r = client.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path)}, headers=H)
+    assert r.status_code == 200, r.text
+    out = tmp_path / "A3D_PART"
+    src = (out / "A3D_PART_source.gcode").read_text()
+    assert src.startswith("; Soo slicer")
+    assert r.json()["report"]["slicer"]["parts"][0]["name"] == "part.stl"
+    assert "Made from CAD by the Soo slicer" in (out / "A3D_PART_report.md").read_text()
+    # G-code from a file: no source copy
+    client.post("/api/program/text", json={"name": "part.gcode", "text": SQUARE.read_text()}, headers=H)
+    client.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path)}, headers=H)
+    assert not (out / "A3D_PART_source.gcode").exists()

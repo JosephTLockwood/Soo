@@ -12,11 +12,12 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import Body, FastAPI, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import __version__, packs, robots
+from .. import __version__, packs, robots, slicer
 from ..diagnostics import ConversionError
 from ..export import ExportBlocked, Mode, convert_text
 from .session import Session, SessionError, resource_root
@@ -235,6 +236,54 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         session.set_program(str(body.get("name") or "untitled.gcode"), text)
         return session.view()
 
+    # --- parts from CAD: STEP / STL sliced into G-code (slicer.py) ------------------------
+    @app.post("/api/model/import")
+    async def model_import(request: Request):
+        """JSON {path, mode} (desktop: a path from the "open_gcode" dialog), or the raw model
+        bytes as application/octet-stream with ?name=<file name>&mode=add|replace (drag and drop).
+        mode "add" puts the part on the plate next to the others; "replace" starts a new plate."""
+        if request.headers.get("content-type", "").split(";")[0].strip() == "application/json":
+            try:
+                body = await request.json()
+            except ValueError:
+                raise SessionError(422, "body is not valid JSON") from None
+            if not isinstance(body, dict):
+                raise SessionError(422, "body must be a JSON object")
+            await run_in_threadpool(session.open_model, str(_need(body, "path")), str(body.get("mode") or "replace"))
+            return session.view()
+        limit = slicer.MAX_MODEL_BYTES
+        declared = request.headers.get("content-length")
+        if declared and declared.isdigit() and int(declared) > limit:
+            raise SessionError(413, f"the model is larger than {limit / 1e6:.0f} MB")
+        chunks, size = [], 0
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > limit:
+                raise SessionError(413, f"the model is larger than {limit / 1e6:.0f} MB")
+            chunks.append(chunk)
+        data = b"".join(chunks)
+        if not data:
+            raise SessionError(422, "no model: send JSON {path} or the file's bytes")
+        name = request.query_params.get("name") or "part.step"
+        mode = request.query_params.get("mode") or "replace"
+        await run_in_threadpool(session.import_model, name, data, mode)
+        return session.view()
+
+    @app.put("/api/plate/settings")
+    def plate_settings(body: dict = Body(...)):
+        session.update_slice_settings(body)
+        return session.view()
+
+    @app.put("/api/plate/parts/{part_id}")
+    def plate_part(part_id: str, body: dict = Body(...)):
+        session.update_part(part_id, body)
+        return session.view()
+
+    @app.delete("/api/plate/parts/{part_id}")
+    def plate_part_remove(part_id: str):
+        session.remove_part(part_id)
+        return session.view()
+
     @app.post("/api/export")
     def export(body: dict = Body(...)):
         try:
@@ -253,6 +302,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
                     out_dir,
                     mode=mode,
                     name=body.get("name") or None,
+                    slicer=session.slicer_record(),
                 )
             except ExportBlocked as exc:
                 return JSONResponse(
@@ -282,7 +332,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
             raise SessionError(501, "file dialogs are only available in the desktop app")
         kind = body.get("kind")
         starts = {
-            "open_gcode": session.settings.get("last_gcode_dir"),
+            "open_gcode": session.settings.get("last_gcode_dir") or session.settings.get("last_model_dir"),
             "open_config": str(session.config_path.parent) if session.config_path else None,
             "save_config": str(session.config_path.parent) if session.config_path else None,
             "choose_folder": session.settings.get("last_out_dir"),

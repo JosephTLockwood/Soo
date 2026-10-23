@@ -131,8 +131,13 @@ def convert_text(
     mode: Mode = Mode.MOCK,
     name: str | None = None,
     generated_at: str | None = None,
+    slicer: dict | None = None,
 ) -> ExportResult:
     """G-code text + an in-memory config -> KRL files + report in out_dir/<name>/.
+
+    slicer: when the G-code was made by Soo's slicer (slicer.py), its parts, settings and
+    findings. They go into the report, and the G-code itself is written next to the KRL
+    as <name>_source.gcode (there is no other copy of it for the KRL->G-code trace).
 
     source_name is the file name shown in the KRL header (the default module name
     comes from its stem). config_used is written from cfg.raw_text, so unsaved
@@ -154,11 +159,15 @@ def convert_text(
     info = header_info(source_name, _sha256(gcode_text.encode("utf-8")), cfg, generated_at, robot)
     krl = emit_mock(toolpath, planned, cfg, name, info)
     report = build_report(mode, toolpath, planned, cfg, krl, info, robot)
+    if slicer is not None:
+        report["slicer"] = slicer
 
     target = Path(out_dir) / name
     target.mkdir(parents=True, exist_ok=True)
     keep = {f"{m.name}.{ext}" for m in krl.modules for ext in ("src", "dat")}
     keep |= {f"{name}_report.json", f"{name}_report.md", f"{name}_config_used.toml"}
+    if slicer is not None:
+        keep.add(f"{name}_source.gcode")
     report["removed_stale_files"] = remove_stale_files(target, name, keep)
     files: dict[str, Path] = {}
     for module in krl.modules:
@@ -173,12 +182,15 @@ def convert_text(
     files["report_md"].write_text(render_report_md(report), encoding="utf-8")
     # byte for byte, so its sha256 is the one in the KRL header and the report
     write_config_text(files["config_used"], cfg.raw_text)
+    if slicer is not None:  # byte for byte too: the KRL header's source sha256
+        files["source"] = target / f"{name}_source.gcode"
+        files["source"].write_bytes(gcode_text.encode("utf-8"))
     return ExportResult(mode, name, target, files, krl, report)
 
 
 def _generated_file_re(name: str) -> re.Pattern[str]:
     n = re.escape(name)
-    return re.compile(rf"{n}(?:_P\d\d)?\.(?:src|dat)|{n}_report\.(?:json|md)|{n}_config_used\.toml", re.ASCII)
+    return re.compile(rf"{n}(?:_P\d\d)?\.(?:src|dat)|{n}_report\.(?:json|md)|{n}_config_used\.toml|{n}_source\.gcode", re.ASCII)
 
 
 def remove_stale_files(target: Path, name: str, keep: set[str]) -> list[str]:
@@ -320,6 +332,28 @@ def layer_dicts(toolpath: Toolpath) -> list[dict]:
     ]
 
 
+def _slicer_md(sl: dict | None) -> list[str]:
+    if not sl:
+        return []
+    st = sl["settings"]
+    return [
+        "## Made from CAD by the Soo slicer",
+        "",
+        "Soo generated the G-code from the part model(s) below and saved it next to this report"
+        " (`*_source.gcode`). The bead settings are example values, not a qualified weld procedure.",
+        "",
+        *[f"- Part `{p['name']}` (sha256 `{p['sha256'][:16]}...`): up {p['up']}, turned {p['rotate_deg']} deg,"
+          f" centred at X {p['x_mm']} Y {p['y_mm']} mm, size {' x '.join(f'{v:.1f}' for v in p['size_mm'])} mm"
+          for p in sl["parts"]],
+        f"- Layer height {st['layer_height_mm']} mm, bead width {st['bead_width_mm']} mm, step-over"
+        f" {st['step_over_mm']} mm, {st['perimeters']} perimeter(s), infill {'on' if st['infill'] else 'off'},"
+        f" weld speed {st['weld_feed_mm_min']} mm/min",
+        *[f"- {d['severity']} [{d['code']}]" + (f" L{d['line']}" if d["line"] else "") + f": {d['message']}"
+          for d in sl["diagnostics"]],
+        "",
+    ]
+
+
 def render_report_md(r: dict) -> str:
     lines = [
         f"# Conversion report: {r['program']}",
@@ -337,6 +371,7 @@ def render_report_md(r: dict) -> str:
         f"- Removed stale files from an earlier export: {', '.join(r['removed_stale_files']) or 'none'}",
         f"- Torch axis tilt from vertical (work frame): {r['torch_tilt_from_vertical_deg']} deg",
         "",
+        *_slicer_md(r.get("slicer")),
         "## Checks",
         "",
         *[f"- {k}: **{v}**" for k, v in r["checks"].items()],

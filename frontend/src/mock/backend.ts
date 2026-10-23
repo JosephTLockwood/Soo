@@ -243,6 +243,9 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
     }),
     "GET /api/torches": () => ({ torches: clone(MOCK_TORCHES) }),
     "GET /api/packs": () => ({ library: null, packs: { robot: [], torch: [], cell: [] }, problems: [] }),
+    "POST /api/model/import": () => {
+      throw new ApiError(501, "Slicing STEP/STL parts needs the Soo back end (demo data has none)");
+    },
     "POST /api/packs/import": () => {
       throw NO_PACKS();
     },

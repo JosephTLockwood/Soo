@@ -37,7 +37,17 @@ Existing tools checked (not adopted as the generator, but worth knowing):
 
 ## Pipeline and data model
 
+The slicer (2026-10-23) is a G-code *producer* in front of the pipeline, not a second path
+through it: it writes the same dialect as the test parts, so a sliced part is checked exactly
+like NX output, every KRL motion still traces to a G-code line, and the weld markers stay
+explicit. Polygon work uses pyclipper (Clipper); STEP needs gmsh, which is now bundled in
+`Soo.exe` (about +35 MB). STL works without it.
+
 ```
+(optional) part model: STEP / STL
+  └─ slicer.py     mesh (STEP via gmsh/OpenCASCADE in a child process) → planar sections →
+                   beads (perimeters, zig-zag infill, centre-line beads for thin walls) →
+                   G-code with M100/M101 per bead, plus diagnostics per layer
 G-code text
   └─ gcode.py      lexer: text → blocks of words (strict; bad syntax is an error)
   └─ toolpath.py   modal interpreter → Toolpath IR (moves incl. linearised arc pieces,

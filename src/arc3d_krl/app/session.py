@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import packs, robots
+from .. import packs, robots, slicer
 from ..analysis import analyze, failed_view
 from ..robot import preview as robot_preview
 from ..config import PRODUCTION_SECTIONS, CellConfig, Status, parse_config, read_config_text, write_config_text
@@ -108,6 +108,9 @@ class Session:
         robots.use_custom_library(self.library)
         self.program: Program | None = None
         self._program_cache: tuple[tuple[str, str], dict] | None = None
+        # Parts dropped in as STEP/STL: the program is then G-code the slicer made from them.
+        self.plate: slicer.Plate | None = None
+        self.slice_result: slicer.SliceResult | None = None
 
         self.config_path: Path | None = None
         self.config_dirty = False
@@ -304,6 +307,9 @@ class Session:
     # --- program -------------------------------------------------------------
     def open_program(self, path: str | Path) -> None:
         p = Path(path)
+        if p.suffix.lower() in slicer.MODEL_SUFFIXES:  # a part model, not G-code: slice it
+            self.open_model(p, "replace")
+            return
         if not p.is_file():
             raise SessionError(404, f"G-code file not found: {p}")
         try:
@@ -321,6 +327,120 @@ class Session:
         with self.lock:
             self.program = Program(name, path, text)
             self._program_cache = None
+            self.plate = None  # G-code from a file replaces whatever was sliced
+            self.slice_result = None
+
+    # --- parts from CAD (slicer.py) -------------------------------------------------
+    def _slice_defaults(self) -> slicer.SliceSettings:
+        saved = self.settings.get("slice_settings")
+        try:  # the config's [process] bead, when it has a usable one
+            p = self.cfg.process()
+            base = slicer.SliceSettings.for_bead(p.bead_width_mm, p.bead_height_mm)
+            base.validate()
+        except Exception:
+            base = slicer.SliceSettings()
+        if isinstance(saved, dict):
+            try:
+                return base.updated(saved)
+            except slicer.SliceError:
+                pass  # an old or edited settings file: fall back to the bead defaults
+        return base
+
+    def _reslice(self, plate: slicer.Plate) -> None:
+        """Slice `plate` and make it the program; on failure nothing changes."""
+        try:
+            result = slicer.run(plate)
+        except slicer.SliceError as exc:
+            raise SessionError(422, str(exc)) from exc
+        self.plate = plate
+        self.slice_result = result
+        self.program = Program(result.name, None, result.text)
+        self._program_cache = None
+
+    def import_model(self, name: str, data: bytes, mode: str = "replace") -> None:
+        """Add a STEP/STL part to the plate (mode "add") or start a new plate with it."""
+        name = _clean_text("file name", name or "part.step", 255)
+        if mode not in ("add", "replace"):
+            raise SessionError(422, "mode must be 'add' or 'replace'")
+        try:  # seconds for a STEP: read it before taking the session lock
+            mesh = slicer.load_model(name, data)
+        except slicer.SliceError as exc:
+            raise SessionError(422, str(exc)) from exc
+        with self.lock:
+            old = self.plate if mode == "add" else None
+            plate = slicer.Plate(old.settings, list(old.parts), old._next) if old else slicer.Plate(self._slice_defaults())
+            try:
+                plate.add_mesh(name, hashlib.sha256(data).hexdigest(), mesh)
+            except slicer.SliceError as exc:
+                raise SessionError(422, str(exc)) from exc
+            self._reslice(plate)
+
+    def open_model(self, path: str | Path, mode: str = "replace") -> None:
+        p = Path(path)
+        if not p.is_file():
+            raise SessionError(404, f"model file not found: {p}")
+        try:
+            if p.stat().st_size > slicer.MAX_MODEL_BYTES:
+                raise SessionError(422, f"{p.name} is larger than {slicer.MAX_MODEL_BYTES / 1e6:.0f} MB")
+            data = p.read_bytes()
+        except OSError as exc:
+            raise SessionError(422, f"could not read {p}: {exc.strerror or exc}") from exc
+        self.import_model(p.name, data, mode)
+        self.remember(last_model_dir=str(p.parent))
+
+    def _plate(self) -> slicer.Plate:
+        if self.plate is None:
+            raise SessionError(409, "no parts are loaded: drop a STEP or STL file first")
+        return self.plate
+
+    def update_slice_settings(self, changes: dict[str, Any]) -> None:
+        with self.lock:
+            old = self._plate()
+            try:
+                settings = old.settings.updated(changes)
+            except slicer.SliceError as exc:
+                raise SessionError(422, str(exc)) from exc
+            self._reslice(slicer.Plate(settings, old.parts, old._next))
+            self.remember(slice_settings=settings.to_dict())
+
+    def update_part(self, part_id: str, changes: dict[str, Any]) -> None:
+        with self.lock:
+            old = self._plate()
+            plate = slicer.Plate(old.settings, [copy.copy(p) for p in old.parts], old._next)
+            try:
+                plate.part(part_id).update(changes)
+            except slicer.SliceError as exc:
+                raise SessionError(422, str(exc)) from exc
+            self._reslice(plate)
+
+    def remove_part(self, part_id: str) -> None:
+        with self.lock:
+            old = self._plate()
+            plate = slicer.Plate(old.settings, list(old.parts), old._next)
+            try:
+                plate.remove(part_id)
+            except slicer.SliceError as exc:
+                raise SessionError(404, str(exc)) from exc
+            if plate.parts:
+                self._reslice(plate)
+            else:
+                self.plate = self.slice_result = self.program = None
+                self._program_cache = None
+
+    def slicer_record(self) -> dict[str, Any] | None:
+        """For the export: the parts and settings the program was sliced from, and what the
+        slicer found. None when the program is G-code from a file."""
+        if self.plate is None or self.slice_result is None:
+            return None
+        return {"parts": [{k: v for k, v in p.view().items() if k != "notes"} for p in self.plate.parts],
+                "settings": self.plate.settings.to_dict(), "stats": self.slice_result.stats,
+                "diagnostics": [d.to_dict() for d in self.slice_result.diagnostics]}
+
+    def plate_view(self) -> dict[str, Any] | None:
+        if self.plate is None or self.slice_result is None:
+            return None
+        return {"settings": self.plate.settings.to_dict(), "parts": [p.view() for p in self.plate.parts],
+                "stats": self.slice_result.stats, "up_axes": list(slicer.UP_AXES)}
 
     def program_view(self) -> dict[str, Any] | None:
         with self.lock:
@@ -334,13 +454,16 @@ class Session:
             except Exception as exc:  # analyze() must not raise; never let one file break the session
                 view = failed_view(self.program.text, self.program.name, self.program.path,
                                    f"internal error while analysing: {type(exc).__name__}: {exc}")
+            if self.slice_result is not None:  # what the slicer found comes first: it explains the rest
+                view["diagnostics"] = [{**d.to_dict(), "stage": "slice"} for d in self.slice_result.diagnostics] +                     view["diagnostics"]
             self._program_cache = (key, view)
             return view
 
     def view(self) -> dict[str, Any]:
         with self.lock:
             # robot_preview: the robot at HOME in its cell, so the 3D view shows it before a program loads
-            return {"config": self.config_view(), "program": self.program_view(), "robot_preview": robot_preview(self.cfg)}
+            return {"config": self.config_view(), "program": self.program_view(), "plate": self.plate_view(),
+                    "robot_preview": robot_preview(self.cfg)}
 
     # --- packs (docs/PACKS.md) -----------------------------------------------------
     def _library(self) -> packs.Library:

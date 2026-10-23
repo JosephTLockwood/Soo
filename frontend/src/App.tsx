@@ -1,10 +1,12 @@
 import { Loader2, PlugZap, ShieldX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { cameraPreset, loadProgramFile, openProgram, saveConfig, select, setExportOpen, setView, useApp } from "@/store/app";
+import { cameraPreset, dropFile, openProgram, saveConfig, select, setExportOpen, setView, useApp } from "@/store/app";
+import type { SessionView } from "@/api/types";
 import { ConfigSidebar } from "@/components/config/ConfigSidebar";
 import { StartView } from "@/components/EmptyState";
 import { ExportDialog } from "@/components/ExportDialog";
-import { DropOverlay, PathPromptDialog, Toasts } from "@/components/Overlays";
+import { DropOverlay, PathPromptDialog, PlateChoiceDialog, Toasts, type DropTargets } from "@/components/Overlays";
+import { LockLoader } from "@/components/LockLoader";
 import { BottomPanel } from "@/components/panels/BottomPanel";
 import { AppIcon, TopBar } from "@/components/TopBar";
 import { APP_NAME } from "@/brand";
@@ -54,11 +56,21 @@ function useShortcuts() {
   }, []);
 }
 
+/** What a drop can do now: open (nothing loaded), replace (G-code loaded) or add/replace (parts on the plate). */
+function dropTargets(session: SessionView | null): DropTargets {
+  return session?.plate ? "add-replace" : session?.program ? "replace" : "open";
+}
+
+/** Window-wide drag and drop. With parts on the plate the overlay splits in two: dropping on the
+ * left half adds the file to the plate, on the right half replaces what is loaded. */
 function useFileDrop() {
   const [over, setOver] = useState(false);
+  const [zone, setZone] = useState<"add" | "replace">("replace");
   const depth = useRef(0);
   useEffect(() => {
     const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
+    const zoneAt = (e: DragEvent) =>
+      dropTargets(useApp.getState().session) === "add-replace" && e.clientX < window.innerWidth / 2 ? "add" : "replace";
     const enter = (e: DragEvent) => {
       if (!hasFiles(e)) return;
       e.preventDefault();
@@ -74,6 +86,7 @@ function useFileDrop() {
       if (!hasFiles(e)) return;
       e.preventDefault();
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+      setZone(zoneAt(e));
     };
     const drop = (e: DragEvent) => {
       if (!hasFiles(e)) return;
@@ -81,7 +94,7 @@ function useFileDrop() {
       depth.current = 0;
       setOver(false);
       const f = e.dataTransfer?.files?.[0];
-      if (f) void loadProgramFile(f);
+      if (f) void dropFile(f, zoneAt(e));
     };
     window.addEventListener("dragenter", enter);
     window.addEventListener("dragleave", leave);
@@ -94,7 +107,7 @@ function useFileDrop() {
       window.removeEventListener("drop", drop);
     };
   }, []);
-  return over;
+  return { over, zone };
 }
 
 function BootScreen() {
@@ -147,7 +160,9 @@ function BootScreen() {
 export function App() {
   const boot = useApp((s) => s.boot);
   const program = useApp((s) => s.session?.program ?? null);
-  const over = useFileDrop();
+  const drop = useFileDrop();
+  const targets = useApp((s) => dropTargets(s.session));
+  const current = useApp((s) => s.session?.program?.name ?? null);
   useShortcuts();
 
   return (
@@ -169,7 +184,9 @@ export function App() {
       <ExportDialog />
       <PathPromptDialog />
       <Toasts />
-      <DropOverlay active={over} />
+      <PlateChoiceDialog />
+      <LockLoader />
+      <DropOverlay active={drop.over} zone={drop.zone} targets={targets} current={current} />
     </TooltipProvider>
   );
 }

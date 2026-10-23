@@ -7,11 +7,13 @@ import type {
   PackImportResult,
   PackKind,
   PackList,
+  PartUpdate,
   RobotEntry,
   RobotList,
   SectionUpdate,
   SessionView,
   SettingsUpdate,
+  SliceSettings,
   TorchEntry,
 } from "./types";
 
@@ -106,6 +108,9 @@ export function parseErrorBody(status: number, body: unknown): ApiError {
 
 export type Method = "GET" | "POST" | "PUT" | "DELETE";
 
+/** A dropped/opened part: next to the parts already on the plate, or a new plate. */
+export type ModelMode = "add" | "replace";
+
 /** A body sent as raw bytes (application/octet-stream) instead of JSON: pack uploads. */
 export class RawBody {
   constructor(readonly bytes: ArrayBuffer) {}
@@ -177,6 +182,14 @@ export function createApi(t: Transport) {
     removePack: (kind: PackKind, id: string) =>
       t.request<Record<string, never>>("DELETE", `/api/packs/${kind}/${encodeURIComponent(id)}`),
     applyCellPack: (id: string) => t.request<SessionView>("POST", "/api/cell/apply-pack", { id }),
+    /** desktop: a STEP/STL path from the "open_gcode" dialog */
+    importModelPath: (path: string, mode: ModelMode) => t.request<SessionView>("POST", "/api/model/import", { path, mode }),
+    /** drag and drop / browser: the file's bytes */
+    importModelBytes: (name: string, bytes: ArrayBuffer, mode: ModelMode) =>
+      t.request<SessionView>("POST", `/api/model/import?name=${encodeURIComponent(name)}&mode=${mode}`, new RawBody(bytes)),
+    putSliceSettings: (update: Partial<SliceSettings>) => t.request<SessionView>("PUT", "/api/plate/settings", update),
+    putPart: (id: string, update: PartUpdate) => t.request<SessionView>("PUT", `/api/plate/parts/${encodeURIComponent(id)}`, update),
+    removePart: (id: string) => t.request<SessionView>("DELETE", `/api/plate/parts/${encodeURIComponent(id)}`),
   };
 }
 

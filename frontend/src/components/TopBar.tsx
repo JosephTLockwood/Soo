@@ -99,10 +99,10 @@ export function TopBar() {
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <OutputClassPill />
         <div className="mx-1 h-5 w-px bg-line" />
-        <Tooltip content="Open G-code" shortcut="Ctrl O">
+        <Tooltip content="Open G-code, or a STEP / STL part to slice" shortcut="Ctrl O">
           <Button variant="ghost" onClick={() => void openProgram()}>
             <FileUp />
-            Open G-code
+            Open…
           </Button>
         </Tooltip>
         <Tooltip content={program ? "Export KRL, report and config used" : "Load a G-code file first"} shortcut="Ctrl E">

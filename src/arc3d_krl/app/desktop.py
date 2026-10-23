@@ -6,7 +6,12 @@ import os
 import subprocess
 from pathlib import Path
 
-_GCODE_TYPES = ("Toolpath files (*.gcode;*.nc;*.ngc;*.tap;*.txt)", "All files (*.*)")
+_GCODE_TYPES = (
+    "Toolpath and part files (*.gcode;*.nc;*.ngc;*.tap;*.txt;*.step;*.stp;*.stl)",
+    "Toolpath files (*.gcode;*.nc;*.ngc;*.tap;*.txt)",
+    "Part models (*.step;*.stp;*.stl)",
+    "All files (*.*)",
+)
 _CONFIG_TYPES = ("Soo cell config (*.toml)", "All files (*.*)")
 _PACK_TYPES = ("Soo pack (*.soopack)", "All files (*.*)")
 # pywebview only accepts letters, digits and spaces in a filter description (no "G-code").

@@ -1,0 +1,183 @@
+import { Box, ChevronRight, Plus, Trash2 } from "lucide-react";
+import { useEffect, useId, useState } from "react";
+import type { PlatePart, PlateView, SliceSettings, UpAxis } from "@/api/types";
+import { cn } from "@/lib/cn";
+import { addPart, putPart, putSliceSettings, removePart } from "@/store/app";
+import { Button, IconButton } from "@/components/ui/button";
+import { Field, Input, Select, Switch } from "@/components/ui/controls";
+import { Tooltip } from "@/components/ui/tooltip";
+import { parseNumber } from "./schema";
+
+/** A number that applies on blur or Enter (not on every keystroke: each change re-slices). */
+function NumberField({
+  label,
+  unit,
+  value,
+  onCommit,
+  hint,
+  integer,
+}: {
+  label: string;
+  unit?: string;
+  value: number;
+  onCommit: (v: number) => void;
+  hint?: string;
+  integer?: boolean;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  const parsed = parseNumber(draft);
+  const invalid = parsed === null || (integer && typeof parsed === "number" && !Number.isInteger(parsed));
+  const commit = () => {
+    if (typeof parsed === "number" && !invalid && parsed !== value) onCommit(parsed);
+    else if (parsed === undefined || invalid) setDraft(String(value));
+  };
+  return (
+    <Field label={label} unit={unit} htmlFor={id} hint={hint} error={invalid ? (integer ? "Whole number" : "Not a number") : null}>
+      <Input
+        id={id}
+        value={draft}
+        inputMode="decimal"
+        autoComplete="off"
+        spellCheck={false}
+        invalid={invalid}
+        className="text-right font-mono tnum"
+        onChange={(e) => setDraft(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") commit();
+          if (e.key === "Escape") setDraft(String(value));
+        }}
+      />
+    </Field>
+  );
+}
+
+const UP_LABEL: Record<UpAxis, string> = { "+Z": "+Z up", "-Z": "−Z up", "+Y": "+Y up", "-Y": "−Y up", "+X": "+X up", "-X": "−X up" };
+
+function size(p: PlatePart) {
+  return p.size_mm.map((v) => v.toFixed(0)).join(" × ") + " mm";
+}
+
+function PartRow({ part, upAxes, only }: { part: PlatePart; upAxes: UpAxis[]; only: boolean }) {
+  const [open, setOpen] = useState(only);
+  return (
+    <li className="rounded-md border border-line bg-sunken/60">
+      <div className="flex min-w-0 items-center gap-1.5 py-1 pl-1.5 pr-1">
+        <button
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          className="flex min-w-0 flex-1 items-center gap-1.5 rounded px-0.5 py-0.5 text-left hover:bg-hover/60"
+        >
+          <ChevronRight className={cn("size-3.5 shrink-0 text-faint transition-transform", open && "rotate-90 text-muted")} />
+          <Box className="size-3.5 shrink-0 text-muted" />
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-fg" title={part.name}>
+            {part.name}
+          </span>
+          <span className="shrink-0 font-mono text-2xs text-faint tnum">{size(part)}</span>
+        </button>
+        <IconButton label={`Remove ${part.name}`} size="icon-sm" onClick={() => void removePart(part.id)}>
+          <Trash2 />
+        </IconButton>
+      </div>
+      {open && (
+        <div className="space-y-2 border-t border-line px-2.5 pb-2.5 pt-2">
+          <div className="grid grid-cols-2 gap-2">
+            <Field label="Up axis">
+              <Select
+                ariaLabel="Up axis"
+                mono
+                value={part.up}
+                onChange={(v) => void putPart(part.id, { up: v })}
+                options={upAxes.map((a) => ({ value: a, label: UP_LABEL[a] }))}
+              />
+            </Field>
+            <NumberField label="Turn" unit="deg" value={part.rotate_deg} onCommit={(v) => void putPart(part.id, { rotate_deg: v })} />
+            <NumberField label="Centre X" unit="mm" value={part.x_mm} onCommit={(v) => void putPart(part.id, { x_mm: v })} />
+            <NumberField label="Centre Y" unit="mm" value={part.y_mm} onCommit={(v) => void putPart(part.id, { y_mm: v })} />
+          </div>
+          <p className="text-2xs leading-snug text-faint">
+            The part sits on Z 0 with its footprint centred at X, Y in the G-code frame (0, 0 is the work origin).
+          </p>
+          {part.notes.map((n) => (
+            <p key={n} className="text-2xs leading-snug text-warn">
+              {n}
+            </p>
+          ))}
+        </div>
+      )}
+    </li>
+  );
+}
+
+function SettingsGrid({ s }: { s: SliceSettings }) {
+  const put = (update: Partial<SliceSettings>) => void putSliceSettings(update);
+  return (
+    <div className="space-y-2.5">
+      <div className="grid grid-cols-2 gap-2">
+        <NumberField label="Layer height" unit="mm" value={s.layer_height_mm} onCommit={(v) => put({ layer_height_mm: v })} />
+        <NumberField label="Bead width" unit="mm" value={s.bead_width_mm} onCommit={(v) => put({ bead_width_mm: v })} />
+        <NumberField
+          label="Step-over"
+          unit="mm"
+          value={s.step_over_mm}
+          onCommit={(v) => put({ step_over_mm: v })}
+          hint={`${Math.round((100 * s.step_over_mm) / s.bead_width_mm)} % of bead`}
+        />
+        <NumberField label="Perimeters" value={s.perimeters} integer onCommit={(v) => put({ perimeters: v })} />
+        <NumberField label="Weld speed" unit="mm/min" value={s.weld_feed_mm_min} onCommit={(v) => put({ weld_feed_mm_min: v })} />
+        <NumberField label="Max overhang" unit="deg" value={s.max_overhang_deg} onCommit={(v) => put({ max_overhang_deg: v })} />
+      </div>
+      <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-sunken px-2.5 py-2">
+        <Switch checked={s.infill} onCheckedChange={(v) => put({ infill: v })} label={<span className="text-xs">Zig-zag infill</span>} />
+        {s.infill && (
+          <div className="w-[104px]">
+            <NumberField label="Angle" unit="deg" value={s.infill_angle_deg} onCommit={(v) => put({ infill_angle_deg: v })} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Parts dropped in as STEP/STL and how they are sliced. Every change re-slices the program. */
+export function PlatePanel({ plate, open, onToggle }: { plate: PlateView; open: boolean; onToggle: () => void }) {
+  const st = plate.stats;
+  const summary = `${st.layers} layers · ${st.beads} beads · ${(st.weld_length_mm / 1000).toFixed(1)} m weld`;
+  return (
+    <section className="shrink-0 border-b border-line px-4 py-3" aria-label="Parts and slicing">
+      <div className="flex min-w-0 items-center gap-2">
+        <button onClick={onToggle} aria-expanded={open} aria-controls="sidebar-plate" className="-ml-1 flex items-center gap-1 rounded px-1 hover:bg-hover/60">
+          <ChevronRight className={cn("size-3.5 text-faint transition-transform", open && "rotate-90 text-muted")} />
+          <span className="caps">Parts &amp; slicing</span>
+        </button>
+        {!open && <span className="min-w-0 flex-1 truncate text-right font-mono text-2xs text-faint tnum">{summary}</span>}
+        {open && (
+          <Button size="sm" variant="ghost" className="ml-auto h-6 shrink-0 px-2" onClick={() => void addPart()}>
+            <Plus />
+            Add part…
+          </Button>
+        )}
+      </div>
+      {open && (
+        <div id="sidebar-plate" className="mt-2 max-h-[46vh] space-y-3 overflow-y-auto scrollbar-thin">
+          <ul className="space-y-1.5">
+            {plate.parts.map((p) => (
+              <PartRow key={p.id} part={p} upAxes={plate.up_axes} only={plate.parts.length === 1} />
+            ))}
+          </ul>
+          <SettingsGrid s={plate.settings} />
+          <Tooltip content="Model height vs. the height the layers build">
+            <p className="font-mono text-2xs text-faint tnum">
+              {summary} · {st.printed_height_mm.toFixed(1)} of {st.height_mm.toFixed(1)} mm
+            </p>
+          </Tooltip>
+          <p className="text-2xs leading-snug text-faint">
+            Example bead settings, not a qualified weld procedure. The slicer's findings are under Problems.
+          </p>
+        </div>
+      )}
+    </section>
+  );
+}

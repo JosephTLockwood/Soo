@@ -14,12 +14,17 @@ Status as of 2026-10-21. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ⬜ **You**: try the file dialogs and "Show in Explorer" in the desktop window (not testable headless)
 - ✅ Pushed to the private GitHub repo `JosephTLockwood/Soo`
 - ✅ GitHub Actions: all tests + `Soo.exe` build + smoke test on every push (download the exe from the run's artifacts)
+- ✅ **Parts from CAD:** drag a STEP / STL onto the window (or Open…); Soo slices it into planar
+  layers (perimeters, zig-zag infill, thin walls as one bead) and the G-code goes through the normal
+  pipeline. Add to plate / Replace when parts are loaded. Overhangs and features thinner than a
+  bead are reported per layer. STEP import is bundled in Soo.exe (gmsh); exe about +35 MB.
+- ⬜ Slicer: show the part model itself (translucent) in the 3D view, and drag parts to place them
 - ⬜ Bead preview: draw welds as tubes of the configured bead size, not lines
 - ⬜ Smoother beads: optional path approximation inside a bead, so the robot doesn't stop at every corner (needs a KUKA check of trigger timing, see ARCHITECTURE.md)
 - ⬜ **Custom robots, torches and cell (after the real-robot/torch release):** import "pack" files made by a
   converter from STEP (3D model, joint layout, limits, tool point, collision shapes), labelled custom / not verified
   and validated like the KUKA library; "Import cell…" to refresh table/pedestal/reamer/guarding with a diff to accept.
-  Decide: packs (small exe) vs STEP import inside Soo (exe roughly 3× larger).
+  Packs stay the route for robots/torches/cells; STEP import for *parts* is now inside Soo (slicer).
 - ⬜ Suggest the torch orientation (A, about the vertical) from where the part sits relative to the robot, so the wrist stays bent and untwisted (e.g. A ≈ 180° − robot azimuth to the part)
 - ⬜ Simulator hand-off: package the export so it drops straight into iiQWorks.Sim (needs the import format from 4.)
 

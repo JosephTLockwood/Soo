@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { ApiError, type Api } from "@/api/client";
-import type { Diagnostic, DialogKind, ProgramView, SectionUpdate, SessionView, SettingsUpdate } from "@/api/types";
+import { ApiError, type Api, type ModelMode } from "@/api/client";
+import type { Diagnostic, DialogKind, PartUpdate, ProgramView, SectionUpdate, SessionView, SettingsUpdate, SliceSettings } from "@/api/types";
 import { effectiveLayers, movesByLine } from "@/lib/geometry";
 import { buildTraceIndex, type TraceIndex } from "@/lib/trace";
 import { buildRobotIndex, type RobotIndex } from "@/lib/robot";
@@ -26,6 +26,12 @@ export interface PathPrompt {
   initial: string;
   confirm: string;
   resolve: (v: string | null) => void;
+}
+
+/** Opening a part while parts are on the plate: add it to them, or start over with it. */
+export interface PlateChoice {
+  name: string;
+  resolve: (v: ModelMode | null) => void;
 }
 
 export interface ViewState {
@@ -71,6 +77,7 @@ interface AppState {
   toasts: Toast[];
   exportOpen: boolean;
   pathPrompt: PathPrompt | null;
+  plateChoice: PlateChoice | null;
   settingsErrors: Diagnostic[];
 }
 
@@ -120,6 +127,7 @@ export const useApp = create<AppState>(() => ({
   toasts: [],
   exportOpen: false,
   pathPrompt: null,
+  plateChoice: null,
   settingsErrors: [],
 }));
 
@@ -156,10 +164,12 @@ function programKey(p: ProgramView | null | undefined) {
   return p ? `${p.name}|${p.sha256}` : "";
 }
 
-/** Replace the session. Selection and layer filter reset when the program itself changed. */
+/** Replace the session. Selection and layer filter reset when the program itself changed; the
+ * camera only when a different file opened (re-slicing after a plate edit keeps the view). */
 export function applySession(s: SessionView) {
   const prev = get().session;
   const changed = programKey(prev?.program) !== programKey(s.program);
+  const reframe = !prev?.program || prev.program.name !== s.program?.name;
   set({
     session: s,
     ...(changed
@@ -167,7 +177,7 @@ export function applySession(s: SessionView) {
           selection: { line: null, moveId: null, origin: null, seq: get().selection.seq + 1 },
           view: { ...get().view, layerMax: null, layerOnly: false },
           tab: s.program && !s.program.ok ? "problems" : get().tab,
-          camera: { preset: "iso" as CameraPreset, seq: get().camera.seq + 1 },
+          ...(reframe ? { camera: { preset: "iso" as CameraPreset, seq: get().camera.seq + 1 } } : {}),
         }
       : {}),
   });
@@ -262,6 +272,110 @@ export function promptPath(p: Omit<PathPrompt, "resolve">): Promise<string | nul
 }
 
 export const GCODE_ACCEPT = ".gcode,.nc,.txt,.ngc,.tap,.cnc";
+export const MODEL_ACCEPT = ".step,.stp,.stl";
+const MAX_MODEL_BYTES = 200 * 1024 * 1024;
+
+/** STEP/STP/STL: a part to slice, not G-code. */
+export function isModelName(name: string): boolean {
+  return /\.(step|stp|stl)$/i.test(name);
+}
+
+function fileName(path: string): string {
+  return path.split(/[\\/]/).pop() ?? path;
+}
+
+function askPlateChoice(name: string): Promise<ModelMode | null> {
+  return new Promise((resolve) => {
+    set({
+      plateChoice: {
+        name,
+        resolve: (v) => {
+          set({ plateChoice: null });
+          resolve(v);
+        },
+      },
+    });
+  });
+}
+
+/** add/replace for a part being opened: asks only when there are parts it could join. */
+async function modelMode(name: string): Promise<ModelMode | null> {
+  return get().session?.plate ? askPlateChoice(name) : "replace";
+}
+
+function slicedToast(s: SessionView, name: string) {
+  const st = s.plate?.stats;
+  if (!st) return;
+  const warnings = (s.program?.diagnostics ?? []).filter((d) => d.stage === "slice" && d.severity === "warning").length;
+  toast(
+    warnings ? "info" : "success",
+    `Sliced ${name}`,
+    `${st.layers} layers · ${st.beads} beads · ${(st.weld_length_mm / 1000).toFixed(1)} m of weld` +
+      (warnings ? ` · ${warnings} slicer warning${warnings > 1 ? "s" : ""} in Problems` : ""),
+  );
+}
+
+export async function loadModelFile(file: File, mode: ModelMode) {
+  if (file.size > MAX_MODEL_BYTES) {
+    toast("error", "File too large", `${file.name} is ${(file.size / 1e6).toFixed(0)} MB; the limit is 200 MB`);
+    return;
+  }
+  try {
+    const bytes = await file.arrayBuffer();
+    const s = await withBusy(`Slicing ${file.name}…`, () => requestSession(() => api().importModelBytes(file.name, bytes, mode)));
+    slicedToast(s, file.name);
+  } catch (e) {
+    reportError(e, `Could not slice ${file.name}`);
+  }
+}
+
+/** A file dropped on the window: on the "add" or "replace" target of the drop overlay. */
+export async function dropFile(file: File, zone: ModelMode) {
+  if (isModelName(file.name)) return loadModelFile(file, zone);
+  if (zone === "add") {
+    toast("error", `${file.name} can't be added to the plate`, "Only STEP and STL parts can be added. Drop G-code on Replace to open it instead.");
+    return;
+  }
+  return loadProgramFile(file);
+}
+
+async function plateEdit(fn: () => Promise<SessionView>) {
+  try {
+    await withBusy("Slicing…", () => requestSession(fn));
+  } catch (e) {
+    reportError(e, "Could not re-slice");
+  }
+}
+
+export const putSliceSettings = (update: Partial<SliceSettings>) => plateEdit(() => api().putSliceSettings(update));
+export const putPart = (id: string, update: PartUpdate) => plateEdit(() => api().putPart(id, update));
+export const removePart = (id: string) => plateEdit(() => api().removePart(id));
+
+/** Add a part next to the ones on the plate (file dialog). */
+export async function addPart() {
+  try {
+    const r = await nativeDialog("open_gcode");
+    if (r === "unsupported") {
+      const f = await pickLocalFile(MODEL_ACCEPT);
+      if (f) await loadModelFile(f, "add");
+      return;
+    }
+    if (!r) return;
+    if (!isModelName(r)) {
+      toast("error", "Not a part file", "Only STEP (.step, .stp) and STL parts can be added to the plate.");
+      return;
+    }
+    await openModelPath(r, "add");
+  } catch (e) {
+    reportError(e, "Could not add the part");
+  }
+}
+
+async function openModelPath(path: string, mode: ModelMode) {
+  const name = fileName(path);
+  const s = await withBusy(`Slicing ${name}…`, () => requestSession(() => api().importModelPath(path, mode)));
+  slicedToast(s, name);
+}
 
 export async function loadProgramText(name: string, text: string) {
   try {
@@ -303,18 +417,27 @@ export async function loadProgramFile(file: File) {
   await loadProgramText(file.name, text);
 }
 
+/** Open G-code or a part (STEP/STL, sliced). With parts on the plate, a part asks add or replace. */
 export async function openProgram() {
   try {
     const r = await nativeDialog("open_gcode");
     if (r === "unsupported") {
-      const f = await pickLocalFile(GCODE_ACCEPT);
-      if (f) await loadProgramFile(f);
+      const f = await pickLocalFile(`${GCODE_ACCEPT},${MODEL_ACCEPT}`);
+      if (!f) return;
+      if (!isModelName(f.name)) return loadProgramFile(f);
+      const mode = await modelMode(f.name);
+      if (mode) await loadModelFile(f, mode);
       return;
     }
     if (!r) return;
+    if (isModelName(r)) {
+      const mode = await modelMode(fileName(r));
+      if (mode) await openModelPath(r, mode);
+      return;
+    }
     await withBusy("Opening G-code…", () => requestSession(() => api().openProgram(r)));
   } catch (e) {
-    reportError(e, "Could not open G-code");
+    reportError(e, "Could not open the file");
   }
 }
 

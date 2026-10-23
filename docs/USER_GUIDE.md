@@ -28,7 +28,8 @@ overrides it.
 
 | Area | What it is |
 |---|---|
-| **Top bar** | Open G-code, open/save the cell config, Export. The orange **MOCK · UNVERIFIED** label is always there on purpose. |
+| **Top bar** | Open (G-code, or a STEP / STL part to slice), open/save the cell config, Export. The orange **MOCK · UNVERIFIED** label is always there on purpose. |
+| **Left: Parts & slicing** | Only when the program was sliced from parts: each part's placement, and the bead and layer settings (see "Start from a part"). |
 | **Left: Cell config** | Every machine value Soo uses, each with a status (see below). |
 | **Centre: 3D view** | The path. **Orange** = welding, **blue** = travel, **dashed grey** = rapid. Green/red dots = arc on/off. Drag to rotate, right-drag to pan, wheel to zoom; Iso / Top / Front / Fit, Persp / Ortho. The layer slider shows the part up to a layer, or one layer alone. |
 | **Title block** | Program name, PASSED or number of errors, moves, beads, layers, weld and travel length, estimated time. |
@@ -38,7 +39,8 @@ Click a move in 3D to jump to its G-code line, or click a line to find its move.
 
 ## Typical session
 
-1. **Open the G-code** (Open G-code, Ctrl+O, or drag the file onto the window).
+1. **Open the G-code** (Open…, Ctrl+O, or drag the file onto the window). Or drop a STEP / STL
+   part and let Soo slice it (next section).
 2. **Read the Problems tab.** Every error names its line and why. Fix the G-code or the NX
    post and reopen; Soo never guesses or quietly skips a line it doesn't understand.
 3. **Look at the path.** Is welding only where you expect? Do travel moves clear the part?
@@ -47,6 +49,41 @@ Click a move in 3D to jump to its G-code line, or click a line to find its move.
 5. **Export** (mock). Choose a folder; Soo writes the `.src` and `.dat` files, a report
    (`_report.md`, `_report.json`) and a copy of the exact config it used.
 6. Load the KRL into the simulator (iiQWorks.Sim / KUKA.Sim / RoboDK) and review it there.
+
+## Start from a part (STEP / STL)
+
+Soo can make the G-code itself from a part model, so you don't need a separate CAM or slicer
+program to try a part:
+
+1. **Drag a `.step`, `.stp` or `.stl` file onto the window** (or Open…). Soo cuts it into flat
+   layers one bead high and writes one bead per perimeter loop, plus zig-zag infill inside.
+   Each bead gets its own weld on (M100) and off (M101). The result is ordinary G-code: the
+   same checks, 3D view and KRL export as a file from NX.
+2. **Drop another part while one is loaded:** the window splits in two. Drop on the left,
+   **Add to plate**, to slice it together with what's there (placed beside it, every layer
+   visits every part). Drop on the right, **Replace**, to start over with only the new file.
+   G-code can't be added to a plate, only opened in place of it. With Open…, Soo asks.
+3. **Parts & slicing** (left) sets, per part, which model axis points **up**, a **turn**
+   about the vertical, and where its footprint **centre** sits in the G-code frame (0, 0 is
+   the work origin, the table centre in the mock config). Below that are the layer height,
+   bead width, **step-over** (centre-to-centre distance of neighbouring beads), perimeters,
+   infill, weld speed and the overhang limit. A change applies when you press Enter or leave
+   the field, and the part is sliced again. The defaults come from the config's `[process]`
+   bead size.
+4. **Read the Problems tab.** The slicer's findings are listed first, tagged SLICE, each
+   pointing at the first layer it affects:
+   - *overhangs the layer below*: model area with nothing underneath to weld onto;
+   - *not covered by any bead*: features smaller or thinner than the bead, or gaps;
+   - *thinner than the bead … one bead on its centre line*: thin walls are still welded,
+     but the bead is wider than the model there;
+   - *the mesh is not closed*: an STL with holes; sections there may be incomplete.
+
+The bead settings are **example values, not a qualified weld procedure**. A sliced program's
+export also writes the G-code (`<name>_source.gcode`) next to the KRL, and the report lists the
+parts and settings it was made from.
+
+STEP files carry their unit and are read in mm. STL has no unit and is read as mm. Soo slices
+closed solids; a STEP of surfaces only is refused.
 
 ## Cell config and the three statuses
 

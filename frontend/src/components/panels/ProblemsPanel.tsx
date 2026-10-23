@@ -11,7 +11,7 @@ import { PanelEmpty } from "./PanelEmpty";
 const ORDER: Severity[] = ["error", "warning", "info"];
 const TITLE: Record<Severity, string> = { error: "Errors", warning: "Warnings", info: "Info" };
 const STAGES: Stage[] = ["config", "gcode", "plan", "robot"];
-const STAGE_LABEL: Record<Stage, string> = { config: "Config", gcode: "G-code", plan: "Plan", robot: "Robot" };
+const STAGE_LABEL: Record<Stage, string> = { config: "Config", gcode: "G-code", plan: "Plan", robot: "Robot", slice: "Slicer" };
 
 function StageTrack({ program }: { program: ProgramView }) {
   const failedAt = program.stage_failed ? STAGES.indexOf(program.stage_failed) : -1;

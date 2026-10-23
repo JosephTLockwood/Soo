@@ -61,12 +61,12 @@ export function EmptyState({ floating = false }: { floating?: boolean }) {
         </div>
 
         <div className="mt-8 w-full rounded-lg border border-dashed border-line-strong px-8 py-9">
-          <div className="text-base font-medium text-fg">Drop a G-code file here</div>
-          <div className="mt-1 text-sm text-muted">NX toolpath output: .gcode, .nc or .txt</div>
+          <div className="text-base font-medium text-fg">Drop G-code or a part here</div>
+          <div className="mt-1 text-sm text-muted">NX toolpath output (.gcode, .nc, .txt), or a STEP / STL part that Soo slices into layers</div>
           <div className="mt-5 flex items-center justify-center gap-3">
             <Button variant="primary" size="lg" onClick={() => void openProgram()}>
               <FileUp />
-              {busy ?? "Open G-code…"}
+              {busy ?? "Open file…"}
             </Button>
             <span className="flex items-center gap-1 text-xs text-faint">
               <Kbd>Ctrl</Kbd>
