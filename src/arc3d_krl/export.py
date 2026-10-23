@@ -293,6 +293,9 @@ def build_report(
             "weld_io": "MOCK (no I/O switched)",
         },
         "torch_tilt_from_vertical_deg": round(planned.torch_tilt_deg, 3),
+        # "per_move": the G-code sets tool axes (TX TY TZ, docs/ARCHITECTURE.md); else [orientation] throughout
+        "orientation": "per_move" if toolpath.has_orientation else "constant",
+        "max_torch_tilt_deg": round(planned.max_tilt_deg, 3),
         "stats": toolpath_stats(toolpath, planned),
         "layers": layer_dicts(toolpath),
         "robot": {
@@ -369,7 +372,9 @@ def render_report_md(r: dict) -> str:
         "exact stops and the approach move)",
         "- KRL modules: " + ", ".join(f"{m['name']} ({m['role']}, {m['motions']} LIN)" for m in r["modules"]),
         f"- Removed stale files from an earlier export: {', '.join(r['removed_stale_files']) or 'none'}",
-        f"- Torch axis tilt from vertical (work frame): {r['torch_tilt_from_vertical_deg']} deg",
+        f"- Torch axis tilt from vertical (work frame): {r['torch_tilt_from_vertical_deg']} deg"
+        + (f" for moves without a tool axis; per-move tool axes (TX TY TZ) tilt up to {r['max_torch_tilt_deg']} deg"
+           if r["orientation"] == "per_move" else " (constant [orientation])"),
         "",
         *_slicer_md(r.get("slicer")),
         "## Checks",

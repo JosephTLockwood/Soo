@@ -13,7 +13,11 @@ from dataclasses import dataclass, field
 
 from .diagnostics import Diagnostics, SourceRef
 
-_WORD = re.compile(r"([A-Za-z])[ \t]*([+-]?(?:\d+\.?\d*|\.\d+))", re.ASCII)
+# Soo's tool-orientation words TX TY TZ TR (orientation.py) are the only two-letter words. A "T"
+# straight after another letter was a lexing error before they existed, so no file that read
+# before changes meaning; a lone T (tool change) is still a one-letter word, refused later.
+ORIENTATION_WORDS = ("TX", "TY", "TZ", "TR")
+_WORD = re.compile(r"([Tt][XYZRxyzr]|[A-Za-z])[ \t]*([+-]?(?:\d+\.?\d*|\.\d+))", re.ASCII)
 # No G-code word has a meaningful value this large (1000 km in mm). A longer digit string
 # would overflow to inf, which no later stage can handle, so it is an error here.
 MAX_WORD_ABS = 1e9

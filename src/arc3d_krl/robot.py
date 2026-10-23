@@ -104,6 +104,41 @@ def _rx(t: np.ndarray) -> np.ndarray:
     return np.stack([np.stack([o, z, z], -1), np.stack([z, c, -s], -1), np.stack([z, s, c], -1)], -2)
 
 
+def rotation_log(r: np.ndarray) -> np.ndarray:
+    """Rotation vectors (N,3) (axis * angle, rad, angle in [0, pi]) of rotations r (N,3,3)."""
+    cos = np.clip((np.trace(r, axis1=1, axis2=2) - 1.0) / 2.0, -1.0, 1.0)
+    angle = np.arccos(cos)
+    w = np.stack([r[:, 2, 1] - r[:, 1, 2], r[:, 0, 2] - r[:, 2, 0], r[:, 1, 0] - r[:, 0, 1]], axis=1)
+    sin = np.sin(angle)
+    out = np.where((sin > 1e-6)[:, None], w * (angle / np.maximum(2.0 * sin, 1e-12))[:, None], w / 2.0)
+    # Near 180 deg the antisymmetric part vanishes: take the axis from the symmetric part.
+    for i in np.flatnonzero(angle > math.pi - 1e-3):
+        b = (r[i] + np.eye(3)) / 2.0
+        k = int(np.argmax(np.diag(b)))
+        axis = b[:, k] / math.sqrt(max(b[k, k], 1e-12))
+        if axis @ w[i] < 0:  # keep the sign the antisymmetric part still shows
+            axis = -axis
+        out[i] = axis * angle[i]
+    return out
+
+
+def rotation_exp(v: np.ndarray) -> np.ndarray:
+    """Rotations (N,3,3) of rotation vectors v (N,3) (Rodrigues)."""
+    angle = np.linalg.norm(v, axis=1)
+    k = v / np.maximum(angle, 1e-12)[:, None]
+    kx = np.zeros((len(v), 3, 3))
+    kx[:, 0, 1], kx[:, 0, 2], kx[:, 1, 2] = -k[:, 2], k[:, 1], -k[:, 0]
+    kx[:, 1, 0], kx[:, 2, 0], kx[:, 2, 1] = k[:, 2], -k[:, 1], k[:, 0]
+    s, c = np.sin(angle)[:, None, None], np.cos(angle)[:, None, None]
+    return np.eye(3) + s * kx + (1.0 - c) * (kx @ kx)
+
+
+def slerp(a: np.ndarray, b: np.ndarray, t: np.ndarray) -> np.ndarray:
+    """Rotations a (N,3,3) turned towards b by fraction t (N,) of the shortest rotation."""
+    rel = rotation_log(np.transpose(a, (0, 2, 1)) @ b)
+    return a @ rotation_exp(rel * t[:, None])
+
+
 def _frame_matrix(f: Frame) -> tuple[np.ndarray, np.ndarray]:
     return np.array(f.rotation, dtype=float), np.array([f.x, f.y, f.z], dtype=float)
 
@@ -593,11 +628,19 @@ class _Checker:
         self.tcp = self.tcp_work @ rot_ww.T + off_ww
         tool_rot, tool_off = tool_in_internal_flange(self.cfg)
         base_rot, _ = _frame_matrix(base)
-        # Orientation per move (constant in v1, so usually one distinct rotation).
+        # Orientation per move: its END pose (constant [orientation]: one distinct rotation). A move
+        # whose orientation differs from the one before turns the torch along the way; the samples
+        # in between interpolate it (shortest rotation, proportional to the path: LIN, $ORI_TYPE #VAR).
         abc = [(p.pose.a, p.pose.b, p.pose.c) for p in self.plan.moves]
         distinct = {k: i for i, k in enumerate(dict.fromkeys(abc))}
         rots = np.array([base_rot @ np.array(Frame(0, 0, 0, *k).rotation) @ tool_rot.T for k in distinct])
-        self.flange_rot = rots[np.array([distinct[k] for k in abc])[self.move_of]]
+        per_move = np.array([distinct[k] for k in abc])
+        self.flange_rot = rots[per_move[self.move_of]]
+        turning = np.r_[False, per_move[1:] != per_move[:-1]]
+        sel = turning[self.move_of] & (self.s < 1.0)
+        if sel.any():
+            m = self.move_of[sel]
+            self.flange_rot[sel] = slerp(rots[per_move[m - 1]], rots[per_move[m]], self.s[sel])
         self.flange = self.tcp - self.flange_rot @ tool_off
         self.vel_mm_s = np.array([p.vel_m_s * 1000.0 for p in self.plan.moves])[self.move_of]
         self.to_work = world_work.inverse()

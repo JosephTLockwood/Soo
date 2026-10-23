@@ -1,9 +1,11 @@
 """Place the toolpath in the robot BASE frame and check it against config limits.
 
-v1 scope: planar, constant torch orientation. The orientation is given in the
-work frame (G-code frame) and composed with work_frame -> BASE, so a rotated
-work frame keeps the torch pointing the same way relative to the part.
-Reachability, singularities and collisions are NOT checked here.
+Orientation is given in the work frame (G-code frame) and composed with
+work_frame -> BASE, so a rotated work frame keeps the torch pointing the same way
+relative to the part. A move without TX/TY/TZ (every NX file) gets the constant
+[orientation]; a move with a tool axis (orientation.py) gets that axis, with its
+TR turn or, when the turn is free, the turn nearest the [orientation].
+Reachability, singularities and collisions are NOT checked here (robot.py).
 
 It also decides how the motions are split into KRL modules when there are more
 than [krl] max_motions_per_module (see split_parts).
@@ -16,7 +18,8 @@ from dataclasses import dataclass, field
 
 from .config import CellConfig
 from .diagnostics import Diagnostic, Diagnostics
-from .frames import AXIS_VECTORS, Frame, matvec
+from .frames import AXIS_VECTORS, Frame, matmul, matrix_to_abc, matvec
+from .orientation import default_turn, tool_rotation
 from .toolpath import Move, MoveKind, Toolpath
 
 # Sections mock export needs values for (mock or verified). Load and home are
@@ -34,16 +37,23 @@ class PlannedMove:
     move: Move
     pose: Frame  # TCP pose in BASE coordinates (mm, deg)
     vel_m_s: float  # value for $VEL.CP
+    turn_deg: float | None = None  # TR used for a move with a tool axis (given, or chosen when free)
 
 
 @dataclass
 class Plan:
     moves: list[PlannedMove]
-    torch_tilt_deg: float  # angle between torch axis and work-frame -Z
+    torch_tilt_deg: float  # angle between the [orientation] torch axis and work-frame -Z
     diagnostics: list[Diagnostic]
     # [start, end) indices into moves, one per KRL module. A single entry means
     # one module; more means a main module calling one part module per entry.
     parts: list[tuple[int, int]] = field(default_factory=list)
+    max_tilt_deg: float = 0.0  # largest torch tilt from vertical over all moves
+
+
+def orientation_abc(work: Frame, axis, turn_deg: float, torch_axis: str) -> tuple[float, float, float]:
+    """KUKA A/B/C in BASE of the tool frame for a work-frame tool axis and turn."""
+    return matrix_to_abc(matmul(work.rotation, tool_rotation(axis, turn_deg, torch_axis)))
 
 
 def torch_tilt_deg(orientation: Frame, torch_axis: str) -> float:
@@ -78,8 +88,12 @@ def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
             "check [orientation] and [tool] torch_axis",
         )
 
-    # Constant orientation (v1): the pose rotation is the same for every point.
+    # Without a tool axis the pose rotation is the same for every point.
     pose_abc = work.compose(Frame(0.0, 0.0, 0.0, orient.a, orient.b, orient.c))
+    torch_axis = cfg.torch_axis()
+    per_axis: dict[tuple, tuple[tuple[float, float, float], float]] = {}
+    steep: list[Move] = []
+    max_tilt = tilt
     planned: list[PlannedMove] = []
     for m in toolpath.moves:
         for i, axis in enumerate("XYZ"):
@@ -119,13 +133,35 @@ def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
                 m.source,
             )
 
-        pose = Frame(*work.apply(m.end), pose_abc.a, pose_abc.b, pose_abc.c)
-        planned.append(PlannedMove(m, pose, vel))
+        if m.tool is None:
+            pose = Frame(*work.apply(m.end), pose_abc.a, pose_abc.b, pose_abc.c)
+            planned.append(PlannedMove(m, pose, vel))
+            continue
+        key = (m.tool.axis, m.tool.turn_deg)
+        if key not in per_axis:
+            turn = m.tool.turn_deg
+            if turn is None:
+                turn = default_turn(m.tool.axis, orient.rotation, torch_axis)
+            per_axis[key] = (orientation_abc(work, m.tool.axis, turn, torch_axis), turn)
+        abc, turn = per_axis[key]
+        if m.tool.tilt_deg > TORCH_TILT_WARN_DEG:
+            steep.append(m)
+        max_tilt = max(max_tilt, m.tool.tilt_deg)
+        planned.append(PlannedMove(m, Frame(*work.apply(m.end), *abc), vel, turn))
+
+    if steep:
+        worst = max(steep, key=lambda m: m.tool.tilt_deg)  # type: ignore[union-attr]
+        d.warning(
+            "PLAN_TOOL_AXIS_TILT",
+            f"{len(steep)} move(s) tilt the torch more than {TORCH_TILT_WARN_DEG:g} deg from vertical (up to "
+            f"{worst.tool.tilt_deg:.1f} deg at L{worst.source.line}); check them against the weld procedure",  # type: ignore[union-attr]
+            steep[0].source,
+        )
 
     parts = split_parts(toolpath.moves, cfg.max_motions_per_module, d)
 
     d.raise_if_errors("plan")
-    return Plan(planned, tilt, list(d.items), parts)
+    return Plan(planned, tilt, list(d.items), parts, max_tilt)
 
 
 def split_parts(moves: list[Move], limit: int, d: Diagnostics) -> list[tuple[int, int]]:

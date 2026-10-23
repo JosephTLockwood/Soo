@@ -66,14 +66,46 @@ G-code text
 ```
 
 - The **Toolpath IR** is the single source of truth for the preview, the report and every
-  output format. Variable orientation is added later as an optional per-move orientation;
-  non-planar paths need no IR change.
+  output format. Each move may carry a tool orientation (`Move.tool`, below); non-planar
+  paths need no IR change.
 - **Config** (`config/*.toml`) holds every machine value with a status of
   `unknown | mock | verified`. `verified` needs `verified_by` and `verified_on`.
 - **Production** is blocked while any required section isn't verified (including `[robot]`
   and `[cell]`, which the reach/collision check runs on) **and** while features listed in
   `export.NOT_IMPLEMENTED_BLOCKERS` (weld interface output, approach planning, real NX
   sample) don't exist.
+
+## Tool orientation in G-code (2026-10-23)
+
+Soo's G-code dialect has four optional words for the torch orientation on **G0/G1** lines
+(`orientation.py`):
+
+| Word | Meaning |
+|---|---|
+| `TX TY TZ` | **Tool axis**: a unit vector in the **work frame** (the G-code's own frame), pointing from the wire tip **up the torch**, away from the work: the APT / CL-data sense. A vertical torch above the part is `TX0 TY0 TZ1`. All three on one line; length within 0.001 of 1 (then normalised). |
+| `TR` | **Turn** about the tool axis, degrees, right-handed about it, measured from `ref(axis)` = work +X with its component along the axis removed (work +Y for an axis along ±X). Optional: an axis without `TR` leaves the turn **free** (chosen by the planner, later the pose optimiser). `TR` alone turns the current axis. |
+
+- The words are **modal**: a move carries the last orientation set, and `Move.tool.source`
+  is the line that set it, so traceability goes to that line. Moves before the first `TX TY TZ`
+  (and every file without them, i.e. all NX output today) use the constant `[orientation]`
+  exactly as before; the golden KRL is unchanged.
+- Mapping to the TOOL frame: the `[tool] torch_axis` (the wire, out of the torch) points along
+  −axis and a fixed perpendicular tool axis (tool +Z for torch_axis ±X, else +X) points along
+  `ref(axis)` turned by TR. With KUKA's usual torch_axis +X, `TX0 TY0 TZ1 TR0` is A0 B90 C0 in
+  the work frame, the mock `[orientation]`. A free turn takes the TR that keeps the
+  `[orientation]`'s perpendicular axis closest, so `TX0 TY0 TZ1` without TR writes the same KRL
+  as no orientation at all (tested).
+- Why not reuse existing letters: NX `A/B/C` are machine rotary axes and do not map onto KUKA
+  A/B/C (still refused); `I/J/K` are arc centres here (K refused); `U/V/W` are secondary linear
+  axes on many controllers. A two-letter `T?` word was a lexing error before, so no file that
+  parsed before changes meaning, and a lone `T` (tool change) is still refused.
+- Errors: partial vector (`GC_ORIENT_PARTIAL`), not a unit vector (`GC_ORIENT_NOT_UNIT`), TR
+  outside ±360 or without an axis, orientation words on G2/G3 (`GC_ORIENT_MOTION`: an arc keeps
+  the orientation it starts with). Turning on the spot while depositing is a warning
+  (`GC_REORIENT_IN_PLACE`); a tilt over 45° from vertical is a plan warning with its line.
+- Along a move the orientation changes from the previous move's to this move's; the robot check
+  interpolates it (shortest rotation, in proportion to the path), as a LIN does with
+  `$ORI_TYPE = #VAR`.
 
 ## Robot check (v1.1)
 

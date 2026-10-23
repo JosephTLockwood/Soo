@@ -15,7 +15,9 @@ Supported subset (everything else is an error, with a reason):
   G94          feed per minute
   M2 M30       program end
   configured deposition markers (default test markers M100 / M101)
-Words: G M X Y Z I J F P N.
+  TX TY TZ TR  Soo's tool orientation on G0/G1 lines (orientation.py): tool axis unit
+               vector in the work frame and an optional turn about it
+Words: G M X Y Z I J F P N TX TY TZ TR.
 
 After the whole file is read, beads are grouped into layers by Z (planar v1).
 """
@@ -29,7 +31,8 @@ from enum import Enum
 from .config import DEFAULT_ARC_CHORD_TOLERANCE_MM, CellConfig, Markers
 from .diagnostics import Diagnostic, Diagnostics, SourceRef
 from .frames import Vec3
-from .gcode import Block, Word, iter_blocks
+from .gcode import ORIENTATION_WORDS, Block, Word, iter_blocks
+from .orientation import UNIT_TOLERANCE, tilt_deg, unit
 
 
 class MoveKind(str, Enum):
@@ -45,6 +48,20 @@ class EventKind(str, Enum):
 
 
 @dataclass(frozen=True)
+class ToolAxis:
+    """Requested torch orientation at the END of a move, in the work frame (orientation.py).
+    Modal: every move after the line that set it carries it until another line changes it."""
+
+    axis: Vec3  # unit vector from the wire tip up the torch
+    turn_deg: float | None  # TR; None = free (chosen by the planner / optimiser)
+    source: SourceRef  # the line that set it
+
+    @property
+    def tilt_deg(self) -> float:
+        return tilt_deg(self.axis)
+
+
+@dataclass(frozen=True)
 class Move:
     kind: MoveKind
     start: Vec3 | None  # None only for the first move (robot start pose unknown)
@@ -54,6 +71,7 @@ class Move:
     bead: int | None
     source: SourceRef
     layer: int | None = None  # index into Toolpath.layers; None for non-deposit moves
+    tool: ToolAxis | None = None  # None: the constant [orientation] (every NX file without TX/TY/TZ)
 
     @property
     def length(self) -> float:
@@ -129,6 +147,11 @@ class Toolpath:
         return self._cached("travel", lambda: sum(m.length for m in self.moves if not m.deposit))
 
     @property
+    def has_orientation(self) -> bool:
+        """Any move carries a TX/TY/TZ tool axis (Soo's dialect), so orientation varies per move."""
+        return self._cached("ori", lambda: any(m.tool is not None for m in self.moves))
+
+    @property
     def dwell_s(self) -> float:
         return sum(i.seconds for i in self.items if isinstance(i, DwellEvent))
 
@@ -144,7 +167,7 @@ _UNSUPPORTED_LETTERS = {
     "S": "S (spindle) words are never mapped to weld state",
     "T": "tool change is not supported",
 }
-_ALLOWED_LETTERS = {"G", "M", "X", "Y", "Z", "I", "J", "F", "P", "N"}
+_ALLOWED_LETTERS = {"G", "M", "X", "Y", "Z", "I", "J", "F", "P", "N", *ORIENTATION_WORDS}
 
 _G_GROUPS = {
     0: "motion",
@@ -231,6 +254,7 @@ class _Interpreter:
         self.last_source: SourceRef | None = None
         self.warned_assumed_units = False
         self.move_count = 0
+        self.tool: ToolAxis | None = None  # modal tool orientation (TX TY TZ TR)
         self.stopped = False  # MAX_MOVES reached: the rest of the file is not interpreted
 
     # --- helpers -----------------------------------------------------------
@@ -404,12 +428,58 @@ class _Interpreter:
         if motion_in_block is not None:
             self.motion = motion_in_block
 
-        axes = {w.letter: w.value for w in b.words if w.letter in "XYZ"}
+        axes = {w.letter: w.value for w in b.words if w.letter in ("X", "Y", "Z")}
+        ori = {w.letter: w.value for w in b.words if w.letter in ORIENTATION_WORDS}
+        if ori:
+            tool = self._orientation(ori, src)
+            if tool is None:
+                return
+            if self.motion not in (0, 1):
+                mode = f"G{self.motion}" if self.motion is not None else "not set"
+                self.d.error(
+                    "GC_ORIENT_MOTION",
+                    f"tool orientation words need a G0/G1 move, but the motion mode is {mode}; an arc keeps the "
+                    "orientation it starts with (set TX TY TZ on a G1 before it)",
+                    src,
+                )
+                return
+            self._move(axes, src, tool)
+            return
         if self.motion in (2, 3) and (axes or centre_words):
             # I/J without X/Y/Z is a full circle back to the start point.
             self._arc(axes, {w.letter: w.value for w in centre_words}, src)
         elif axes:
             self._move(axes, src)
+
+    def _orientation(self, ori: dict[str, float], src: SourceRef) -> ToolAxis | None:
+        """The tool orientation a line with TX/TY/TZ/TR sets, or None after reporting why not.
+        TX TY TZ come together (a unit vector); TR alone turns the current axis. A line with
+        the axis but no TR leaves the turn free."""
+        vec = [k for k in ("TX", "TY", "TZ") if k in ori]
+        if vec and len(vec) != 3:
+            missing = ", ".join(k for k in ("TX", "TY", "TZ") if k not in ori)
+            self.d.error("GC_ORIENT_PARTIAL", f"tool axis needs TX, TY and TZ together on one line (missing {missing})", src)
+            return None
+        turn = ori.get("TR")
+        if turn is not None and not -360.0 <= turn <= 360.0:
+            self.d.error("GC_ORIENT_BAD_TURN", f"TR{turn:g}: the turn must be within -360 to 360 deg", src)
+            return None
+        if not vec:
+            if self.tool is None:
+                self.d.error("GC_ORIENT_NO_AXIS", f"TR{turn:g} turns the tool axis, but no TX TY TZ tool axis is set yet", src)
+                return None
+            return ToolAxis(self.tool.axis, turn, src)
+        v = (ori["TX"], ori["TY"], ori["TZ"])
+        length = math.sqrt(sum(c * c for c in v))
+        if abs(length - 1.0) > UNIT_TOLERANCE:
+            self.d.error(
+                "GC_ORIENT_NOT_UNIT",
+                f"tool axis TX{v[0]:g} TY{v[1]:g} TZ{v[2]:g} has length {length:.4f}; it must be a unit vector "
+                f"(within {UNIT_TOLERANCE:g})",
+                src,
+            )
+            return None
+        return ToolAxis(unit(v), turn, src)
 
     def _target(self, axes: dict[str, float], src: SourceRef) -> Vec3 | None:
         """End point in mm, or None after reporting why it can't be known."""
@@ -447,7 +517,9 @@ class _Interpreter:
             return True
         return False
 
-    def _move(self, axes: dict[str, float], src: SourceRef) -> None:
+    def _move(self, axes: dict[str, float], src: SourceRef, tool: ToolAxis | None = None) -> None:
+        """A G0/G1 to `axes` (missing ones modal). `tool`: a new orientation set on this line
+        (it becomes modal only if the move is accepted)."""
         if self.motion is None:
             self.d.error("GC_NO_MOTION_MODE", "axis words without an active G0/G1/G2/G3", src)
             return
@@ -476,10 +548,19 @@ class _Interpreter:
 
         if not self._room(1, src):
             return
-        move = Move(kind, start, end, feed, self.deposit, self.bead if self.deposit else None, src)
+        new_tool = tool if tool is not None else self.tool
+        move = Move(kind, start, end, feed, self.deposit, self.bead if self.deposit else None, src, tool=new_tool)
         if start is not None and move.length < 1e-9:
-            self.d.warning("GC_ZERO_LENGTH", "move has zero length (kept, emitted as-is)", src)
+            if tool is None or tool == self.tool:
+                self.d.warning("GC_ZERO_LENGTH", "move has zero length (kept, emitted as-is)", src)
+            elif self.deposit:
+                self.d.warning(
+                    "GC_REORIENT_IN_PLACE",
+                    "the torch turns on the spot while deposition is ON: metal piles up there for as long as the turn takes",
+                    src,
+                )
         self.items.append(move)
+        self.tool = new_tool
         self.pos = list(end)
         if self.deposit:
             self.bead_moves += 1
@@ -560,7 +641,7 @@ class _Interpreter:
                 ang, r = a0 + sweep * t, r0 + (r1 - r0) * t
                 p = (cx + r * math.cos(ang), cy + r * math.sin(ang), start[2] + (end[2] - start[2]) * t)
             self.items.append(
-                Move(MoveKind.ARC, prev, p, self.feed, self.deposit, self.bead if self.deposit else None, src)
+                Move(MoveKind.ARC, prev, p, self.feed, self.deposit, self.bead if self.deposit else None, src, tool=self.tool)
             )
             prev = p
         self.pos = list(end)
