@@ -13,7 +13,7 @@ PROGRAM_KEYS = {
     "name", "path", "sha256", "text", "line_count", "ok", "stage_failed", "diagnostics", "moves", "events",
     "layers", "stats", "bounds", "scene", "krl", "checks", "production_blockers", "robot",
 }  # fmt: skip
-MOVE_KEYS = {"id", "line", "kind", "deposit", "bead", "layer", "start", "end", "feed_mm_min", "vel_m_s"}
+MOVE_KEYS = {"id", "line", "kind", "deposit", "bead", "layer", "start", "end", "feed_mm_min", "vel_m_s", "tool_axis", "turn_deg"}
 STATS_KEYS = {"moves", "beads", "layers", "weld_length_mm", "travel_length_mm", "est_time_s"}
 
 
@@ -43,6 +43,7 @@ def test_square(mock_cfg):
     assert weld == {
         "id": 2, "line": 6, "kind": "linear", "deposit": True, "bead": 1, "layer": 0,
         "start": [10.0, 10.0, 1.0], "end": [50.0, 10.0, 1.0], "feed_mm_min": 600.0, "vel_m_s": 0.01,
+        "tool_axis": None, "turn_deg": None,
     }  # fmt: skip
     assert v["events"] == [
         {"line": 5, "kind": "deposit_on", "bead": 1, "after_move": 1},

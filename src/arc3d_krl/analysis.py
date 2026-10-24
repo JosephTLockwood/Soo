@@ -245,6 +245,7 @@ def _toolpath(text: str, cfg: CellConfig | None) -> Toolpath:
 
 def _moves(toolpath: Toolpath, planned: Plan | None) -> list[dict]:
     vel = {id(p.move): p.vel_m_s for p in planned.moves} if planned else {}
+    turn = {id(p.move): p.turn_deg for p in planned.moves} if planned else {}
     out = []
     for i, m in enumerate(toolpath.moves):
         v = vel.get(id(m))
@@ -260,6 +261,10 @@ def _moves(toolpath: Toolpath, planned: Plan | None) -> list[dict]:
                 "end": _vec(m.end),
                 "feed_mm_min": None if m.feed_mm_min is None else _r(m.feed_mm_min),
                 "vel_m_s": None if v is None else _r(v, 6),
+                # tool axis at the end of the move (work frame, wire tip up the torch; TX TY TZ), and
+                # the turn about it the KRL uses; null without TX TY TZ (the constant [orientation])
+                "tool_axis": None if m.tool is None else _vec(m.tool.axis, 5),
+                "turn_deg": None if turn.get(id(m)) is None else _r(turn[id(m)], 3),
             }
         )
     return out

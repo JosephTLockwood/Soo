@@ -181,3 +181,32 @@ def test_session_uses_the_config_deposition_and_reslices_when_it_changes():
     s = client.get("/api/session", headers=h).json()
     assert s["plate"]["stats"]["flagged_beads"] > 0  # 45 deg is now beyond the horizontal limit
     assert any(d["code"] == "SLICE_BEAD_OVERHANG" and d["text"] == "M100" for d in s["program"]["diagnostics"])
+
+
+def test_viewer_data_tool_axis_per_move_and_overhang_per_line():
+    from fastapi.testclient import TestClient
+
+    from arc3d_krl.app.server import create_app
+    from arc3d_krl.app.session import Session
+
+    client = TestClient(create_app(Session(settings_path=None), "t"))
+    h = {"X-Arc3d-Token": "t"}
+    s = client.post("/api/model/import?name=r.stl&mode=replace", content=(PARTS / "ramp_60.stl").read_bytes(),
+                    headers={**h, "content-type": "application/octet-stream"}).json()
+    moves = s["program"]["moves"]
+    tilted = [m for m in moves if m["deposit"] and m["tool_axis"]]
+    assert tilted and all(abs(sum(c * c for c in m["tool_axis"]) - 1) < 1e-3 for m in tilted)
+    assert all(m["turn_deg"] is not None for m in tilted)  # the turn the KRL uses
+    over = s["plate"]["overhang"]
+    welded = {m["line"] for m in moves if m["deposit"]}
+    assert set(over["lines"]) == welded  # one entry per welded G-code line
+    beyond = [a for a, lim in zip(over["alpha_deg"], over["limit_deg"]) if a is not None and lim is not None and a > lim]
+    assert beyond and max(beyond) == pytest.approx(60, abs=1.5)  # the 60 deg ramp, past the 50 deg limit
+    assert s["program"]["robot"]["model"]["wrist_singularity_deg"] == 1.0
+
+
+def test_overhang_is_measured_without_deposition_too():
+    plate = slice_file("ramp_45.stl")[0]
+    r = slicer.run(plate, None)
+    assert r.overhang["lines"] and max(a for a in r.overhang["alpha_deg"] if a is not None) == pytest.approx(45, abs=1.5)
+    assert set(r.overhang["limit_deg"]) == {None}  # no limits without [deposition]

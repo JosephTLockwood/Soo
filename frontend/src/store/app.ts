@@ -7,7 +7,7 @@ import { buildRobotIndex, type RobotIndex } from "@/lib/robot";
 import { resetPlayback } from "./playback";
 import { applyTheme, isThemeMode, onSystemThemeChange, resolveTheme, type ThemeMode, type ThemeName } from "@/theme";
 
-export type Tab = "problems" | "gcode" | "krl" | "checks";
+export type Tab = "problems" | "gcode" | "krl" | "checks" | "joints";
 export type CameraPreset = "iso" | "top" | "front" | "fit" | "cell";
 export type SelectOrigin = "viewport" | "gcode" | "krl" | "problems" | "playback";
 
@@ -47,6 +47,10 @@ export interface ViewState {
   showRobot: boolean;
   /** with the robot shown, beads not yet deposited at the playback position */
   ahead: "faint" | "hidden";
+  /** short ticks along the tool axis on weld moves that have one (TX TY TZ) */
+  showToolAxis: boolean;
+  /** weld moves coloured by the slicer's overhang instead of the weld colour */
+  heatMap: boolean;
 }
 
 interface Selection {
@@ -91,6 +95,8 @@ const initialView: ViewState = {
   ortho: false,
   showRobot: true,
   ahead: "faint",
+  showToolAxis: true,
+  heatMap: false,
 };
 
 function readThemeMode(): ThemeMode {

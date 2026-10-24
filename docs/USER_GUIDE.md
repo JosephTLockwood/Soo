@@ -143,6 +143,18 @@ the arm and torch don't hit the table, pedestal, reamer or the part printed so f
 dimensions are measured from the cell CAD and **not yet verified** against KUKA's data, so
 treat a "passed" as a good sign, not proof. KUKA's own simulator remains the reference.
 
+When the program gives the torch a tool axis but not its turn about the wire (Soo's slicer does
+this for tilted beads), Soo **chooses the turn** for every move so the wrist stays away from its
+singularity, the joints stay inside their limits and nothing collides; the Problems tab lists what
+it traded off, and every move for which no turn works is an error at its line.
+
+- **Torch axis** (legend, top right) draws a short tick along the torch on every welded move that
+  has a tool axis.
+- **Overhang** (legend, for a sliced part) colours the welds by overhang: teal is supported, amber
+  is close to the limit for its weld position, red is beyond it or has nothing below.
+- **Joints** (bottom tab) charts A1–A6 along the whole checked path, with the joint limits dashed
+  and the wrist singularity band on A5; click a chart to move the robot to that point.
+
 ## Your own robot, torch or cell (packs)
 
 A **pack** (`.soopack` file) adds a robot, a torch or a cell layout without changing Soo. Someone

@@ -446,6 +446,8 @@ def _model_dict(m: RobotModel, cfg: CellConfig | None = None) -> dict[str, Any]:
         "dims_mm": {k: _r(getattr(m.dims, k), 3) for k in ("d1", "a1", "a2", "a3", "d4", "d6")},
         "joint_limits_deg": [[_r(lo, 3), _r(hi, 3)] for lo, hi in m.joint_limits_deg],
         "max_speed_deg_s": [_r(x, 3) for x in m.max_speed_deg_s] if m.max_speed_deg_s else None,
+        "wrist_singularity_deg": _r(m.wrist_singularity_deg, 3),
+        "wrist_warning_deg": _r(m.wrist_warning_deg, 3),
         "catalog_id": m.catalog_id,
         # meshes only while the dims are still the library's (else they would not fit the model)
         "mesh_base_url": robots.mesh_base_url(m.catalog_id, asdict(m.dims)),

@@ -28,6 +28,7 @@ MOCK_REQUIRED = ("markers", "tool", "base", "work_frame", "orientation", "speeds
 
 MM_PER_MIN_PER_M_PER_S = 60_000.0
 TORCH_TILT_WARN_DEG = 45.0
+TILT_SLACK_DEG = 0.5  # the G-code writes unit vectors to 4 decimals
 MAX_PARTS = 99  # part modules are named <NAME>_P01 .. <NAME>_P99
 MIN_VEL_M_S = 0.0001  # $VEL.CP is written with 6 decimals; slower is a mistake, not a speed
 
@@ -99,6 +100,10 @@ def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
     per_axis: dict[tuple, tuple[tuple[float, float, float], float]] = {}
     steep: list[Move] = []
     max_tilt = tilt
+    # Tool axes are judged against what the weld procedure allows ([deposition] max_tilt_deg) when
+    # that is known, else against TORCH_TILT_WARN_DEG; a little slack for rounding in the G-code.
+    allowed = cfg.deposition().max_tilt_deg if cfg.section("deposition").usable else TORCH_TILT_WARN_DEG
+    allowed_from = "[deposition] max_tilt_deg" if cfg.section("deposition").usable else "the default warning angle"
     planned: list[PlannedMove] = []
     for m in toolpath.moves:
         for i, axis in enumerate("XYZ"):
@@ -149,7 +154,7 @@ def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
                 turn = default_turn(m.tool.axis, orient.rotation, torch_axis)
             per_axis[key] = (orientation_abc(work, m.tool.axis, turn, torch_axis), turn)
         abc, turn = per_axis[key]
-        if m.tool.tilt_deg > TORCH_TILT_WARN_DEG:
+        if m.tool.tilt_deg > allowed + TILT_SLACK_DEG:
             steep.append(m)
         max_tilt = max(max_tilt, m.tool.tilt_deg)
         planned.append(PlannedMove(m, Frame(*work.apply(m.end), *abc), vel, turn))
@@ -158,7 +163,7 @@ def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
         worst = max(steep, key=lambda m: m.tool.tilt_deg)  # type: ignore[union-attr]
         d.warning(
             "PLAN_TOOL_AXIS_TILT",
-            f"{len(steep)} move(s) tilt the torch more than {TORCH_TILT_WARN_DEG:g} deg from vertical (up to "
+            f"{len(steep)} move(s) tilt the torch more than {allowed:g} deg from vertical ({allowed_from}; up to "
             f"{worst.tool.tilt_deg:.1f} deg at L{worst.source.line}); check them against the weld procedure",  # type: ignore[union-attr]
             steep[0].source,
         )

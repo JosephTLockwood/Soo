@@ -63,6 +63,8 @@ interface Move {
   end: Vec3;
   feed_mm_min: number | null;   // null for rapids
   vel_m_s: number | null;       // $VEL.CP that will be used; null if plan stage failed
+  tool_axis: Vec3 | null;       // TX TY TZ at the end of the move (work frame, wire tip up the torch); null = [orientation]
+  turn_deg: number | null;      // turn about it the KRL uses (TR, or the pose optimiser's choice)
 }
 
 interface ProcessEvent {
@@ -354,7 +356,10 @@ interface PlatePart { id: string; name: string; sha256: string; up: UpAxis; rota
   size_mm: Vec3; triangles: number; bodies: number; notes: string[] }   // notes: unit / mesh repairs
 interface PlateView { settings: SliceSettings; parts: PlatePart[]; up_axes: UpAxis[];
   stats: { layers; height_mm; printed_height_mm; beads; weld_length_mm;
-    torch: "tilt" | "vertical"; tilted_beads; max_tilt_deg; flagged_beads } }
+    torch: "tilt" | "vertical"; tilted_beads; max_tilt_deg; flagged_beads };
+  // per welded G-code line: overhang (growth direction from vertical) at its end point, null = nothing
+  // below; and the [deposition] limit of its weld position (null while [deposition] is unknown)
+  overhang: { lines: number[]; alpha_deg: (number | null)[]; limit_deg: (number | null)[] } }
 // POST /api/plate/parts/{id}/suggest-orientation: every up axis x turns 0/45/90/135 (and the current
 // turn), best first: unsupported area summed over all layers (what SLICE_OVERHANG flags), worst layer,
 // height. Turns only decide `fits` ([limits] work volume; null without [limits]).

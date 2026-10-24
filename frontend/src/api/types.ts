@@ -61,6 +61,10 @@ export interface Move {
   end: Vec3;
   feed_mm_min: number | null;
   vel_m_s: number | null;
+  /** tool axis at the end of the move (work frame, wire tip up the torch: TX TY TZ); null = the constant [orientation] */
+  tool_axis?: Vec3 | null;
+  /** turn about the tool axis the KRL uses (given by TR, or chosen by the pose optimiser) */
+  turn_deg?: number | null;
 }
 
 export interface ProcessEvent {
@@ -211,6 +215,8 @@ export interface PlateView {
     flagged_beads?: number;
   };
   up_axes: UpAxis[];
+  /** per welded G-code line: overhang at its end point and the [deposition] limit of its weld position (heat map) */
+  overhang?: { lines: number[]; alpha_deg: (number | null)[]; limit_deg: (number | null)[] };
 }
 
 export interface SessionView {
@@ -300,6 +306,9 @@ export interface RobotModel {
   source: string;
   dims_mm: { d1: number; a1: number; a2: number; a3: number; d4: number; d6: number };
   joint_limits_deg: [number, number][];
+  /** |A5| below this is an error / a warning (older back ends omit them) */
+  wrist_singularity_deg?: number;
+  wrist_warning_deg?: number;
   /** null = joint speed check not run */
   max_speed_deg_s: number[] | null;
   /** robot library entry the [robot] values came from (optional: older back ends omit it) */

@@ -471,7 +471,8 @@ class Session:
         if self.plate is None or self.slice_result is None:
             return None
         return {"settings": self.plate.settings.to_dict(), "parts": [p.view() for p in self.plate.parts],
-                "stats": self.slice_result.stats, "up_axes": list(slicer.UP_AXES)}
+                "stats": self.slice_result.stats, "up_axes": list(slicer.UP_AXES),
+                "overhang": self.slice_result.overhang}
 
     def program_view(self) -> dict[str, Any] | None:
         with self.lock:

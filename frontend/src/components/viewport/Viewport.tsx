@@ -88,8 +88,12 @@ function LegendToggle({
 
 function Legend() {
   const view = useApp((s) => s.view);
+  const program = useApp((s) => s.session?.program);
+  const plate = useApp((s) => s.session?.plate);
+  const hasAxes = !!program?.moves.some((m) => m.tool_axis);
+  const hasHeat = !!plate?.overhang?.lines.length;
   return (
-    <div className="overlay pointer-events-auto flex items-center p-0.5">
+    <div className="overlay pointer-events-auto flex min-w-0 flex-wrap items-center justify-end p-0.5">
       <LegendToggle on={null} label="Weld" tip="Deposit moves (between the configured on/off markers)" swatch={<span className="h-[3px] w-4 rounded-full bg-weld" />} />
       <LegendToggle
         on={view.showTravel}
@@ -124,6 +128,24 @@ function Legend() {
         tip="Work volume ([limits]), table and robot base. Click to hide."
         swatch={<span className="size-2.5 rounded-[2px] border border-faint" />}
       />
+      {hasAxes && (
+        <LegendToggle
+          on={view.showToolAxis}
+          onChange={(v) => setView({ showToolAxis: v })}
+          label="Torch axis"
+          tip="A short tick along the tool axis (from the wire tip up the torch) on weld moves that set one (TX TY TZ). Click to hide."
+          swatch={<span className="h-3 w-0 border-l-[1.5px] border-accent" />}
+        />
+      )}
+      {hasHeat && (
+        <LegendToggle
+          on={view.heatMap}
+          onChange={(v) => setView({ heatMap: v })}
+          label="Overhang"
+          tip="Colour welds by overhang (growth direction from vertical): teal supported, amber near the [deposition] limit of the weld position, red beyond it or with nothing below. Click to switch."
+          swatch={<span className="h-[3px] w-4 rounded-full bg-gradient-to-r from-[#2e9e85] via-[#f2bf33] to-[#e02929]" />}
+        />
+      )}
     </div>
   );
 }

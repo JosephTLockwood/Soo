@@ -11,6 +11,7 @@ import {
   eventPoints,
   fitView,
   layerVisible,
+  moveVisible,
   pickSegment,
   segmentsForMoves,
   boundsOfPoints,
@@ -26,6 +27,7 @@ import { robotDrawn } from "@/lib/preview";
 import { useHover } from "./hover";
 import { dotTexture, ringTexture, tokenColor, tokenNumber } from "./three-utils";
 import { LINE_WIDTHS } from "@/theme";
+import { heatColors, overhangByLine, toolAxisTicks } from "@/lib/overhang";
 
 export const UP = new THREE.Vector3(0, 0, 1);
 
@@ -40,6 +42,7 @@ function usePalette() {
       on: tokenColor("on"),
       off: tokenColor("off"),
       select: tokenColor("select"),
+      accent: tokenColor("accent"),
       fg: tokenColor("fg"),
       faint: tokenColor("faint"),
       gridCell: tokenColor("vp-grid-cell"),
@@ -189,10 +192,17 @@ function PathLines({ program, filter, grow }: { program: ProgramView; filter: Pa
   const ahead = useApp((s) => s.view.ahead);
   const invalidate = useThree((s) => s.invalidate);
   const weldRef = useRef<LineSegments2 | null>(null);
+  const plate = useApp((s) => s.session?.plate);
+  const heat = useApp((s) => s.view.heatMap) && !!plate?.overhang?.lines.length;
   const geo = useMemo(() => {
     const zr = program.bounds ? { min: program.bounds.min[2], max: program.bounds.max[2] } : undefined;
     return buildPathGeometry(program.moves, d.eff, filter, zr);
   }, [program, d.eff, filter]);
+  // overhang heat map: the weld segments take the slicer's per-line colours (material colour white)
+  const heatCols = useMemo(
+    () => (heat ? heatColors(geo.weld.moveIds, program.moves, overhangByLine(plate)) : null),
+    [heat, geo, program, plate],
+  );
   useEffect(() => {
     useHover.getState().setPickSet(geo.pick);
   }, [geo]);
@@ -219,10 +229,31 @@ function PathLines({ program, filter, grow }: { program: ProgramView; filter: Pa
         <FatSegments positions={geo.weld.positions} color={pal.weld} width={pal.lines.weld * 0.6} opacity={0.16} renderOrder={1} />
       )}
       {geo.weld.count > 0 && (
-        <FatSegments objRef={weldRef} positions={geo.weld.positions} colors={geo.weld.shades} color={pal.weld} width={pal.lines.weld} renderOrder={2} />
+        <FatSegments
+          objRef={weldRef}
+          positions={geo.weld.positions}
+          colors={heatCols ?? geo.weld.shades}
+          color={heatCols ? WHITE : pal.weld}
+          width={pal.lines.weld}
+          renderOrder={2}
+        />
       )}
     </group>
   );
+}
+
+const WHITE = new THREE.Color(1, 1, 1);
+
+/** A short tick along the tool axis (wire tip up the torch) on weld moves that have one (TX TY TZ). */
+function ToolAxisTicks({ program, filter, size }: { program: ProgramView; filter: PathFilter; size: number }) {
+  const pal = usePalette();
+  const d = derive(program);
+  const pos = useMemo(
+    () => toolAxisTicks(program.moves, (m) => moveVisible(m, d.eff[m.id], filter), size),
+    [program, d.eff, filter, size],
+  );
+  if (!pos.length) return null;
+  return <FatSegments positions={pos} color={pal.accent} width={1.2} opacity={0.85} renderOrder={3} />;
 }
 
 /** The bead a collision on the current playback move hits, drawn in the error colour. */
@@ -611,6 +642,7 @@ export function Scene({ program, reserveLeft = 0 }: { program: ProgramView; rese
       {view.showVolume && program.robot?.cell_mesh_url && <CellMesh program={program} url={program.robot.cell_mesh_url} />}
       {robotBase && view.showVolume && !robotOn && <RobotBase at={robotBase} status={baseStatus} />}
       <PathLines program={program} filter={filter} grow={robotOn} />
+      {view.showToolAxis && <ToolAxisTicks program={program} filter={filter} size={Math.min(15, Math.max(4, glyph * 0.4))} />}
       {view.showEvents && <EventMarkers program={program} filter={filter} />}
       <Highlights program={program} />
       {robotOn ? (

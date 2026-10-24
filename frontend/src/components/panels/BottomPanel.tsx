@@ -7,6 +7,7 @@ import { setTab, useApp, type Tab } from "@/store/app";
 import { CountPill } from "@/components/ui/badges";
 import { ChecksPanel, classifyCheck } from "./ChecksPanel";
 import { GcodePanel } from "./GcodePanel";
+import { JointsPanel } from "./JointsPanel";
 import { KrlPanel } from "./KrlPanel";
 import { ProblemsPanel } from "./ProblemsPanel";
 
@@ -73,6 +74,9 @@ export function BottomPanel({ program }: { program: ProgramView }) {
       ),
     },
     { id: "checks", label: "Checks & report", extra: unchecked > 0 ? <CountPill n={unchecked} tone="bad" /> : null },
+    ...(program.robot?.status === "checked"
+      ? [{ id: "joints" as Tab, label: "Joints", extra: program.robot.optimiser?.status === "optimised" ? <span className="text-2xs text-faint">optimised</span> : null }]
+      : []),
   ];
 
   return (
@@ -118,6 +122,9 @@ export function BottomPanel({ program }: { program: ProgramView }) {
         </Tabs.Content>
         <Tabs.Content value="checks" className="h-full focus:outline-none">
           <ChecksPanel program={program} config={config} />
+        </Tabs.Content>
+        <Tabs.Content value="joints" className="h-full focus:outline-none">
+          <JointsPanel program={program} />
         </Tabs.Content>
       </div>
     </Tabs.Root>

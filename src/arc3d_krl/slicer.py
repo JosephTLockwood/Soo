@@ -613,8 +613,13 @@ def _length(pts: np.ndarray) -> float:
 
 def _simplify(pts: np.ndarray, tol: float) -> np.ndarray:
     """Douglas-Peucker on an open polyline (keeps both ends)."""
+    return pts[_simplify_keep(pts, tol)]
+
+
+def _simplify_keep(pts: np.ndarray, tol: float) -> np.ndarray:
+    """The points _simplify keeps, as a mask."""
     if len(pts) < 3:
-        return pts
+        return np.ones(len(pts), dtype=bool)
     keep = np.zeros(len(pts), dtype=bool)
     keep[0] = keep[-1] = True
     stack = [(0, len(pts) - 1)]
@@ -632,7 +637,7 @@ def _simplify(pts: np.ndarray, tol: float) -> np.ndarray:
             m = i + 1 + k
             keep[m] = True
             stack += [(i, m), (m, j)]
-    return pts[keep]
+    return keep
 
 
 # --- beads ---------------------------------------------------------------------------------
@@ -647,6 +652,7 @@ class Bead:
     # Torch orientation (_orient_layer), one row per point, or None = the vertical torch:
     axes: np.ndarray | None = None  # (k, 3) tool axis in the G-code frame (orientation.py)
     alpha: np.ndarray | None = None  # (k,) overhang: growth direction from vertical, deg; NaN = no support
+    limit: np.ndarray | None = None  # (k,) [deposition] overhang limit of each point's weld position, deg
 
 
 def _loop_from(path, seam: np.ndarray) -> np.ndarray:
@@ -968,6 +974,20 @@ def _overhang_zone(region: list, below_region: list, w: float) -> list:
                            -SLIVER_MM / 2), SLIVER_MM / 2)
 
 
+@dataclass(frozen=True)
+class _Measure:
+    """Stands in for [deposition] when it is unknown or tilt is off: no tilt, no limits, no flags."""
+
+    max_tilt_deg: float = 0.0
+    lead_lag_deg: float = 0.0
+    overhang_limit_deg: dict = field(default_factory=lambda: {p: 90.0 for p in ("flat", "horizontal", "vertical_up",
+                                                                                "overhead")})
+    status: Any = None  # falsy: the limits are not real, Bead.limit stays None
+
+
+_MEASURE_ONLY = _Measure()
+
+
 def _target_tilt(alpha: np.ndarray, dep) -> np.ndarray:
     """Torch tilt (deg) aimed for at overhang alpha: along the growth direction, at most
     max_tilt_deg. Past the flat position's limit the torch goes at least into the horizontal
@@ -1053,7 +1073,9 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
         final_tilt = np.degrees(np.arccos(np.clip(axes[:, 2], -1.0, 1.0)))
         _flag(bead, layer, alpha, final_tilt, dep, flags)
         side_paths += _cover([bead], w)
+        limit = np.array([dep.overhang_limit_deg[weld_position(t)] for t in final_tilt]) if dep.status else None
         bead.alpha = alpha[vertex]
+        bead.limit = None if limit is None else limit[vertex]
         if final_tilt.max() < TILT_MIN_DEG and not lead:
             continue  # the vertical torch: the bead is written as before
         keep = vertex.copy()
@@ -1062,6 +1084,7 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
             if keep[i] or math.degrees(math.acos(min(1.0, float(axes[i] @ axes[last])))) >= ORIENT_KEEP_DEG:
                 keep[i], last = True, i
         bead.pts, bead.axes, bead.alpha = pts[keep], axes[keep], alpha[keep]
+        bead.limit = None if limit is None else limit[keep]
 
 
 def _flag(bead: Bead, layer: int, alpha: np.ndarray, tilt: np.ndarray, dep, flags: list[BeadFlag]) -> None:
@@ -1144,12 +1167,14 @@ def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Findin
             beads += mine
         layers.append(Layer(i, (i + 1) * h, beads, layer_region))
     _order(layers)
-    if tilting:
-        below_cover: list = []
-        for k, L in enumerate(layers):
-            zone = _overhang_zone(L.region, layers[k - 1].region, w) if k else None
-            _orient_layer(L.beads, below_cover, zone, L.index, st, deposition, findings)  # type: ignore[arg-type]
-            below_cover = _support(L.beads, w)
+    # The overhang of every bead point is measured either way (the viewer's heat map); the torch
+    # tilts and beads are flagged only with a usable [deposition] and tilt_torch on.
+    measure = deposition if tilting else _MEASURE_ONLY
+    below_cover: list = []
+    for k, L in enumerate(layers):
+        zone = _overhang_zone(L.region, layers[k - 1].region, w) if k else None
+        _orient_layer(L.beads, below_cover, zone, L.index, st, measure, findings if tilting else [])  # type: ignore[arg-type]
+        below_cover = _support(L.beads, w)
     tilted = [b for L in layers for b in L.beads if b.axes is not None]
     stats = {"layers": n_layers, "height_mm": height, "printed_height_mm": n_layers * h,
              "beads": sum(len(L.beads) for L in layers),
@@ -1324,6 +1349,7 @@ def to_gcode(plate: Plate, layers: list[Layer], stats: dict[str, Any]) -> tuple[
              "G21", "G90", "G17"]
     layer_line: dict[int, int] = {}
     bead_line: dict[int, int] = {}
+    over: dict[str, list] = {"lines": [], "alpha_deg": [], "limit_deg": []}
     z_top = 0.0
     started = False
     written: str | None = None  # the tool axis words in force (modal), None before any
@@ -1341,17 +1367,23 @@ def to_gcode(plate: Plate, layers: list[Layer], stats: dict[str, Any]) -> tuple[
         lines.append(f"; layer {L.index + 1} of {len(layers)}, Z {_n(L.z)} mm, {len(L.beads)} bead(s)")
         for b in L.beads:
             if b.axes is None:
-                pts = _simplify(b.pts, SIMPLIFY_MM)
+                keep = _simplify_keep(b.pts, SIMPLIFY_MM)
+                pts = b.pts[keep]
                 words: list[str | None] = [None if written is None else _axis_words(VERTICAL)] * len(pts)
             else:  # already thinned where the axis allows (_orient_layer); simplifying would drop turns
+                keep = np.ones(len(b.pts), dtype=bool)
                 pts, words = b.pts, [_axis_words(a) for a in b.axes]
+            alpha = b.alpha[keep] if b.alpha is not None and len(b.alpha) == len(keep) else None
+            limit = b.limit[keep] if b.limit is not None and len(b.limit) == len(keep) else None
             x, y = pts[0]
             prev = (_n(x), _n(y))
             moves: list[tuple[str, str | None]] = []
-            for (px, py), wd in zip(pts[1:], words[1:]):
+            point_of: list[int] = []
+            for k, ((px, py), wd) in enumerate(zip(pts[1:], words[1:]), start=1):
                 cur = (_n(px), _n(py))
                 if cur != prev:
                     moves.append((f"G1 X{cur[0]} Y{cur[1]}" + ("" if moves else f" F{f_weld}"), wd))
+                    point_of.append(k)
                     prev = cur
             if not moves:  # shorter than the 0.001 mm the G-code is written to: nothing to weld
                 continue
@@ -1364,10 +1396,17 @@ def to_gcode(plate: Plate, layers: list[Layer], stats: dict[str, Any]) -> tuple[
                 started = True
             lines += [f"G1 Z{_n(L.z)} F{_n(DESCENT_F)}", "M100"]
             bead_line[id(b)] = len(lines)
+            if alpha is not None:  # the overhang at the end point of each weld move (NaN: nothing below)
+                for j, k in enumerate(point_of):
+                    over["lines"].append(len(lines) + 1 + j)
+                    a = float(alpha[k])
+                    over["alpha_deg"].append(None if math.isnan(a) else round(a, 1))
+                    over["limit_deg"].append(None if limit is None else float(limit[k]))
             lines += [mv + axis(wd) for mv, wd in moves]
             lines.append("M101")
             z_top = max(z_top, L.z)
     lines += [f"G0 Z{_n(z_top + END_LIFT_MM)}", "M30"]
+    stats["overhang"] = over
     return "\n".join(lines) + "\n", layer_line, bead_line
 
 
@@ -1432,6 +1471,9 @@ class SliceResult:
     text: str
     diagnostics: list[Diagnostic]
     stats: dict[str, Any]
+    # per welded G-code line: the overhang at its end point and the limit of its weld position
+    # ({lines, alpha_deg, limit_deg}; limit_deg entries null without [deposition]): the heat map
+    overhang: dict[str, list] = field(default_factory=dict)
 
 
 def run(plate: Plate, deposition=None) -> SliceResult:
@@ -1448,4 +1490,5 @@ def run(plate: Plate, deposition=None) -> SliceResult:
         label = "MOCK example values" if deposition.status.value == "mock" else "verified values"
         diags.append(Diagnostic(Severity.INFO, "SLICE_TILT", f"the torch tilts into overhangs on {stats['tilted_beads']} "
                                 f"bead(s), up to {stats['max_tilt_deg']:g} deg from vertical ([deposition]: {label})"))
-    return SliceResult(plate.program_name(), text, diags, stats)
+    overhang = stats.pop("overhang", {})
+    return SliceResult(plate.program_name(), text, diags, stats, overhang)
