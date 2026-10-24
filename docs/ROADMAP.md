@@ -1,6 +1,6 @@
 # Soo roadmap: what's left
 
-Status as of 2026-10-21. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
+Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
 
 ## 1. Software I can finish now
 
@@ -16,19 +16,57 @@ Status as of 2026-10-21. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ✅ GitHub Actions: all tests + `Soo.exe` build + smoke test on every push (download the exe from the run's artifacts)
 - ✅ **Parts from CAD:** drag a STEP / STL onto the window (or Open…); Soo slices it into planar
   layers (perimeters, zig-zag infill, thin walls as one bead) and the G-code goes through the normal
-  pipeline. Add to plate / Replace when parts are loaded. Overhangs and features thinner than a
-  bead are reported per layer. STEP import is bundled in Soo.exe (gmsh); exe about +35 MB.
+  pipeline. Add to plate / Replace when parts are loaded. STEP import is bundled in Soo.exe (gmsh).
+- ✅ Custom robots, torches and cell as packs (docs/PACKS.md)
 - ⬜ Slicer: show the part model itself (translucent) in the 3D view, and drag parts to place them
 - ⬜ Bead preview: draw welds as tubes of the configured bead size, not lines
-- ⬜ Smoother beads: optional path approximation inside a bead, so the robot doesn't stop at every corner (needs a KUKA check of trigger timing, see ARCHITECTURE.md)
-- ⬜ **Custom robots, torches and cell (after the real-robot/torch release):** import "pack" files made by a
-  converter from STEP (3D model, joint layout, limits, tool point, collision shapes), labelled custom / not verified
-  and validated like the KUKA library; "Import cell…" to refresh table/pedestal/reamer/guarding with a diff to accept.
-  Packs stay the route for robots/torches/cells; STEP import for *parts* is now inside Soo (slicer).
-- ⬜ Suggest the torch orientation (A, about the vertical) from where the part sits relative to the robot, so the wrist stays bent and untwisted (e.g. A ≈ 180° − robot azimuth to the part)
-- ⬜ Simulator hand-off: package the export so it drops straight into iiQWorks.Sim (needs the import format from 4.)
+- ⬜ Smoother beads: optional path approximation inside a bead, so the robot doesn't stop at every corner
+  (needs a KUKA check of trigger timing and of `$ORI_TYPE #VAR` in approximation, ARCHITECTURE.md items 16-17)
+- ⬜ Simulator hand-off: package the export so it drops straight into iiQWorks.Sim (needs the import format from 5.)
+- ⬜ STEP meshing is not deterministic: gmsh meshes with 4 threads, so the same STEP can slice to slightly
+  different G-code (seen on the LSSU anchor). Mesh with one thread, or sort the mesh, so a STEP's G-code and
+  its sha256 repeat exactly.
 
-## 2. Needs a decision or data from the team (see QUESTIONS.md)
+## 2. Support-free printing with a tilted torch (2026-10-23)
+
+- ✅ **Suggest orientation** (Parts & slicing): every up axis × turns, scored by unsupported area
+- ✅ **Orientation in the IR and the G-code dialect**: `TX TY TZ` tool axis (work frame), optional `TR` turn;
+  NX `A/B/C` still refused; files without them unchanged
+- ✅ **Overhang-aware tilt in the slicer** within `[deposition]` (max tilt, lead/lag, overhang limit per weld
+  position; mock example values), roofs and bridges closed with inward rings, every bead beyond its limit flagged
+  at its line; test parts in `examples/parts/` (ramps 30/45/60°, hollow 60 mm cube)
+- ✅ **Pose optimisation**: the turn about the wire chosen per move by dynamic programming (|A5|, joint limits,
+  flips, joint speed, cell and as-built collisions, with the robot check's own code), trade-offs reported,
+  moves with no passing pose are errors at their lines
+- ✅ **KRL** with A/B/C per point and an explicit `$ORI_TYPE=#VAR`; golden file and KRL checker cover it
+- ✅ **Viewer**: torch-axis ticks, overhang heat map, joint readout along the path
+- What the test parts show with the **mock** limits (max tilt 45°, horizontal limit 50°, nozzle 13 mm radius
+  ending 17 mm above the wire tip):
+
+  | Part | Slicer | Robot check |
+  |---|---|---|
+  | Ramp 30° / 45° | tilted, within limits | passes |
+  | Ramp 60° | every bead flagged: beyond the horizontal limit even at 45° tilt | passes (the arm can do it; gravity is the problem) |
+  | Hollow cube 60 mm | walls vertical; roof rings flagged (70–90°) | fails on the roof: a 45° nozzle's rim meets the ring just welded, and the forearm nears the table |
+  | Benchy | 91 beads tilted, 30 flagged (hull flare, bow, cabin roof) | 81 moves with no passing pose, all the nozzle rim on the cabin roof rings |
+  | LSSU anchor | unchanged (no overhang) | unchanged, passes |
+
+- ⬜ **Cone around the requested axis** (the optional part of the pose search): let the arm use a few degrees
+  less tilt where the full tilt collides. Needs an allowed axis deviation from the weld procedure first, and the
+  slicer's overhang check must then use the tilt actually welded.
+- ⬜ The pose search takes about 50 s on the Benchy (most of it the as-built test of every candidate pose). Fine
+  for now; cheaper later by testing only the poses the search actually picks.
+- ⬜ **Step 7, to decide together (not started):** non-planar or multi-direction slicing, e.g. the hull first,
+  then a different build direction for the cabin. It changes what "a layer" is for the IR, the module split and
+  the as-built model, and it depends on the positioner question below.
+- ⛔ **Positioner?** A 2-axis tilt/rotate positioner keeps the melt pool flat by moving the part: the better
+  answer for the 60° ramp and the roofs. It changes the design (external axes in the KRL, coordinated motion
+  on the controller), so decide before building more torch-only tricks.
+- ⛔ From the weld procedure: allowed torch tilt, lead/lag, steepest overhang per weld position, axis tolerance
+- ⛔ Controller: what smoothed LIN with changing orientation needs on KSS 8.7 (options, `$ORI_TYPE` behaviour)
+- ⛔ Real nozzle diameter and contact-tip-to-work distance (the nozzle rim decides most remaining failures)
+
+## 3. Needs a decision or data from the team (see QUESTIONS.md)
 
 - ⛔ **A real NX sample file** and the agreed deposition marker convention. The parser is final only after this.
 - ⛔ NX post's `G4 P` units (seconds or ms)
@@ -39,18 +77,18 @@ Status as of 2026-10-21. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ⛔ Weld parameters: wire, speeds, bead width and height, interpass time
 - ⛔ Safety owner and sign-off procedure for first powered runs
 
-## 3. Software that follows those answers
+## 4. Software that follows those answers
 
 - ⬜ Production weld output (ArcTech inline forms or I/O with "arc established" wait and timeout)
 - ⬜ Planned approach from HOME to the first point and back
 - ⬜ Use controller TOOL/BASE/LOAD numbers instead of inline frames
 - ⬜ Replace the mock config with the verified real-cell config, then lift the production block item by item
-- ⬜ Later (per brief): variable torch orientation, non-planar layers
 
-## 4. Validation on the real cell (team-led)
+## 5. Validation on the real cell (team-led)
 
-1. Simulator: load Soo's KRL into iiQWorks.Sim (ideally its Virtual Robot Controller) and run it
+1. Simulator: load Soo's KRL into iiQWorks.Sim (ideally its Virtual Robot Controller) and run it, including a
+   tilted program (the 45° ramp) to confirm the `$ORI_TYPE #VAR` orientation path
 2. Robot in T1 (reduced speed), **arc disabled**: dry run of a small part
-3. Arc on: a single bead on scrap plate
+3. Arc on: a single bead on scrap plate; then a tilted bead at the procedure's angles
 4. A small multi-layer test part; compare with the model
 5. Sign-off, then production use
