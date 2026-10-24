@@ -155,6 +155,22 @@ this for tilted beads), Soo **chooses the turn** for every move so the wrist sta
 singularity, the joints stay inside their limits and nothing collides; the Problems tab lists what
 it traded off, and every move for which no turn works is an error at its line.
 
+Reading the robot messages after such a move:
+
+- After a move with no workable turn, the arm can end up a whole turn of A6 (or A4) away from
+  where Soo planned it, and a long run of later moves then fails with "A6 outside its limits".
+  Those stay errors (the robot really would stop there), but the message says **"follows from
+  L…"**, so you know to fix that one line first. A run that starts at the bad move itself says
+  "Only L… fails on its own".
+- **ROBOT_WELD_TURN** (a warning): the torch has to turn more than 35° about the wire inside a bead
+  because no smaller turn works there. The arm can do it; check what it does to the bead.
+- **Joint speed** warnings are estimates from `$VEL.CP` (the path speed). They ignore acceleration
+  and the controller's orientation speed limits (`$VEL.ORI1/2`, which Soo doesn't know). Moves that
+  mostly turn the torch in place get no estimate. An info line lists them instead: expect them to
+  take longer than the cycle-time estimate.
+- The as-built line in Checks names the bead it modelled (for example "bead 6 x 2 mm"): the config's
+  Bead size, the same bead the slicer used.
+
 - **Torch axis** (legend, top right) draws a short tick along the torch on every welded move that
   has a tool axis.
 - **Overhang** (legend, for a sliced part) colours the welds by overhang: teal is supported, amber

@@ -47,13 +47,19 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
   |---|---|---|
   | Ramp 30° / 45° | tilted, within limits | passes |
   | Ramp 60° | every bead flagged: beyond the horizontal limit even at 45° tilt | passes (the arm can do it; gravity is the problem) |
-  | Hollow cube 60 mm | walls vertical; roof rings flagged (70–90°) | fails on the roof: a 45° nozzle's rim meets the ring just welded, and the forearm nears the table |
-  | Benchy | 91 beads tilted, 30 flagged (hull flare, bow, cabin roof) | 81 moves with no passing pose, all the nozzle rim on the cabin roof rings |
+  | Hollow cube 60 mm | walls vertical; roof rings flagged (70–90°) | fails on the roof: a 45° nozzle's rim meets the ring just welded, and the forearm nears the table; at L449 no pair of turns joins two moves, and the 149-move A6 run after it says it follows from there |
+  | Benchy | 91 beads tilted, 30 flagged (hull flare, bow, cabin roof) | 81 moves with no passing pose: 80 the nozzle rim on the cabin roof rings, 1 (L6423) where no pair of turns joins; the 612-move A6 run later says it follows from L6423 |
   | LSSU anchor | unchanged (no overhang) | unchanged, passes |
 
 - ⬜ **Cone around the requested axis** (the optional part of the pose search): let the arm use a few degrees
   less tilt where the full tilt collides. Needs an allowed axis deviation from the weld procedure first, and the
   slicer's overhang check must then use the tilt actually welded.
+- ✅ **Report noise after a move with no workable pose** (2026-10-23): such a move is reported even when only the
+  step into it fails (no pair of turns joins it to the move before), and the joint-limit errors that only follow
+  from it say "follows from L…" (still errors; the check is not re-anchored). A torch turn over 35° inside a bead
+  with no alternative is a ROBOT_WELD_TURN warning, not an error
+- ✅ **Joint-speed warnings** say they are a `$VEL.CP` estimate that ignores `$VEL.ORI1/2`; moves that mostly turn the
+  torch are not estimated (one info lists them). No `$VEL.ORI` value is assumed
 - ✅ Pose search about twice as fast (Benchy about 80 s -> 40 s on this machine): the as-built test runs lazily on
   the poses the search picks, with the same result; edge tests are kept between rounds
 - ⬜ **Step 7, to decide together (not started):** non-planar or multi-direction slicing, e.g. the hull first,
@@ -65,6 +71,8 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ⛔ From the weld procedure: allowed torch tilt, lead/lag, steepest overhang per weld position, axis tolerance
 - ⛔ Controller: what smoothed LIN with changing orientation needs on KSS 8.7 (options, `$ORI_TYPE` behaviour)
 - ⛔ Real nozzle diameter and contact-tip-to-work distance (the nozzle rim decides most remaining failures)
+- ⛔ Controller: `$VEL.ORI1/ORI2` as `BAS(#INITMOV)` sets them on our KSS (orientation speed; the cycle time and
+  joint-speed estimates ignore it until it is known)
 
 ## 3. Needs a decision or data from the team (see QUESTIONS.md)
 
@@ -74,7 +82,8 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ⛔ **KUKA ↔ Fronius interface**: ArcTech or plain I/O, signal map, job mode and job numbers. Unlocks the production weld on/off output.
 - ⛔ Measured **TCP**, calibrated **BASE**, **tool load**, **HOME** position
 - ⛔ Robot kinematics and joint limits confirmed (iiQWorks.Sim or the KUKA datasheet) vs the CAD-measured values
-- ⛔ Weld parameters: wire, speeds, bead width and height, interpass time
+- ⛔ Weld parameters: wire, speeds, bead width and height (now the one bead the slicer and the as-built check
+  both use: config Bead size), interpass time
 - ⛔ Safety owner and sign-off procedure for first powered runs
 
 ## 4. Software that follows those answers

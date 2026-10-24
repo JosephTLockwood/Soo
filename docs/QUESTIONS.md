@@ -50,6 +50,9 @@ What this answers or changes:
 - [ ] Preferred program structure: one `.src` per part or per layer? Max file size the team is comfortable loading? Folder on the controller (`R1\Program\...`)?
 - [ ] Will programs be run in T1 first with reduced speed? Who signs off the first powered run?
 - [ ] Preferred motion approximation (`C_DIS`/`C_VEL`) and `$APO.CDIS` value for welded paths, or exact stop everywhere for v1?
+- [ ] **Orientation speed** `$VEL.ORI1` / `$VEL.ORI2` as `BAS(#INITMOV)` sets them on our controller (or what the
+  program should set). Soo times moves by `$VEL.CP` only, so a torch turning on the spot takes longer than its
+  cycle-time estimate, and its joint-speed warnings skip such moves. (Added 2026-10-23.)
 - [ ] S/T (Status/Turn) policy: does the team want explicit S/T on the first PTP, taken from a taught point? **[blocks production]**
 
 ## 3. KUKA ↔ Fronius interface
@@ -72,7 +75,9 @@ What this answers or changes:
 - [ ] Controller OS: the KUKA quotation lists **KSS 8.7 UL** (not iiQKA.OS2). The team believed iiQKA.OS2. **Confirm on the smartPAD (Help → Info)**. The KRL dialect and the right simulator depend on it. **[blocks production]**
 - [ ] **iiQWorks.Sim** (available to us): which edition, Basic or Advanced? Is the **Virtual Robot Controller (VRC)** add-on licensed? Can it load our exported `.src/.dat`, and for which controller OS?
 - [x] ~~Robot kinematics, motion ranges and speeds~~: confirmed by the KUKA datasheet 0000-355-822 V3.1 (see `docs/cell_cad_findings.md` §9). Still needed: the controller's **software** limits ($SOFTN_END / $SOFTP_END).
-- [ ] Bead width and layer height for our weld settings (used by the as-built collision check), at least nominal.
+- [ ] Bead width and layer height for our weld settings, at least nominal. Since 2026-10-23 this one value
+  (config Bead size, `[process]`) is both the bead the slicer plans parts with (layer height = bead height,
+  step-over a % of the width) and the bead the as-built collision check models.
 
 Step-by-step for turning the mock config into the real one: `docs/MAKING_CONFIG_REAL.md`.
 - [ ] Robot kinematic data for the **KR 6 R1840-2 arc HW**: axis dimensions (datasheet dimension drawing), joint limits as configured on our controller ($SOFTN_END / $SOFTP_END), and max joint speeds. **Unlocks the in-app reach / singularity / joint-limit check.**
