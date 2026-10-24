@@ -170,7 +170,25 @@ function PartRow({ part, upAxes, only }: { part: PlatePart; upAxes: UpAxis[]; on
   );
 }
 
-function SettingsGrid({ s }: { s: SliceSettings }) {
+/** Tilt the torch into overhangs: on/off, and what it did (the limits are the config's [deposition]). */
+function TiltRow({ s, stats, put }: { s: SliceSettings; stats: PlateView["stats"]; put: (u: Partial<SliceSettings>) => void }) {
+  const active = stats.torch === "tilt";
+  return (
+    <div className="space-y-1 rounded-md border border-line bg-sunken px-2.5 py-2">
+      <Switch checked={s.tilt_torch} onCheckedChange={(v) => put({ tilt_torch: v })} label={<span className="text-xs">Tilt the torch into overhangs</span>} />
+      <p className={cn("text-2xs leading-snug", stats.flagged_beads ? "text-warn" : "text-faint")}>
+        {!s.tilt_torch
+          ? "Off: the torch stays vertical."
+          : !active
+            ? "Not applied: the config's Torch angles and overhang section is unknown."
+            : `${stats.tilted_beads ?? 0} bead(s) tilted, up to ${(stats.max_tilt_deg ?? 0).toFixed(0)}°` +
+              (stats.flagged_beads ? ` · ${stats.flagged_beads} beyond the overhang limits (see Problems)` : " · all within the overhang limits")}
+      </p>
+    </div>
+  );
+}
+
+function SettingsGrid({ s, stats }: { s: SliceSettings; stats: PlateView["stats"] }) {
   const put = (update: Partial<SliceSettings>) => void putSliceSettings(update);
   return (
     <div className="space-y-2.5">
@@ -188,6 +206,7 @@ function SettingsGrid({ s }: { s: SliceSettings }) {
         <NumberField label="Weld speed" unit="mm/min" value={s.weld_feed_mm_min} onCommit={(v) => put({ weld_feed_mm_min: v })} />
         <NumberField label="Max overhang" unit="deg" value={s.max_overhang_deg} onCommit={(v) => put({ max_overhang_deg: v })} />
       </div>
+      <TiltRow s={s} stats={stats} put={put} />
       <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-sunken px-2.5 py-2">
         <Switch checked={s.infill} onCheckedChange={(v) => put({ infill: v })} label={<span className="text-xs">Zig-zag infill</span>} />
         {s.infill && (
@@ -226,7 +245,7 @@ export function PlatePanel({ plate, open, onToggle }: { plate: PlateView; open: 
               <PartRow key={p.id} part={p} upAxes={plate.up_axes} only={plate.parts.length === 1} />
             ))}
           </ul>
-          <SettingsGrid s={plate.settings} />
+          <SettingsGrid s={plate.settings} stats={plate.stats} />
           <Tooltip content="Model height vs. the height the layers build">
             <p className="font-mono text-2xs text-faint tnum">
               {summary} · {st.printed_height_mm.toFixed(1)} of {st.height_mm.toFixed(1)} mm

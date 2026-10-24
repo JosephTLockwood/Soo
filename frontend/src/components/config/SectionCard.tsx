@@ -48,6 +48,8 @@ export function summarize(s: ConfigSection): string {
       return `${fmt(f("mass_kg"), 2)} kg`;
     case "weld":
       return String(f("interface") ?? "?");
+    case "deposition":
+      return `tilt ≤ ${fmt(f("max_tilt_deg"))}° · lead/lag ${fmt(f("lead_lag_deg"))}° · overhang flat ${fmt(f("overhang_limit_deg.flat"))}° / horizontal ${fmt(f("overhang_limit_deg.horizontal"))}°`;
     case "process":
       return `bead ${fmt(f("bead_width_mm"))} × ${fmt(f("bead_height_mm"))} mm · clearance ${fmt(f("clearance_mm"))} mm`;
     case "robot": {

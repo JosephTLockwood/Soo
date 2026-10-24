@@ -39,6 +39,7 @@ SECTION_INFO: dict[str, tuple[str, str]] = {
     "weld": ("Weld interface", "How weld on/off reaches the Fronius. Only 'mock' (no I/O) exists today."),
     "robot": ("Robot model", "Kinematics, joint limits and speeds used for the reach, singularity and joint speed check. Choose a model from the robot library or enter measured values."),
     "process": ("Bead size", "Nominal bead width and height, used to model the part as it grows for the collision check."),
+    "deposition": ("Torch angles and overhang", "What the weld procedure allows: torch tilt from vertical, lead/lag along the travel, and the steepest overhang a bead may be deposited at in each weld position. The slicer tilts the torch into overhangs within these and flags every bead beyond them."),
     "cell": ("Cell geometry", "Simplified boxes (table, pedestal) used for the collision check, in robot base coordinates."),
 }
 # Library ids a section may name: (key, the ids there are now, what it must be).
@@ -160,8 +161,19 @@ class Session:
             cfg = parse_config(text, path)
         except ConversionError as exc:
             raise SessionError(422, "config does not validate", exc.diagnostics) from exc
+        before = self._deposition() if hasattr(self, "cfg") else None
         self.cfg: CellConfig = cfg
         self.config_path = path
+        if getattr(self, "plate", None) is not None and self._deposition() != before:
+            try:  # the torch angles / overhang limits the parts were sliced with changed
+                self._reslice(self.plate)  # type: ignore[arg-type]
+            except SessionError as exc:
+                self.notices.append(Diagnostic(Severity.WARNING, "SLICE_NOT_REDONE",
+                                               f"the parts were not sliced again with the new [deposition]: {exc.detail}"))
+
+    def _deposition(self):
+        """The config's [deposition] for the slicer, or None while it is unknown."""
+        return self.cfg.deposition() if self.cfg.section("deposition").usable else None
 
     def open_config(self, path: str | Path) -> None:
         p = Path(path)
@@ -349,7 +361,7 @@ class Session:
     def _reslice(self, plate: slicer.Plate) -> None:
         """Slice `plate` and make it the program; on failure nothing changes."""
         try:
-            result = slicer.run(plate)
+            result = slicer.run(plate, self._deposition())
         except slicer.SliceError as exc:
             raise SessionError(422, str(exc)) from exc
         self.plate = plate

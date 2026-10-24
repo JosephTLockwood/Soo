@@ -76,6 +76,15 @@ program to try a part:
    current one), with whether the footprint fits the `[limits]` work volume; **Apply** sets it.
    With flat layers a turn never changes an overhang: it only decides the fit. Nothing changes
    until you apply a row.
+   **Tilt the torch into overhangs** (on by default) uses the config's **Torch angles and overhang**
+   section (`[deposition]`): where the model leans out beyond the layer below, the torch tilts towards
+   the overhang, up to the allowed tilt, smoothly along the bead, plus the lead/lag angle. A roof or
+   bridge over open space is closed with rings from its edge inward, each welded onto the side of the
+   one before. Every bead steeper than the limit for its weld position is listed under Problems
+   (*beyond the [deposition] limit … needs support, another build direction or a positioner*), and so is
+   every bead with nothing to weld onto. Tilting the torch does not remove gravity. With the section
+   unknown the torch stays vertical and Problems says so. The test parts in `examples/parts/` (ramps at
+   30, 45 and 60 deg, a hollow cube) show each case.
 4. **Read the Problems tab.** The slicer's findings are listed first, tagged SLICE, each
    pointing at the first layer it affects:
    - *overhangs the layer below*: model area with nothing underneath to weld onto;

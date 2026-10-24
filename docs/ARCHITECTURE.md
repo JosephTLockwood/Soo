@@ -107,6 +107,39 @@ Soo's G-code dialect has four optional words for the torch orientation on **G0/G
   interpolates it (shortest rotation, in proportion to the path), as a LIN does with
   `$ORI_TYPE = #VAR`.
 
+## Torch tilt in the slicer (2026-10-23)
+
+With a usable `[deposition]` (max torch tilt, lead/lag, steepest overhang per weld position; example
+values in the mock config, unknown in the template) and *Tilt the torch* on, the slicer
+(`slicer._orient_layer`) gives every bead point a tool axis. Layers stay planar.
+
+- **Support is what is deposited**: the footprint of the layer below's beads, closed by half a bead
+  width (gaps between neighbouring beads are bridged), plus the beads welded earlier in this layer.
+- **Only where the model overhangs**: a point can overhang only if its bead reaches into the part of
+  this layer's section that lies beyond the section one layer down. Elsewhere a bead that differs
+  from the one below (thin-wall beads, alternating infill) is a bead-plan matter that
+  SLICE_NOT_DEPOSITED reports. So a prismatic part (the LSSU anchor) gets no tilt and the same G-code.
+- **Overhang alpha** (growth direction from vertical) = atan(cantilever / layer height), the cantilever
+  being how far the bead centre lies outward of the support's edge (under 10 % of the bead width is
+  noise, 0). A bead with no overlap below that touches an earlier bead of its layer grows sideways:
+  90 deg. One that touches nothing: SLICE_NO_SUPPORT.
+- **Tilt**: towards the outward direction by min(alpha, max tilt); past the flat limit at least into the
+  horizontal posture (31 deg). Smoothed over ±one bead width along the bead, never below what a point
+  needs; then lead/lag about the travel. Points are written where the axis turned 1.5 deg.
+- **Weld position** from the final tilt: flat < 30 deg, horizontal ≤ 100, overhead beyond; vertical-up
+  when the travel climbs over 45 deg (never with planar layers). Classification boundaries, not machine
+  values. Every bead whose alpha exceeds its position's limit is a SLICE_BEAD_OVERHANG warning at its
+  M100 line, saying it needs support, another build direction or a positioner.
+- **Roofs and bridges**: an island that reaches more than a bead width over open space (model-wise) is
+  filled with concentric rings from its edge inward instead of zig-zag infill; each ring is welded onto
+  the side of the previous one, with more tilt the further it hangs out.
+- **G-code**: `TX TY TZ` on the travel move to a tilted bead and wherever its axis turns; `TR` is left
+  free for the robot side. Without tilted beads there are no orientation words at all.
+- `[deposition]` is in PRODUCTION_SECTIONS: production stays blocked until the weld procedure's angles
+  are verified.
+- Mesh pieces: a closed shell inside an odd number of other shells is a cavity and keeps facing the void
+  (before, every shell was turned outward, which filled a hollow part's cavity).
+
 ## Robot check (v1.1)
 
 - Pose chain: ROBROOT (**assumed = WORLD**) → `$BASE` → planned point pose (in BASE) →

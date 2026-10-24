@@ -75,6 +75,23 @@ export const SECTION_SCHEMAS: Record<string, FieldGroup[]> = {
       fields: [n("wrist_singularity_deg", "Error below", "deg"), n("wrist_warning_deg", "Warning below", "deg")],
     },
   ],
+  deposition: [
+    {
+      title: "Torch",
+      cols: 2,
+      fields: [n("max_tilt_deg", "Max tilt from vertical", "deg"), n("lead_lag_deg", "Lead (+) / lag (−)", "deg")],
+    },
+    {
+      title: "Steepest overhang per weld position",
+      cols: 4,
+      fields: [
+        n("overhang_limit_deg.flat", "Flat", "deg"),
+        n("overhang_limit_deg.horizontal", "Horizontal", "deg"),
+        n("overhang_limit_deg.vertical_up", "Vertical-up", "deg"),
+        n("overhang_limit_deg.overhead", "Overhead", "deg"),
+      ],
+    },
+  ],
   markers: [
     {
       cols: 2,

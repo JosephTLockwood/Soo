@@ -86,6 +86,23 @@ Step-by-step for turning the mock config into the real one: `docs/MAKING_CONFIG_
 - [ ] Measured robot base → table position (tape/laser), to sanity-check the CAD nominal
 - [ ] Who is the safety owner for the cell, and what is the sign-off procedure before a program runs with the arc enabled?
 
+## 5b. Support-free printing with a tilted torch (added 2026-10-23)
+
+Soo can now tilt the torch into overhangs (`[deposition]`, docs/ARCHITECTURE.md "Torch tilt in
+the slicer"). Its limits are example values until these are answered:
+
+- [ ] **Is a 2-axis tilt/rotate positioner possible for the cell?** It changes the best design: keep
+  the melt pool flat by moving the part, not the torch. Overhangs beyond the limits (the 60 deg ramp,
+  the roof of a hollow cube, the Benchy's bow and cabin roof) need it or support. **[changes the design]**
+- [ ] From the weld procedure: the **allowed torch tilt** from vertical, and **lead/lag** (push/drag)
+  angle. **[blocks production of tilted programs]**
+- [ ] The **steepest overhang per weld position** (flat, horizontal, vertical-up, overhead) that the
+  procedure qualifies, with the wire, gas and parameters used. **[blocks production of tilted programs]**
+- [ ] Does the controller have what smoothed LIN with changing orientation needs (KSS 8.7 approximation
+  `C_DIS`/`C_VEL` with `$ORI_TYPE`; any option package)? Soo writes exact-stop LINs today.
+- [ ] Contact-tip-to-work distance and the real nozzle diameter: the robot check models the nozzle as a
+  13 mm capsule 17 mm above the wire tip, and a tilted nozzle's rim comes close to fresh metal.
+
 ## 6. Tooling / licences (architecture decision)
 - [ ] Does the university / 4D Systems already hold licences for RoboDK, KUKA|prc (Association for Robots in Architecture membership), NX Robotics, or KUKA.Sim?
 - [ ] Budget for any paid tool, and is a standalone Windows app (current preference) still the target?

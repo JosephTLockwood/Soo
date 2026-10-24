@@ -146,3 +146,13 @@ note = "EXAMPLE VALUES, not qualified weld parameters: bead cross-section for th
 bead_width_mm = 6.0
 bead_height_mm = 2.0
 clearance_mm = 2.0    # travel moves and the torch must stay this far from deposited beads
+
+[deposition]
+status = "mock"
+note = """EXAMPLE VALUES, NOT FROM A WELD PROCEDURE. The slicer tilts the torch up to max_tilt_deg towards an
+overhang and flags every bead steeper than the limit for its weld position (torch tilt under 30 deg = flat, 30-100 =
+horizontal, over 100 = overhead; vertical-up = travel climbing more than 45 deg). Replace with the qualified
+procedure's torch angles and overhang limits. Tilting the torch does not remove gravity."""
+max_tilt_deg = 45.0
+lead_lag_deg = 0.0     # + push / - drag along the travel direction
+overhang_limit_deg = { flat = 20.0, horizontal = 50.0, vertical_up = 30.0, overhead = 0.0 }

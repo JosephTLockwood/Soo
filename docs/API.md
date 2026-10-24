@@ -127,6 +127,7 @@ interface SessionView { config: ConfigView; program: ProgramView | null }
 | speeds | `weld_min_m_s, weld_max_m_s, travel_m_s, travel_max_m_s: number` |
 | limits | `work_volume_min: Vec3`, `work_volume_max: Vec3` |
 | weld | `interface: "mock" \| "unknown"` |
+| deposition | `max_tilt_deg` (0-90), `lead_lag_deg` (-45..45, + = push), `overhang_limit_deg: {flat, horizontal, vertical_up, overhead}` (0-90) |
 
 A section with status `unknown` may have empty `values`.
 
@@ -154,6 +155,7 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 | POST | /api/model/import | JSON `{path, mode?}` **or** the raw STEP/STL bytes with `?name=&mode=` | `SessionView`; see "Parts from CAD" |
 | PUT | /api/plate/settings | `Partial<SliceSettings>` | `SessionView` (re-sliced) |
 | PUT | /api/plate/parts/{id} | `{up?, rotate_deg?, x_mm?, y_mm?}` | `SessionView` (re-sliced) |
+| POST | /api/plate/parts/{id}/suggest-orientation | – | `OrientationSuggestion` (nothing applied) |
 | DELETE | /api/plate/parts/{id} | – | `SessionView`; the last part removed clears the program |
 | POST | /api/export | `{mode:"mock"\|"production", out_dir, name?}` | `{status:"written", out_dir, files: string[], report}` |
 | POST | /api/dialog | `{kind:"open_gcode"\|"open_config"\|"save_config"\|"choose_folder"\|"open_pack"}` | `{path: string \| null}` (null = cancelled) |
@@ -340,17 +342,29 @@ A STEP / STP / STL part can be opened instead of G-code. The back end slices it
 ```ts
 type UpAxis = "+Z" | "-Z" | "+Y" | "-Y" | "+X" | "-X";
 interface SliceSettings { layer_height_mm; bead_width_mm; step_over_mm; perimeters: number /* int */;
-  infill: boolean; infill_angle_deg; weld_feed_mm_min; max_overhang_deg; seam_step_deg }
+  infill: boolean; infill_angle_deg; weld_feed_mm_min; max_overhang_deg; seam_step_deg;
+  tilt_torch: boolean }                  // tilt into overhangs when the config's [deposition] is usable
 interface PlatePart { id: string; name: string; sha256: string; up: UpAxis; rotate_deg: number;
   x_mm: number; y_mm: number;            // footprint centre in the G-code frame; bottom at Z 0
   size_mm: Vec3; triangles: number; bodies: number; notes: string[] }   // notes: unit / mesh repairs
 interface PlateView { settings: SliceSettings; parts: PlatePart[]; up_axes: UpAxis[];
-  stats: { layers; height_mm; printed_height_mm; beads; weld_length_mm } }
+  stats: { layers; height_mm; printed_height_mm; beads; weld_length_mm;
+    torch: "tilt" | "vertical"; tilted_beads; max_tilt_deg; flagged_beads } }
+// POST /api/plate/parts/{id}/suggest-orientation: every up axis x turns 0/45/90/135 (and the current
+// turn), best first: unsupported area summed over all layers (what SLICE_OVERHANG flags), worst layer,
+// height. Turns only decide `fits` ([limits] work volume; null without [limits]).
+interface OrientationCandidate { up: UpAxis; rotate_deg; rank; unsupported_mm2; worst_layer_mm2;
+  overhang_layers; first_overhang_layer: number | null; height_mm; layers; footprint_mm: [x, y];
+  fits: boolean | null; current: boolean; error?: string }   // error: e.g. too many layers that way up
+interface OrientationSuggestion { part_id: string; candidates: OrientationCandidate[];
+  volume_checked: boolean; max_overhang_deg: number }
 ```
 
 - What the slicer found is in `program.diagnostics` with `stage: "slice"` (listed first), codes
   `SLICE_OVERHANG`, `SLICE_NOT_DEPOSITED`, `SLICE_THIN_WALL`, `SLICE_OPEN_SECTION`, `SLICE_MODEL`,
-  `SLICE_HEIGHT`; `line` is the layer's comment line in the generated G-code. Slicer findings are
+  `SLICE_HEIGHT`; `line` is the layer's comment line in the generated G-code. With the torch
+  tilting: `SLICE_BEAD_OVERHANG` / `SLICE_NO_SUPPORT` once per bead (`line` = its M100), `SLICE_TILT`
+  (info); with `[deposition]` unknown, `SLICE_TILT_OFF` (info) instead. Slicer findings are
   warnings or info: a plate that can't be sliced at all is a 422, not a program.
 - `PUT /api/plate/settings` remembers the settings in `settings.json` for the next plate.
 - Export of a sliced program also writes `<name>_source.gcode` (byte-identical, so its sha256 is the

@@ -1,0 +1,183 @@
+"""Overhang-aware torch tilt in the slicer ([deposition], slicer._orient_layer) on the test parts
+from tools/make_test_models.py: ramps at 30 / 45 / 60 deg and a hollow closed cube."""
+
+import math
+import subprocess
+import sys
+
+import numpy as np
+import pytest
+
+from arc3d_krl import slicer
+from arc3d_krl.config import Deposition, Status, load_config
+from arc3d_krl.toolpath import build_toolpath
+
+from conftest import MARKERS, MOCK_CONFIG, ROOT
+from test_slicer import box_tris, stl_binary
+
+PARTS = ROOT / "examples" / "parts"
+# The mock [deposition]: max tilt 45, no lead/lag, overhang flat 20 / horizontal 50 / vertical-up 30 / overhead 0
+MOCK = load_config(MOCK_CONFIG).deposition()
+
+
+def dep(**kw) -> Deposition:
+    v = {"max_tilt_deg": MOCK.max_tilt_deg, "lead_lag_deg": MOCK.lead_lag_deg,
+         "overhang_limit_deg": dict(MOCK.overhang_limit_deg), "status": Status.MOCK, **kw}
+    return Deposition(**v)
+
+
+def slice_file(name: str, deposition=MOCK, **settings):
+    plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0).updated(settings) if settings
+                         else slicer.SliceSettings.for_bead(6.0, 2.0))
+    data = (PARTS / name).read_bytes() if isinstance(name, str) else name
+    plate.add("part.stl", data)
+    layers, findings, stats = slicer.slice_plate(plate, deposition)
+    return plate, layers, findings, stats
+
+
+def codes(findings, code):
+    return [f for f in findings if f.code == code]
+
+
+def tilt_of(b):
+    return np.degrees(np.arccos(np.clip(b.axes[:, 2], -1, 1)))
+
+
+def test_generator_reproduces_the_committed_models(tmp_path):
+    subprocess.run([sys.executable, str(ROOT / "tools" / "make_test_models.py"), str(tmp_path)], check=True,
+                   capture_output=True)
+    for name in ("hollow_cube_60.stl", "ramp_30.stl", "ramp_45.stl", "ramp_60.stl"):
+        assert (tmp_path / name).read_bytes() == (PARTS / name).read_bytes()
+
+
+@pytest.mark.parametrize("angle", [30, 45])
+def test_ramp_within_reach_tilts_along_the_wall_and_passes(angle):
+    _, layers, findings, stats = slice_file(f"ramp_{angle}.stl")
+    assert not codes(findings, "SLICE_BEAD_OVERHANG") and not codes(findings, "SLICE_NO_SUPPORT")
+    assert stats["torch"] == "tilt" and stats["tilted_beads"] == len(layers) - 1  # all but the first layer
+    for L in layers[1:]:
+        (b,) = L.beads
+        t = tilt_of(b)
+        mid = len(t) // 2
+        assert t[mid] == pytest.approx(max(angle, slicer.FLAT_BELOW_DEG + 1), abs=1.5)  # along the growth direction
+        assert b.axes[mid, 0] > 0.4  # towards the lean (+X), the wire pointing back into the wall
+        assert (t >= np.nan_to_num(slicer._target_tilt(b.alpha, MOCK)) - 1e-6).all()  # smoothing never undercuts
+
+
+def test_ramp_60_is_flagged_as_needing_a_positioner():
+    _, layers, findings, _ = slice_file("ramp_60.stl")
+    flags = codes(findings, "SLICE_BEAD_OVERHANG")
+    assert len(flags) == len(layers) - 1  # every bead above the first
+    msg = flags[0].message
+    assert "60 deg" in msg and "horizontal" in msg and "limit of 50" in msg and "positioner" in msg
+    assert max(tilt_of(b).max() for L in layers[1:] for b in L.beads) == pytest.approx(45.0)  # capped at max tilt
+
+
+def test_hollow_cube_walls_stay_vertical_and_the_roof_closes_inward():
+    _, layers, findings, stats = slice_file("hollow_cube_60.stl")
+    walls = [L for L in layers if 2 < L.index < 28]
+    assert all(b.axes is None for L in walls for b in L.beads)  # vertical walls: vertical torch
+    roof = layers[28]  # Z 56-58: the first roof layer over the 52 mm cavity
+    rings = [b for b in roof.beads if b.kind == "ring"]
+    assert len(rings) >= 4 and all(b.closed for b in rings)
+    tilts = [float(np.median(tilt_of(b))) if b.axes is not None else 0.0 for b in roof.beads]
+    assert tilts == sorted(tilts)  # each ring further in, tilted more than the last
+    # the outer ring sits on the wall; rings beyond it cantilever off the ring before: flagged honestly
+    flagged = {id(f.bead) for f in codes(findings, "SLICE_BEAD_OVERHANG")}
+    assert flagged and all(id(b) in flagged for b in rings[1:])
+    assert not codes(findings, "SLICE_NO_SUPPORT")  # every ring touches the one before it
+    assert all(b.axes is None or tilt_of(b).max() < 1 for b in layers[29].beads)  # the top layer sits on the roof
+
+
+def test_cavity_is_kept_hollow():
+    """A closed inner shell facing the void is a cavity: the walls slice as a ring, not a solid."""
+    _, layers, _, _ = slice_file("hollow_cube_60.stl", deposition=None)
+    (wall,) = layers[15].beads  # the 4 mm wall all round: one closed bead on its centre line
+    assert wall.closed and wall.kind == "wall"
+    assert np.abs(wall.pts).max(axis=1) == pytest.approx(28.0, abs=0.5)  # half way between 26 (cavity) and 30
+
+
+def test_prismatic_part_is_sliced_exactly_as_before():
+    """A part with straight walls (like the LSSU anchor) gets no tilt and the same G-code."""
+    l_part = stl_binary(box_tris(0, 0, 0, 60, 10, 12) + box_tris(0, 10, 0, 10, 50, 12))
+    a = slice_file(l_part)[0]
+    plate = slicer.Plate(a.settings, a.parts)
+    assert slicer.run(plate, MOCK).text == slicer.run(plate, None).text
+    assert "TX" not in slicer.run(plate, MOCK).text
+
+
+def test_unknown_deposition_keeps_the_vertical_torch_and_says_so():
+    plate = slice_file("ramp_45.stl")[0]
+    r = slicer.run(plate, None)
+    assert "TX" not in r.text
+    assert {"SLICE_OVERHANG", "SLICE_TILT_OFF"} <= {d.code for d in r.diagnostics}
+    off = slicer.run(slicer.Plate(plate.settings.updated({"tilt_torch": False}), plate.parts), MOCK)
+    assert "TX" not in off.text and off.stats["torch"] == "vertical"
+
+
+def test_tilted_gcode_reads_back_with_the_same_axes_and_bead_lines():
+    plate = slice_file("ramp_45.stl")[0]
+    r = slicer.run(plate, MOCK)
+    tp = build_toolpath(r.text, MARKERS)  # the dialect parses: unit vectors, G0/G1 only
+    tilted = [m for m in tp.moves if m.deposit and m.tool is not None]
+    assert tilted and max(m.tool.tilt_deg for m in tilted) == pytest.approx(45.0, abs=0.1)
+    assert all(m.tool.turn_deg is None for m in tilted)  # the turn about the wire is left free
+    flags = [d for d in r.diagnostics if d.code == "SLICE_TILT"]
+    assert flags and "MOCK" in flags[0].message
+
+
+def test_vertical_beads_after_tilted_ones_reset_the_axis():
+    plate = slice_file(stl_binary(box_tris(-30, -30, 0, 30, 30, 4) + box_tris(-20, -2, 4, 40, 2, 10)))[0]
+    text = slicer.run(plate, MOCK).text
+    tp = build_toolpath(text, MARKERS)
+    axes = [m.tool for m in tp.moves if m.deposit]
+    assert any(a is not None and a.tilt_deg > 10 for a in axes)
+    first = next(i for i, a in enumerate(axes) if a is not None)
+    assert all(a is not None for a in axes[first:])  # modal from the first axis on
+    assert any(a.axis == (0.0, 0.0, 1.0) for a in axes[first:])  # vertical beads say so explicitly
+
+
+def test_lead_lag_turns_the_torch_along_the_travel():
+    _, layers, _, _ = slice_file(stl_binary(box_tris(0, 0, 0, 60, 40, 4)), deposition=dep(lead_lag_deg=10.0),
+                                 perimeters=1, infill=False)
+    b = layers[1].beads[0]
+    assert b.axes is not None  # lead/lag applies on every bead, even a flat one
+    seg = np.diff(b.pts, axis=0)
+    k = int(np.argmax(np.hypot(seg[:, 0], seg[:, 1])))
+    travel = np.r_[seg[k] / np.hypot(*seg[k]), 0.0]
+    # push: the wire leans ahead, so the axis (wire tip up the torch) leans back against the travel
+    assert float(b.axes[k] @ travel) == pytest.approx(-math.sin(math.radians(10.0)), abs=0.02)
+
+
+def test_max_tilt_below_the_horizontal_posture_keeps_the_flat_limit():
+    _, layers, findings, _ = slice_file("ramp_30.stl", deposition=dep(max_tilt_deg=20.0))
+    assert max(tilt_of(b).max() for L in layers for b in L.beads if b.axes is not None) <= 20.0 + 1e-6
+    flags = codes(findings, "SLICE_BEAD_OVERHANG")
+    assert flags and "flat position" in flags[0].message and "limit of 20" in flags[0].message
+
+
+@pytest.mark.parametrize("tilt, slope, pos", [(0, 0, "flat"), (29.9, 0, "flat"), (30, 0, "horizontal"),
+                                              (100, 0, "horizontal"), (100.1, 0, "overhead"), (10, 60, "vertical_up")])
+def test_weld_position_classification(tilt, slope, pos):
+    assert slicer.weld_position(tilt, slope) == pos
+
+
+def test_session_uses_the_config_deposition_and_reslices_when_it_changes():
+    from fastapi.testclient import TestClient
+
+    from arc3d_krl.app.server import create_app
+    from arc3d_krl.app.session import Session
+
+    client = TestClient(create_app(Session(settings_path=None), "t"))
+    h = {"X-Arc3d-Token": "t"}
+    s = client.post("/api/model/import?name=r.stl&mode=replace", content=(PARTS / "ramp_45.stl").read_bytes(),
+                    headers={**h, "content-type": "application/octet-stream"}).json()
+    assert s["plate"]["stats"]["torch"] == "tilt" and s["plate"]["stats"]["flagged_beads"] == 0
+    sec = next(x for x in s["config"]["sections"] if x["name"] == "deposition")
+    values = {**sec["values"], "overhang_limit_deg": {**sec["values"]["overhang_limit_deg"], "horizontal": 40.0}}
+    r = client.put("/api/config/sections/deposition", json={"status": "mock", "values": values, "note": sec["note"],
+                                                           "verified_by": None, "verified_on": None}, headers=h)
+    assert r.status_code == 200, r.text
+    s = client.get("/api/session", headers=h).json()
+    assert s["plate"]["stats"]["flagged_beads"] > 0  # 45 deg is now beyond the horizontal limit
+    assert any(d["code"] == "SLICE_BEAD_OVERHANG" and d["text"] == "M100" for d in s["program"]["diagnostics"])

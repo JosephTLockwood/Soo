@@ -4,7 +4,7 @@ DEF A3D_SQUARE( )
 ;====================================================================
 ; MOCK / PREVIEW - OFFLINE-GENERATED, UNVERIFIED KRL
 ; NOT ROBOT-READY. Do not run on the real cell or with the arc enabled.
-; Config sections with MOCK example values: base, cell, limits, markers, orientation, process, robot, speeds, tool, weld, work_frame
+; Config sections with MOCK example values: base, cell, deposition, limits, markers, orientation, process, robot, speeds, tool, weld, work_frame
 ; Config sections UNKNOWN (not used):       home, load
 ; Reachability:          passed (nominal model, NOT VERIFIED)
 ; Singularities:         passed (nominal model, NOT VERIFIED)
@@ -15,7 +15,7 @@ DEF A3D_SQUARE( )
 ; Source : square.gcode
 ;          sha256 c8bb5d1183bc9d8180951e643424651bb70d07546336d1f4164574beb6c62cc8
 ; Config : mock_cell.toml
-;          sha256 59d09733a55b00aceafed4744eb5775ef2b1d4b944d818fd38b9b390e0de3d3f
+;          sha256 21a2411d22d8877975a0cc91753a426658d1993b60d02c5f0f5998f3dab179f5
 ; By     : arc3d-krl 0.2.0 at 2000-01-01T00:00:00+00:00
 ; Beads 1, moves 7, weld 160.0 mm, travel 8.0 mm (travel excludes the unplanned approach)
 ; Trailing ';Lnn' on each LIN = source line in the G-code file.

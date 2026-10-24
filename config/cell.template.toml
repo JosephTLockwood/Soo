@@ -94,3 +94,10 @@ status = "unknown"
 # bead_width_mm = ?
 # bead_height_mm = ?
 # clearance_mm = 2.0
+
+[deposition]
+status = "unknown"
+# From the weld procedure (WPS), in degrees:
+# max_tilt_deg = ?        # torch axis from vertical, at most
+# lead_lag_deg = ?        # + push / - drag along the travel direction
+# overhang_limit_deg = { flat = ?, horizontal = ?, vertical_up = ?, overhead = ? }   # steepest overhang per position

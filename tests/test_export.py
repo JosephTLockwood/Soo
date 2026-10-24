@@ -74,6 +74,13 @@ status = "verified"
 verified_by = "test"
 verified_on = 2026-01-01
 interface = "mock"
+[deposition]
+status = "verified"
+verified_by = "test"
+verified_on = 2026-01-01
+max_tilt_deg = 30.0
+lead_lag_deg = 0.0
+overhang_limit_deg = { flat = 15.0, horizontal = 30.0, vertical_up = 15.0, overhead = 0.0 }
 """ + robot_toml("verified") + cell_toml("verified") + process_toml("verified")
 
 

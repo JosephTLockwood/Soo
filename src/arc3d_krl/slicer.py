@@ -45,6 +45,8 @@ MAX_MODEL_BYTES = 200 * 1024 * 1024
 MAX_TRIANGLES = 3_000_000
 MAX_LAYERS = 2000
 MAX_PARTS = 20
+MAX_NESTING_BODIES = 200  # pieces tested for being a void inside another (one ray per piece, every face)
+MAX_RINGS = 500  # inward rings per island when closing a roof
 STEP_TIMEOUT_S = 180.0
 UP_AXES = ("+Z", "-Z", "+Y", "-Y", "+X", "-X")
 
@@ -77,6 +79,7 @@ class SliceSettings:
     weld_feed_mm_min: float = 480.0
     max_overhang_deg: float = 30.0  # steeper overhangs than this from vertical are flagged
     seam_step_deg: float = 37.0  # loop starts move round the part by this much per layer
+    tilt_torch: bool = True  # tilt into overhangs when the config's [deposition] is usable
 
     @staticmethod
     def for_bead(width_mm: float, height_mm: float) -> SliceSettings:
@@ -291,15 +294,43 @@ def _components(m: int, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, int]:
 
 
 def _outward(v: np.ndarray, f: np.ndarray, flip: np.ndarray, comp: np.ndarray, bodies: int) -> np.ndarray:
-    """Apply `flip`, then turn every piece whose enclosed volume comes out negative inside out."""
+    """Apply `flip`, then make every piece face away from the material: a piece inside an odd
+    number of other pieces is the wall of a void (a hollow part's cavity) and must enclose
+    negative volume; any other piece positive. A piece the wrong way round is turned."""
     f = f.copy()
     f[flip] = f[flip][:, ::-1]
     p0, p1, p2 = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
     vol = np.einsum("ij,ij->i", p0, np.cross(p1, p2)) / 6.0
     comp_vol = np.bincount(comp, weights=vol, minlength=bodies)
-    inward = comp_vol[comp] < 0
-    f[inward] = f[inward][:, ::-1]
+    cavity = _enclosed(v, f, comp, bodies) if 1 < bodies <= MAX_NESTING_BODIES else np.zeros(bodies, dtype=bool)
+    wrong = (comp_vol < 0) != cavity
+    f[wrong[comp]] = f[wrong[comp]][:, ::-1]
     return f
+
+
+def _enclosed(v: np.ndarray, f: np.ndarray, comp: np.ndarray, bodies: int) -> np.ndarray:
+    """For each piece: is it inside an odd number of the other pieces? A ray straight up from
+    one of its vertices (nudged off the mesh's edges) counts the other pieces' faces it crosses."""
+    xy = v[f][:, :, :2]
+    z = v[f][:, :, 2]
+    d = (xy[:, 1, 1] - xy[:, 2, 1]) * (xy[:, 0, 0] - xy[:, 2, 0]) + (xy[:, 2, 0] - xy[:, 1, 0]) * (xy[:, 0, 1] - xy[:, 2, 1])
+    ok = np.abs(d) > 1e-12  # faces seen edge-on from above cannot be crossed by a vertical ray
+    first = np.zeros(bodies, dtype=np.int64)
+    first[comp[::-1]] = np.arange(len(f))[::-1]  # a face of each piece
+    out = np.zeros(bodies, dtype=bool)
+    for c in range(bodies):
+        o = v[f[first[c], 0]] + np.array([1.234567e-4, 2.345678e-4, 0.0])
+        sel = ok & (comp != c)
+        a, zz, dd = xy[sel], z[sel], d[sel]
+        l1 = ((a[:, 1, 1] - a[:, 2, 1]) * (o[0] - a[:, 2, 0]) + (a[:, 2, 0] - a[:, 1, 0]) * (o[1] - a[:, 2, 1])) / dd
+        l2 = ((a[:, 2, 1] - a[:, 0, 1]) * (o[0] - a[:, 2, 0]) + (a[:, 0, 0] - a[:, 2, 0]) * (o[1] - a[:, 2, 1])) / dd
+        l3 = 1.0 - l1 - l2
+        inside = (l1 >= 0) & (l2 >= 0) & (l3 >= 0)
+        hit_z = l1 * zz[:, 0] + l2 * zz[:, 1] + l3 * zz[:, 2]
+        crossed = comp[sel][inside & (hit_z > o[2])]
+        # odd crossings of one other piece = inside it; inside an odd number of pieces = a void
+        out[c] = int((np.bincount(crossed, minlength=bodies) % 2).sum()) % 2 == 1
+    return out
 
 
 def _step_worker(path: str, conn) -> None:  # runs in a child process
@@ -611,7 +642,11 @@ def _simplify(pts: np.ndarray, tol: float) -> np.ndarray:
 class Bead:
     pts: np.ndarray  # (k, 2) mm; closed loops repeat the first point at the end
     closed: bool
-    kind: str  # "perimeter", "wall", "infill"
+    kind: str  # "perimeter", "wall", "infill", "ring" (inward rings closing a roof / bridge)
+    part: str = ""
+    # Torch orientation (_orient_layer), one row per point, or None = the vertical torch:
+    axes: np.ndarray | None = None  # (k, 3) tool axis in the G-code frame (orientation.py)
+    alpha: np.ndarray | None = None  # (k,) overhang: growth direction from vertical, deg; NaN = no support
 
 
 def _loop_from(path, seam: np.ndarray) -> np.ndarray:
@@ -751,6 +786,7 @@ class Layer:
     index: int  # 0-based
     z: float  # torch height for this layer (top of the bead)
     beads: list[Bead]
+    region: list = field(default_factory=list)  # the model's section (integer paths, all parts)
 
 
 @dataclass
@@ -763,22 +799,31 @@ class Finding:
     message: str  # with {layers} and {value} placeholders
 
 
-def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, findings: list[Finding]) -> list[Bead]:
+def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, findings: list[Finding],
+                rings: list[bool] | None = None) -> list[Bead]:
+    """Beads for one layer's islands. rings[i]: island i closes over open space (a roof or a
+    bridge), so it is filled with concentric rings from its edge inward instead of zig-zag
+    infill: each ring is welded onto the side of the one before it."""
     w, s = st.bead_width_mm, st.step_over_mm
     beads: list[Bead] = []
     ang = math.radians(layer * st.seam_step_deg)
     direction = np.array([math.cos(ang), math.sin(ang)])
-    for isl in islands:
+    for n_isl, isl in enumerate(islands):
         pts = _to_mm(isl[0])
         centre = pts.mean(axis=0)
         reach = float(np.ptp(pts, axis=0).max()) + 1.0
         seam = centre + direction * reach
         mine: list[Bead] = []
-        for k in range(st.perimeters):
-            for path in _offset(isl, -(w / 2 + k * s)):
-                if len(path) >= 3:
-                    mine.append(Bead(_loop_from(path, seam), True, "perimeter"))
-        if st.infill:
+        ringed = bool(rings and rings[n_isl])
+        k = 0
+        while k < st.perimeters or (ringed and k < MAX_RINGS):
+            paths = [p for p in _offset(isl, -(w / 2 + k * s)) if len(p) >= 3]
+            if not paths:
+                break
+            kind = "perimeter" if k < st.perimeters else "ring"
+            mine += [Bead(_loop_from(path, seam), True, kind) for path in paths]
+            k += 1
+        if st.infill and not ringed:
             inset = w / 2 if st.perimeters == 0 else w / 2 + (st.perimeters - 1) * s + s
             region = _offset(isl, -inset)
             angle = st.infill_angle_deg + (90.0 if layer % 2 else 0.0)
@@ -806,7 +851,244 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
     return beads
 
 
-def slice_plate(plate: Plate) -> tuple[list[Layer], list[Finding], dict[str, Any]]:
+# --- torch orientation: tilt into overhangs ([deposition]) -----------------------------------
+
+ORIENT_SAMPLE_MM = 2.0  # bead points are evaluated this far apart
+ORIENT_KEEP_DEG = 1.5  # a resampled point is written when the tool axis turned this much since the last one
+TILT_MIN_DEG = 0.5  # a bead tilted less than this everywhere (and no lead/lag) keeps the vertical torch
+# A cantilever up to this fraction of the bead width is placement noise (sections simplified a little
+# differently from layer to layer, chords of curves), not an overhang.
+CANT_TOLERANCE = 0.1
+# Weld position from the torch tilt (deg from vertical), a classification, not a machine value:
+# PA flat below 30, horizontal (PB/PC) up to 100, overhead (PD/PE) beyond; vertical-up (PF) when
+# the travel climbs more than 45 deg (never with planar layers).
+FLAT_BELOW_DEG = 30.0
+OVERHEAD_ABOVE_DEG = 100.0
+VERTICAL_TRAVEL_DEG = 45.0
+MAX_BEAD_FLAGS = 100  # per kind; then one summary diagnostic
+
+
+def weld_position(tilt_deg: float, travel_slope_deg: float = 0.0) -> str:
+    if travel_slope_deg > VERTICAL_TRAVEL_DEG:
+        return "vertical_up"
+    if tilt_deg < FLAT_BELOW_DEG:
+        return "flat"
+    return "horizontal" if tilt_deg <= OVERHEAD_ABOVE_DEG else "overhead"
+
+
+def _edges(paths) -> tuple[np.ndarray, np.ndarray]:
+    """Boundary segments (a, b) in mm of closed integer paths."""
+    if not paths:
+        return np.zeros((0, 2)), np.zeros((0, 2))
+    a = np.vstack([_to_mm(p) for p in paths])
+    b = np.vstack([np.roll(_to_mm(p), -1, axis=0) for p in paths])
+    return a, b
+
+
+def _signed_distance(pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Signed distance (mm, + outside) from points (P,2) to the region bounded by segments a-b
+    (clipper output: even-odd inside test), and the nearest boundary point of each."""
+    n = len(pts)
+    if not len(a):
+        return np.full(n, np.inf), np.zeros((n, 2))
+    dist = np.empty(n)
+    near = np.empty((n, 2))
+    inside = np.zeros(n, dtype=bool)
+    ab = b - a
+    ab2 = np.maximum((ab * ab).sum(axis=1), 1e-18)
+    chunk = max(1, 2_000_000 // len(a))
+    for c0 in range(0, n, chunk):
+        p = pts[c0:c0 + chunk, None, :]
+        t = np.clip(((p - a) * ab).sum(axis=2) / ab2, 0.0, 1.0)
+        q = a + t[..., None] * ab
+        d2 = ((p - q) ** 2).sum(axis=2)
+        k = np.argmin(d2, axis=1)
+        rows = np.arange(len(k))
+        dist[c0:c0 + chunk] = np.sqrt(d2[rows, k])
+        near[c0:c0 + chunk] = q[rows, k]
+        y = p[..., 1]
+        crosses = (a[:, 1] > y) != (b[:, 1] > y)
+        dy = np.where(ab[:, 1] == 0, 1e-18, ab[:, 1])
+        x_at = a[:, 0] + (y - a[:, 1]) * ab[:, 0] / dy
+        inside[c0:c0 + chunk] = (crosses & (p[..., 0] < x_at)).sum(axis=1) % 2 == 1
+    return np.where(inside, -dist, dist), near
+
+
+def _resample(pts: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
+    """Points along the polyline at most `step` apart, every original vertex kept. Returns the
+    points and a mask of the original vertices."""
+    out, vertex = [pts[:1]], [True]
+    for p, q in zip(pts[:-1], pts[1:]):
+        n = max(1, math.ceil(math.hypot(*(q - p)) / step - 1e-9))
+        t = np.arange(1, n + 1)[:, None] / n
+        out.append(p + t * (q - p))
+        vertex += [False] * (n - 1) + [True]
+    return np.vstack(out), np.array(vertex)
+
+
+def _smooth(values: np.ndarray, s: np.ndarray, half: float, closed: bool) -> np.ndarray:
+    """Moving average of rows of `values` over arc length s within +-half (wrapping on a loop)."""
+    if len(values) < 3 or half <= 0:
+        return values
+    total = s[-1]
+    if closed and total > 0:  # first and last points are the same: average across the seam
+        vals = np.vstack([values[:-1]] * 3)
+        ss = np.concatenate([s[:-1] - total, s[:-1], s[:-1] + total])
+    else:
+        vals, ss = values, s
+    csum = np.vstack([np.zeros(values.shape[1]), np.cumsum(vals, axis=0)])
+    lo = np.searchsorted(ss, s - half, "left")
+    hi = np.searchsorted(ss, s + half, "right")
+    return (csum[hi] - csum[lo]) / np.maximum(hi - lo, 1)[:, None]
+
+
+@dataclass
+class BeadFlag:
+    bead: Bead
+    layer: int
+    code: str
+    message: str
+
+
+def _support(beads: list[Bead], w: float) -> list:
+    """What a layer's beads give the next one to weld onto: their footprint, closed by half a bead
+    width, so the small gaps between neighbouring beads (and between infill and perimeter) count
+    as bridged; open space wider than a bead stays open."""
+    if not beads:
+        return []
+    return _offset(_offset(_bool(_cover(beads, w), None, pyclipper.CT_UNION), w / 2), -w / 2)
+
+
+def _overhang_zone(region: list, below_region: list, w: float) -> list:
+    """Where the model itself reaches out beyond its section one layer down (by more than the
+    placement tolerance): the only places a bead can overhang. Elsewhere a bead that differs from
+    the one below (thin-wall beads, alternating infill) is a bead-plan matter, which
+    SLICE_NOT_DEPOSITED / SLICE_THIN_WALL report; tilting the torch would not help there."""
+    return _offset(_offset(_bool(region, _offset(below_region, CANT_TOLERANCE * w), pyclipper.CT_DIFFERENCE),
+                           -SLIVER_MM / 2), SLIVER_MM / 2)
+
+
+def _target_tilt(alpha: np.ndarray, dep) -> np.ndarray:
+    """Torch tilt (deg) aimed for at overhang alpha: along the growth direction, at most
+    max_tilt_deg. Past the flat position's limit the torch goes at least into the horizontal
+    posture (FLAT_BELOW_DEG + 1, if max_tilt allows), so the horizontal limit applies; tilting a
+    degree or two less would leave the bead in the flat position, judged by the flat limit."""
+    lim = dep.overhang_limit_deg
+    tilt = np.minimum(alpha, dep.max_tilt_deg)
+    past_flat = (alpha > lim["flat"]) & (tilt < FLAT_BELOW_DEG + 1.0)
+    return np.where(past_flat, min(FLAT_BELOW_DEG + 1.0, dep.max_tilt_deg), tilt)
+
+
+def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int, st: SliceSettings, dep,
+                  flags: list[BeadFlag]) -> None:
+    """Tool axis per bead point for one layer (beads in welding order), and a flag for every
+    bead deposited beyond the [deposition] overhang limit of its weld position.
+
+    The support of a bead point is material already deposited: the footprint of the layer
+    below's beads (`below`) and the beads welded earlier in this layer. Overhang alpha is the
+    growth direction from vertical: atan(cantilever / layer height), the cantilever being how
+    far the bead centre lies outward of the support's edge (0 on a vertical wall); 90 deg when
+    the bead only touches the side of an earlier bead of this layer; NaN when it touches
+    nothing. Only points whose bead reaches into `zone` (_overhang_zone; None on the first
+    layer) can overhang at all. The torch tilts towards the outward direction by min(alpha, max_tilt_deg),
+    smoothed along the bead over +-one bead width; lead/lag then turns it along the travel.
+    Tilting does not remove gravity: alpha is checked against the limit of the weld position
+    the torch ends up in."""
+    w, h = st.bead_width_mm, st.layer_height_mm
+    max_tilt, lead = dep.max_tilt_deg, math.radians(dep.lead_lag_deg)
+    ba, bb = _edges(below)
+    za, zb = _edges(zone) if zone else (None, None)
+    side_paths: list = []
+    for bead in beads:
+        pts, vertex = _resample(bead.pts, ORIENT_SAMPLE_MM)
+        n = len(pts)
+        alpha = np.zeros(n)
+        out_dir = np.zeros((n, 2))
+        if za is not None and len(za):
+            dz, _ = _signed_distance(pts, za, zb)
+            reaches = dz < w / 2  # the bead's footprint reaches into the model's overhang
+        else:
+            reaches = np.zeros(n, dtype=bool)
+        if reaches.any():
+            d, near = _signed_distance(pts, ba, bb)
+            cant = d + w / 2
+            cant = np.where(cant > CANT_TOLERANCE * w, cant, 0.0)
+            off = pts - near
+            length = np.maximum(np.hypot(off[:, 0], off[:, 1]), 1e-9)[:, None]
+            out_dir = np.where(d[:, None] >= 0, off / length, -off / length)
+            alpha = np.where(reaches, np.degrees(np.arctan2(np.maximum(cant, 0.0), h)), 0.0)
+            hanging = reaches & (cant >= w)  # no overlap with the layer below
+            if hanging.any():
+                alpha[hanging] = np.nan
+                if side_paths:
+                    sa, sb = _edges(_bool(side_paths, None, pyclipper.CT_UNION))
+                    ds, ns = _signed_distance(pts[hanging], sa, sb)
+                    touch = ds < w / 2
+                    idx = np.flatnonzero(hanging)[touch]
+                    alpha[idx] = 90.0
+                    so = pts[idx] - ns[touch]
+                    out_dir[idx] = so / np.maximum(np.hypot(so[:, 0], so[:, 1]), 1e-9)[:, None]
+        target = np.radians(_target_tilt(np.nan_to_num(alpha, nan=90.0), dep))
+        axes = np.column_stack([np.sin(target)[:, None] * out_dir, np.cos(target)])
+        seg = np.diff(pts, axis=0)
+        s = np.concatenate([[0.0], np.cumsum(np.hypot(seg[:, 0], seg[:, 1]))])
+        # Smoothing turns the torch in gradually (it starts tilting before the overhang does) but
+        # never leaves a point less tilted than it needs: the direction comes from the average,
+        # the tilt is the larger of the average's and the point's own.
+        smooth = _smooth(axes, s, w, bead.closed)
+        horiz = np.hypot(smooth[:, 0], smooth[:, 1])
+        direction = np.where(horiz[:, None] > 1e-9, smooth[:, :2] / np.maximum(horiz, 1e-12)[:, None], out_dir)
+        tilt = np.maximum(np.arctan2(horiz, smooth[:, 2]), target)
+        axes = np.column_stack([np.sin(tilt)[:, None] * direction, np.cos(tilt)])
+        if lead:
+            tang = np.zeros((n, 3))
+            tang[:-1, :2] = seg
+            tang[-1, :2] = seg[-1] if len(seg) else (1.0, 0.0)
+            tang /= np.maximum(np.linalg.norm(tang, axis=1), 1e-12)[:, None]
+            axes /= np.maximum(np.linalg.norm(axes, axis=1), 1e-12)[:, None]
+            perp = tang - (tang * axes).sum(axis=1)[:, None] * axes
+            perp /= np.maximum(np.linalg.norm(perp, axis=1), 1e-12)[:, None]
+            axes = math.cos(lead) * axes - math.sin(lead) * perp  # push: the wire leans ahead
+        axes /= np.maximum(np.linalg.norm(axes, axis=1), 1e-12)[:, None]
+        final_tilt = np.degrees(np.arccos(np.clip(axes[:, 2], -1.0, 1.0)))
+        _flag(bead, layer, alpha, final_tilt, dep, flags)
+        side_paths += _cover([bead], w)
+        bead.alpha = alpha[vertex]
+        if final_tilt.max() < TILT_MIN_DEG and not lead:
+            continue  # the vertical torch: the bead is written as before
+        keep = vertex.copy()
+        last = 0
+        for i in range(1, n):
+            if keep[i] or math.degrees(math.acos(min(1.0, float(axes[i] @ axes[last])))) >= ORIENT_KEEP_DEG:
+                keep[i], last = True, i
+        bead.pts, bead.axes, bead.alpha = pts[keep], axes[keep], alpha[keep]
+
+
+def _flag(bead: Bead, layer: int, alpha: np.ndarray, tilt: np.ndarray, dep, flags: list[BeadFlag]) -> None:
+    lim = dep.overhang_limit_deg
+    loose = np.isnan(alpha)
+    if loose.any():
+        flags.append(BeadFlag(bead, layer, "SLICE_NO_SUPPORT",
+                              f"about {int(loose.sum()) * ORIENT_SAMPLE_MM:.0f} mm of this bead touch nothing already "
+                              "deposited (no layer below, no earlier bead beside it): there is nothing to weld onto. It "
+                              "needs support, another build direction or a positioner"))
+    pos = [weld_position(t) for t in tilt]
+    excess = [(a - lim[p], a, p, t) for a, p, t in zip(alpha, pos, tilt) if not math.isnan(a) and a > lim[p]]
+    if excess:
+        _, a, p, t = max(excess)
+        name = p.replace("_", "-")
+        flags.append(BeadFlag(bead, layer, "SLICE_BEAD_OVERHANG",
+                              f"deposits up to {a:.0f} deg from vertical in the {name} position (torch tilted {t:.0f} "
+                              f"deg), beyond the [deposition] limit of {lim[p]:g} deg for {name}, over about "
+                              f"{len(excess) * ORIENT_SAMPLE_MM:.0f} mm. Tilting the torch does not remove gravity: this "
+                              "needs support, another build direction or a positioner that keeps the pool flat"))
+
+
+def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Finding | BeadFlag], dict[str, Any]]:
+    """Layers of beads. deposition: the config's [deposition] (config.Deposition) when usable and
+    the settings' tilt_torch is on: the torch then tilts into overhangs (_orient_layer), islands
+    that close over open space are filled with inward rings, and every bead beyond its weld
+    position's overhang limit is flagged (BeadFlag) instead of the per-layer SLICE_OVERHANG area."""
     st = plate.settings
     st.validate()
     if not plate.parts:
@@ -821,13 +1103,16 @@ def slice_plate(plate: Plate) -> tuple[list[Layer], list[Finding], dict[str, Any
     n_layers = max(1, int(round(height / h)))
     if n_layers > MAX_LAYERS:
         raise SliceError(f"{n_layers} layers of {h:g} mm; the limit is {MAX_LAYERS}")
-    findings: list[Finding] = []
+    findings: list[Finding | BeadFlag] = []
     layers: list[Layer] = []
     prev: dict[str, list] = {}
     reach = h * math.tan(math.radians(st.max_overhang_deg))
+    tilting = deposition is not None and st.tilt_torch
+    w = st.bead_width_mm
     for i in range(n_layers):
         z_cut = (i + 0.5) * h
         beads: list[Bead] = []
+        layer_region: list = []
         for part, v in placed:
             loops, broken = section(v, part.mesh.faces, z_cut, fz_ranges[part.id])
             if broken:
@@ -837,19 +1122,44 @@ def slice_plate(plate: Plate) -> tuple[list[Layer], list[Finding], dict[str, Any
             region_paths = _bool([_to_int(lp) for lp in loops], None, pyclipper.CT_UNION)
             islands = _islands(region_paths)
             below = prev.get(part.id)
-            if below is not None and region_paths:
+            if below is not None and region_paths and not tilting:
                 over = _unsupported_mm2(region_paths, below, reach)
                 if over > 0.25 * st.bead_width_mm ** 2:
                     findings.append(Finding("SLICE_OVERHANG", Severity.WARNING, i, part.name, over,
                                             f"Layers {{layers}}: up to {{value:.0f}} mm2 overhangs the layer below by "
                                             f"more than {st.max_overhang_deg:g} deg; there is nothing to weld onto"))
             prev[part.id] = region_paths
-            beads += _plan_layer(islands, st, i, part.name, findings)
-        layers.append(Layer(i, (i + 1) * h, beads))
+            layer_region += region_paths
+            rings = None
+            if tilting and below is not None:
+                # The model reaches out over open space more than a bead width beyond its section
+                # below (a roof, a bridge): a leaning perimeter cannot get there, so the island
+                # closes inward ring by ring. (Infill switched off leaves no such space: the model
+                # has material below there.)
+                grown = _offset(below, w)
+                rings = [_open_area(_bool(isl, grown, pyclipper.CT_DIFFERENCE)) > 0.25 * w * w for isl in islands]
+            mine = _plan_layer(islands, st, i, part.name, findings, rings)
+            for b in mine:
+                b.part = part.name
+            beads += mine
+        layers.append(Layer(i, (i + 1) * h, beads, layer_region))
     _order(layers)
+    if tilting:
+        below_cover: list = []
+        for k, L in enumerate(layers):
+            zone = _overhang_zone(L.region, layers[k - 1].region, w) if k else None
+            _orient_layer(L.beads, below_cover, zone, L.index, st, deposition, findings)  # type: ignore[arg-type]
+            below_cover = _support(L.beads, w)
+    tilted = [b for L in layers for b in L.beads if b.axes is not None]
     stats = {"layers": n_layers, "height_mm": height, "printed_height_mm": n_layers * h,
              "beads": sum(len(L.beads) for L in layers),
-             "weld_length_mm": sum(_length(b.pts) for L in layers for b in L.beads)}
+             "weld_length_mm": sum(_length(b.pts) for L in layers for b in L.beads),
+             # "tilt": the torch follows overhangs per [deposition]; "vertical": constant torch
+             "torch": "tilt" if tilting else "vertical",
+             "tilted_beads": len(tilted),
+             "max_tilt_deg": round(max((float(np.degrees(np.arccos(np.clip(b.axes[:, 2], -1, 1))).max())
+                                        for b in tilted), default=0.0), 2),
+             "flagged_beads": len({id(f.bead) for f in findings if isinstance(f, BeadFlag)})}
     if abs(n_layers * h - height) > 0.25 * h:
         findings.append(Finding("SLICE_HEIGHT", Severity.INFO, n_layers - 1, "", n_layers * h,
                                 f"The model is {height:.2f} mm tall; {n_layers} layers of {h:g} mm build "
@@ -962,7 +1272,7 @@ def _order(layers: list[Layer]) -> None:
                     break  # perimeters keep their place ahead of what follows them
             b = todo.pop(best_i)
             if best_rev:
-                b = Bead(b.pts[::-1], b.closed, b.kind)
+                b = replace(b, pts=b.pts[::-1])
             out.append(b)
             pos = b.pts[-1]
         L.beads = out
@@ -980,8 +1290,26 @@ def _ascii(text: str) -> str:
     return re.sub(r"[^\x20-\x7e]", "?", text)
 
 
-def to_gcode(plate: Plate, layers: list[Layer], stats: dict[str, Any]) -> tuple[str, dict[int, int]]:
-    """G-code text and {layer index: 1-based line of its comment}."""
+def _axis_words(axis: np.ndarray) -> str:
+    """TX TY TZ for a unit tool axis, 4 decimals (well inside the 0.001 unit-length tolerance)."""
+    return " ".join(f"T{k}{_n4(v)}" for k, v in zip("XYZ", axis))
+
+
+def _n4(v: float) -> str:
+    s = f"{v:.4f}".rstrip("0").rstrip(".")
+    return "0" if s in ("-0", "") else s
+
+
+VERTICAL = np.array([0.0, 0.0, 1.0])
+
+
+def to_gcode(plate: Plate, layers: list[Layer], stats: dict[str, Any]) -> tuple[str, dict[int, int], dict[int, int]]:
+    """G-code text, {layer index: 1-based line of its comment} and {id(bead): line of its M100}.
+
+    A tilted bead (Bead.axes) writes the tool axis (TX TY TZ, Soo's dialect: docs/ARCHITECTURE.md)
+    on its travel move and wherever it turns; the turn about it (TR) is left free for the robot
+    side to choose. Once any axis was written, beads with the vertical torch write TX0 TY0 TZ1.
+    Without tilted beads the G-code has no orientation words at all, as before."""
     st = plate.settings
     lines = ["; Soo slicer: G-code made from CAD by Soo, NOT NX output. Example bead settings, not a qualified",
              "; weld procedure: check layer height, bead width, step-over and speed with the weld procedure.",
@@ -990,47 +1318,87 @@ def to_gcode(plate: Plate, layers: list[Layer], stats: dict[str, Any]) -> tuple[
              f"; {stats['layers']} layers x {_n(st.layer_height_mm)} mm, bead {_n(st.bead_width_mm)} mm, step-over"
              f" {_n(st.step_over_mm)} mm, {st.perimeters} perimeter(s), infill {'on' if st.infill else 'off'},"
              f" weld F{_n(st.weld_feed_mm_min)} mm/min",
+             *([f"; torch tilted into overhangs on {stats['tilted_beads']} bead(s), up to {_n(stats['max_tilt_deg'])}"
+                " deg: TX TY TZ = tool axis (work frame, wire tip up the torch), turn about it free"]
+               if stats.get("tilted_beads") else []),
              "G21", "G90", "G17"]
     layer_line: dict[int, int] = {}
+    bead_line: dict[int, int] = {}
     z_top = 0.0
     started = False
+    written: str | None = None  # the tool axis words in force (modal), None before any
     f_weld = _n(st.weld_feed_mm_min)
+
+    def axis(words: str | None) -> str:
+        nonlocal written
+        if words is None or words == written:
+            return ""
+        written = words
+        return " " + words
+
     for L in layers:
         layer_line[L.index] = len(lines) + 1
         lines.append(f"; layer {L.index + 1} of {len(layers)}, Z {_n(L.z)} mm, {len(L.beads)} bead(s)")
         for b in L.beads:
-            pts = _simplify(b.pts, SIMPLIFY_MM)
+            if b.axes is None:
+                pts = _simplify(b.pts, SIMPLIFY_MM)
+                words: list[str | None] = [None if written is None else _axis_words(VERTICAL)] * len(pts)
+            else:  # already thinned where the axis allows (_orient_layer); simplifying would drop turns
+                pts, words = b.pts, [_axis_words(a) for a in b.axes]
             x, y = pts[0]
             prev = (_n(x), _n(y))
-            moves: list[str] = []
-            for px, py in pts[1:]:
+            moves: list[tuple[str, str | None]] = []
+            for (px, py), wd in zip(pts[1:], words[1:]):
                 cur = (_n(px), _n(py))
                 if cur != prev:
-                    moves.append(f"G1 X{cur[0]} Y{cur[1]}" + ("" if moves else f" F{f_weld}"))
+                    moves.append((f"G1 X{cur[0]} Y{cur[1]}" + ("" if moves else f" F{f_weld}"), wd))
                     prev = cur
             if not moves:  # shorter than the 0.001 mm the G-code is written to: nothing to weld
                 continue
             safe = max(z_top, L.z) + LIFT_MM
-            if started:
-                lines += [f"G0 Z{_n(safe)}", f"G0 X{_n(x)} Y{_n(y)}"]
+            start = axis(words[0])
+            if started:  # lift with the old orientation, turn the torch on the way to the next bead
+                lines += [f"G0 Z{_n(safe)}", f"G0 X{_n(x)} Y{_n(y)}{start}"]
             else:
-                lines.append(f"G0 X{_n(x)} Y{_n(y)} Z{_n(safe)}")
+                lines.append(f"G0 X{_n(x)} Y{_n(y)} Z{_n(safe)}{start}")
                 started = True
-            lines += [f"G1 Z{_n(L.z)} F{_n(DESCENT_F)}", "M100", *moves, "M101"]
+            lines += [f"G1 Z{_n(L.z)} F{_n(DESCENT_F)}", "M100"]
+            bead_line[id(b)] = len(lines)
+            lines += [mv + axis(wd) for mv, wd in moves]
+            lines.append("M101")
             z_top = max(z_top, L.z)
     lines += [f"G0 Z{_n(z_top + END_LIFT_MM)}", "M30"]
-    return "\n".join(lines) + "\n", layer_line
+    return "\n".join(lines) + "\n", layer_line, bead_line
 
 
-def diagnostics(findings: list[Finding], layer_line: dict[int, int], text_lines: list[str],
-                mesh_notes: list[tuple[str, str]]) -> list[Diagnostic]:
+def diagnostics(findings: list[Finding | BeadFlag], layer_line: dict[int, int], text_lines: list[str],
+                mesh_notes: list[tuple[str, str]], bead_line: dict[int, int] | None = None) -> list[Diagnostic]:
     """One diagnostic per problem, part and run of nearby layers (gaps of up to RUN_GAP
-    layers are bridged), pointing at the run's first layer in the G-code."""
+    layers are bridged), pointing at the run's first layer in the G-code; and one per flagged
+    bead (BeadFlag), pointing at its M100 line (the first MAX_BEAD_FLAGS of each kind, then a
+    count of the rest)."""
     out: list[Diagnostic] = []
     for part, note in mesh_notes:
         out.append(Diagnostic(Severity.WARNING if " not " in note else Severity.INFO, "SLICE_MODEL", f"{part}: {note}"))
+    counts: dict[str, int] = {}
+    for f in findings:
+        if not isinstance(f, BeadFlag):
+            continue
+        counts[f.code] = counts.get(f.code, 0) + 1
+        if counts[f.code] > MAX_BEAD_FLAGS:
+            continue
+        line = (bead_line or {}).get(id(f.bead))
+        src = SourceRef(line, text_lines[line - 1]) if line else None
+        where = f"layer {f.layer + 1}, {f.bead.kind} bead"
+        out.append(Diagnostic(Severity.WARNING, f.code, f"{f.bead.part}: {where}: {f.message}" if f.bead.part
+                              else f"{where}: {f.message}", src))
+    for code, n in counts.items():
+        if n > MAX_BEAD_FLAGS:
+            out.append(Diagnostic(Severity.WARNING, code, f"{n - MAX_BEAD_FLAGS} more bead(s) flagged {code}, not listed"))
     groups: dict[tuple[str, str, str, Severity], dict[int, float]] = {}
     for f in findings:
+        if isinstance(f, BeadFlag):
+            continue
         per_layer = groups.setdefault((f.code, f.part, f.message, f.severity), {})
         if f.layer not in per_layer:
             per_layer[f.layer] = f.value
@@ -1066,9 +1434,18 @@ class SliceResult:
     stats: dict[str, Any]
 
 
-def run(plate: Plate) -> SliceResult:
-    layers, findings, stats = slice_plate(plate)
-    text, layer_line = to_gcode(plate, layers, stats)
+def run(plate: Plate, deposition=None) -> SliceResult:
+    """Slice and write G-code. deposition: the config's [deposition] when it is usable (see
+    slice_plate); None slices with the vertical torch, as when it is unknown."""
+    layers, findings, stats = slice_plate(plate, deposition)
+    text, layer_line, bead_line = to_gcode(plate, layers, stats)
     notes = [(p.name, n) for p in plate.parts for n in p.mesh.notes]
-    diags = diagnostics(findings, layer_line, text.split("\n"), notes)
+    diags = diagnostics(findings, layer_line, text.split("\n"), notes, bead_line)
+    if deposition is None and plate.settings.tilt_torch and any(d.code == "SLICE_OVERHANG" for d in diags):
+        diags.append(Diagnostic(Severity.INFO, "SLICE_TILT_OFF", "the torch is not tilted into the overhangs: the "
+                                "config's [deposition] (allowed torch tilt and overhang per weld position) is unknown"))
+    elif deposition is not None and plate.settings.tilt_torch and stats["tilted_beads"]:
+        label = "MOCK example values" if deposition.status.value == "mock" else "verified values"
+        diags.append(Diagnostic(Severity.INFO, "SLICE_TILT", f"the torch tilts into overhangs on {stats['tilted_beads']} "
+                                f"bead(s), up to {stats['max_tilt_deg']:g} deg from vertical ([deposition]: {label})"))
     return SliceResult(plate.program_name(), text, diags, stats)

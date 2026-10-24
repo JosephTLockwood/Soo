@@ -146,6 +146,8 @@ export interface SliceSettings {
   weld_feed_mm_min: number;
   max_overhang_deg: number;
   seam_step_deg: number;
+  /** tilt the torch into overhangs (needs a usable [deposition] in the config) */
+  tilt_torch: boolean;
 }
 
 export interface PlatePart {
@@ -195,7 +197,19 @@ export type PartUpdate = Partial<Pick<PlatePart, "up" | "rotate_deg" | "x_mm" | 
 export interface PlateView {
   settings: SliceSettings;
   parts: PlatePart[];
-  stats: { layers: number; height_mm: number; printed_height_mm: number; beads: number; weld_length_mm: number };
+  stats: {
+    layers: number;
+    height_mm: number;
+    printed_height_mm: number;
+    beads: number;
+    weld_length_mm: number;
+    /** "tilt": the torch follows overhangs per [deposition]; "vertical": constant torch */
+    torch?: "tilt" | "vertical";
+    tilted_beads?: number;
+    max_tilt_deg?: number;
+    /** beads beyond the [deposition] overhang limit of their weld position, or with nothing to weld onto */
+    flagged_beads?: number;
+  };
   up_axes: UpAxis[];
 }
 

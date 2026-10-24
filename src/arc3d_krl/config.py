@@ -47,6 +47,7 @@ PRODUCTION_SECTIONS = (
     "robot",
     "cell",
     "process",
+    "deposition",
 )
 
 _FRAME_KEYS = ("x", "y", "z", "a", "b", "c")
@@ -168,6 +169,24 @@ class ProcessGeometry:
     clearance_mm: float
 
 
+WELD_POSITIONS = ("flat", "horizontal", "vertical_up", "overhead")
+
+
+@dataclass(frozen=True)
+class Deposition:
+    """[deposition]: what the weld procedure allows the torch and the bead to do (degrees).
+
+    max_tilt_deg: torch axis from vertical, at most. lead_lag_deg: along the travel
+    direction, + = push (lead, the wire points ahead), - = drag (lag). overhang_limit_deg:
+    per weld position, the steepest overhang (growth direction from vertical) a bead may
+    be deposited at."""
+
+    max_tilt_deg: float
+    lead_lag_deg: float
+    overhang_limit_deg: dict[str, float]
+    status: Status
+
+
 @dataclass
 class CellConfig:
     path: Path | None
@@ -261,6 +280,12 @@ class CellConfig:
             float(v.get("clearance_mm", DEFAULT_AS_BUILT_CLEARANCE_MM)),
         )
 
+    def deposition(self) -> Deposition:
+        s = self.section("deposition")
+        v = s.values
+        return Deposition(float(v["max_tilt_deg"]), float(v["lead_lag_deg"]),
+                          {k: float(v["overhang_limit_deg"][k]) for k in WELD_POSITIONS}, s.status)
+
     def cell_pack(self) -> str | None:
         """[cell] pack_id: the imported cell pack the boxes came from (its mesh is drawn)."""
         s = self.section("cell")
@@ -326,6 +351,7 @@ _REQUIRED_KEYS: dict[str, tuple[str, ...]] = {
     "robot": ("name", "source", "dims", "joint_limits_deg"),
     "cell": ("boxes",),
     "process": ("bead_width_mm", "bead_height_mm"),
+    "deposition": ("max_tilt_deg", "lead_lag_deg", "overhang_limit_deg"),
 }
 # Sections that reject keys they don't know (a typo in an optional key would
 # otherwise silently switch a check off).
@@ -617,6 +643,14 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
             bad("bead_width_mm and bead_height_mm must be numbers with 0 < height <= width <= 100")
         if not (_is_num(clearance) and 0 <= clearance <= 50):
             bad("clearance_mm must be a number from 0 to 50")
+    if s.name == "deposition":
+        tilt, lead, lim = v["max_tilt_deg"], v["lead_lag_deg"], v["overhang_limit_deg"]
+        if not (_is_num(tilt) and 0 <= tilt <= 90):
+            bad("max_tilt_deg must be a number from 0 to 90 (torch axis from vertical)")
+        if not (_is_num(lead) and -45 <= lead <= 45):
+            bad("lead_lag_deg must be a number from -45 (drag) to 45 (push)")
+        if numbers(lim, WELD_POSITIONS, "overhang_limit_deg") and not all(0 <= lim[k] <= 90 for k in WELD_POSITIONS):
+            bad("overhang_limit_deg values must be 0 to 90 (steepest overhang from vertical per weld position)")
     if s.name == "weld" and v["interface"] not in ("mock", "unknown"):
         bad(
             f"interface {v['interface']!r} is not implemented; only 'mock' exists until the "
