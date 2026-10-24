@@ -164,3 +164,30 @@ def test_a_big_turn_inside_a_bead_is_a_weld_warning_not_a_robot_error(cfg):
     turn = [d for d in v["diagnostics"] if d["code"] == "ROBOT_WELD_TURN"]
     assert turn and all(d["severity"] == "warning" for d in turn) and turn[0]["line"] == 12
     assert v["ok"] and not v["robot"]["optimiser"]["no_pose"]
+
+
+def test_lazy_as_built_test_finds_the_same_path_as_testing_every_pose(cfg, monkeypatch):
+    """The as-built test runs only on the poses the search picks (and their neighbourhood). The
+    result must be the path the search finds with every candidate tested up front."""
+    from arc3d_krl import slicer
+
+    plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0))
+    plate.add("cube.stl", (ROOT / "examples" / "parts" / "hollow_cube_60.stl").read_bytes())
+    text = slicer.run(plate, cfg.deposition()).text
+
+    def turns_and_issues():
+        v = analyze(text, cfg, None, "cube.gcode", None)
+        r = v["robot"]
+        return ([s["joints"] for s in r["samples"]], [(i["kind"], i["line"], i["message"]) for i in r["issues"]],
+                {k: r["optimiser"][k] for k in ("moved_from_configured_turn", "configured_turn_infeasible_moves",
+                                                 "no_pose", "min_abs_a5_deg")})
+
+    lazy = turns_and_issues()
+    feasibility = poses._Optimiser._feasibility
+
+    def eager(self):
+        feasibility(self)
+        self._test_built(np.arange(len(self.c_move)))
+
+    monkeypatch.setattr(poses._Optimiser, "_feasibility", eager)
+    assert turns_and_issues() == lazy

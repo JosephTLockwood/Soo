@@ -50,6 +50,7 @@ MAX_JOINT_STEP_DEG = 180.0  # between neighbouring moves; beyond it the turn dir
 BANNED = 1e9  # cost of a state that fails a hard limit
 NO_POSE = 1e6  # node cost when no state of a move is feasible (the search must still go on)
 REPAIR_ROUNDS = 3
+AS_BUILT_SPREAD = 2  # a chosen pose that hits the part: test every candidate this many moves either side too
 
 
 def _free(p: PlannedMove) -> bool:
@@ -197,18 +198,52 @@ class _Optimiser:
                                      np.ones(idx.size, dtype=bool))
             self.c_why[idx[hit]] = [f"collision: {w}" for w in what[hit]]
             c_ok[idx[hit]] = False
-        idx = np.flatnonzero(c_ok)
-        if idx.size and self.cfg.section("process").usable:
-            scene = rb.AsBuilt(self.moves, self.starts_work, self.ends_work, self.cfg.process())
-            if scene.dep.any():
-                fk = rb.forward(self.m.dims, self.c_q[idx])
-                segs = scene.link_segments(fk, self.c_tcp[idx], self.to_work, self.capsules, self.m)
-                hit, info, *_ = scene.link_hits(segs, self.c_move[idx], np.ones(idx.size, dtype=bool))
-                bad = np.flatnonzero(hit)
-                self.c_why[idx[bad]] = [f"as-built collision: {info[int(i)]}" for i in bad]
-                c_ok[idx[bad]] = False
         self.c_ok = c_ok
         self.banned = np.zeros(len(self.s_cand), dtype=bool)
+        self._edge_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        # The as-built test is the expensive one (every candidate against the part built so far):
+        # it runs lazily, on the poses the search picks (_search_built). The configured turn of
+        # every move is tested now, so the report's comparison with it stays exact.
+        self.scene = None
+        self.built_tested = np.ones(len(self.c_move), dtype=bool)
+        if self.cfg.section("process").usable:
+            scene = rb.AsBuilt(self.moves, self.starts_work, self.ends_work, self.cfg.process())
+            if scene.dep.any():
+                self.scene = scene
+                self.built_tested[:] = False
+                self._test_built(np.flatnonzero(self.c_default))
+
+    def _test_built(self, cands: np.ndarray) -> np.ndarray:
+        """As-built test of these candidates (those not tested yet and otherwise feasible); returns
+        the ones that collide, now infeasible with the reason."""
+        cands = np.unique(cands)
+        cands = cands[~self.built_tested[cands]]
+        self.built_tested[cands] = True
+        idx = cands[self.c_ok[cands]]
+        if not idx.size or self.scene is None:
+            return idx[:0]
+        fk = rb.forward(self.m.dims, self.c_q[idx])
+        segs = self.scene.link_segments(fk, self.c_tcp[idx], self.to_work, self.capsules, self.m)
+        hit, info, *_ = self.scene.link_hits(segs, self.c_move[idx], np.ones(idx.size, dtype=bool))
+        bad = np.flatnonzero(hit)
+        self.c_why[idx[bad]] = [f"as-built collision: {info[int(i)]}" for i in bad]
+        self.c_ok[idx[bad]] = False
+        return idx[bad]
+
+    def _search_built(self) -> np.ndarray:
+        """The search with the as-built test done lazily: test the poses the chosen path uses;
+        where one collides, test every candidate of that move and its neighbours (the part is in
+        the way of a whole stretch, not one pose), and search again. Ends when every chosen pose
+        has been tested, so the result is the path the search would find with every candidate
+        tested up front."""
+        while True:
+            path = self._search()
+            chosen = self.s_cand[path]
+            failed = self._test_built(chosen)
+            if not failed.size:
+                return path
+            near = np.unique((self.c_move[failed][:, None] + np.arange(-AS_BUILT_SPREAD, AS_BUILT_SPREAD + 1)).ravel())
+            self._test_built(np.flatnonzero(np.isin(self.c_move, near)))
 
     # --- costs and the search ------------------------------------------------------------------
     def _node_cost(self) -> np.ndarray:
@@ -262,7 +297,7 @@ class _Optimiser:
                 # prev_c / c: node costs after relaxing a move without any feasible state, so the
                 # edges into and out of the least bad pose are still checked for the turn count
                 open_ = (edge < BANNED) & (prev_c < BANNED)[:, None] & (c < BANNED)[None, :]
-                edge = np.where(open_ & ~self._edges_ok(i, prev_idx, idx, open_), BANNED, edge)
+                edge = np.where(open_ & ~self._edges_ok_cached(i, prev_idx, idx, open_), BANNED, edge)
                 tot = prev_cost[:, None] + edge
                 arg = np.argmin(tot, axis=0)
                 total = tot[arg, np.arange(len(idx))] + c
@@ -284,6 +319,16 @@ class _Optimiser:
         self.no_edge = sorted(no_edge)
         self.total_cost = float(prev_cost.min())
         return path
+
+    def _edges_ok_cached(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray) -> np.ndarray:
+        """_edges_ok for the todo pairs of move i, remembered between search rounds (an edge's
+        answer depends only on its two poses; rounds only ban states)."""
+        ok, done = self._edge_cache.setdefault(i, (np.ones(todo.shape, dtype=bool), np.zeros(todo.shape, dtype=bool)))
+        need = todo & ~done
+        if need.any():
+            ok[need] = self._edges_ok(i, prev_idx, idx, need)[need]
+            done |= need
+        return ok
 
     def _edges_ok(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray) -> np.ndarray:
         """Which state pairs (prev, cur) of move i the robot really goes through as the search
@@ -341,7 +386,7 @@ class _Optimiser:
         best = None
         rounds = 0
         for rounds in range(1, REPAIR_ROUNDS + 1):
-            path = self._search()
+            path = self._search_built()
             plan = self._plan_for(path)
             check = rb.check_path(self.tp, plan, self.cfg)
             errors = [i for i in check.view["issues"] if i["severity"] == "error"]

@@ -54,8 +54,8 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ⬜ **Cone around the requested axis** (the optional part of the pose search): let the arm use a few degrees
   less tilt where the full tilt collides. Needs an allowed axis deviation from the weld procedure first, and the
   slicer's overhang check must then use the tilt actually welded.
-- ⬜ The pose search takes about 50 s on the Benchy (most of it the as-built test of every candidate pose). Fine
-  for now; cheaper later by testing only the poses the search actually picks.
+- ✅ Pose search about twice as fast (Benchy about 80 s -> 40 s on this machine): the as-built test runs lazily on
+  the poses the search picks, with the same result; edge tests are kept between rounds
 - ⬜ **Step 7, to decide together (not started):** non-planar or multi-direction slicing, e.g. the hull first,
   then a different build direction for the cabin. It changes what "a layer" is for the IR, the module split and
   the as-built model, and it depends on the positioner question below.

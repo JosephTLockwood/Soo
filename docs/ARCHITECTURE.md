@@ -290,6 +290,11 @@ of the bare robot check) chooses it per move by dynamic programming over the who
 - **Hard limits, with the check's own code** (`robot.cell_hits`, `robot.AsBuilt`): reachable,
   inside the limits, |A5| ≥ `wrist_singularity_deg`, no `[cell]` or as-built collision, no step the
   check would call a flip, at most 35 deg of torch turn between two welding moves of a bead.
+- **The as-built test is lazy** (the expensive one): it runs on the poses the chosen path uses (and on
+  every move's configured turn, for the report); where one collides, every candidate of that move and
+  two moves either side is tested and the search runs again, until every chosen pose has been tested.
+  That is the path the search finds with everything tested up front (tested: same samples, issues and
+  report on the hollow cube). Edge answers are kept between rounds. Benchy: about 80 s -> 40 s.
 - **Edges are checked half way** when the torch turns more than 10 deg: the robot follows the
   interpolated orientation, and near the wrist singularity A4/A6 may go the long way round; an edge
   whose midpoint does not lead to the state's A4/A6 representation is not taken.
