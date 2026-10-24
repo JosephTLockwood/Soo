@@ -1290,17 +1290,23 @@ def check_labels(cfg: CellConfig | None, check: RobotCheck | None) -> dict[str, 
             return f"FAILED ({basis})"
         return f"passed ({basis}{extra})" + (" with warnings" if warn & names else "")
 
-    def collision_label(name: str, section: str, unverified: str) -> str:
+    def collision_label(name: str, section: str, unverified: str, what: str = "") -> str:
         if not cfg.section(section).usable:
             return f"NOT CHECKED ([{section}] is unknown)"
         extra = f"; {unverified} NOT VERIFIED" if cfg.section(section).status is Status.MOCK else ""
+        extra += f"; {what}" if what else ""
         return f"FAILED ({basis}{extra})" if name in check.failed else f"passed ({basis}{extra})"
+
+    bead = ""
+    if cfg.section("process").usable:  # say which bead the growing part was modelled with
+        proc = cfg.process()
+        bead = f"bead {proc.bead_width_mm:g} x {proc.bead_height_mm:g} mm"
 
     return {
         "reachability": label({"unreachable", "joint_limit", "config_change"}),
         "singularities": label({"singularity"}),
         "collisions": collision_label("cell", "cell", "cell boxes"),
-        "as_built_collisions": collision_label("as_built", "process", "bead geometry"),
+        "as_built_collisions": collision_label("as_built", "process", "bead geometry", bead),
         "joint_speed": label({"joint_speed"})
         if cfg.robot().max_speed_deg_s
         else "NOT CHECKED ([robot] has no max_speed_deg_s)",

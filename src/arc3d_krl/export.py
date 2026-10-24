@@ -352,6 +352,11 @@ def _slicer_md(sl: dict | None) -> list[str]:
     if not sl:
         return []
     st = sl["settings"]
+    bead = sl.get("bead") or {}
+    source = ("the config's Bead size ([process], " + str(bead.get("config_status")) + "), also the as-built check's bead"
+              if bead.get("source") == "config" else "the slicer's own (the config's [process] is unknown: as-built NOT CHECKED)")
+    if bead.get("source") == "config" and not bead.get("in_sync"):
+        source = "NOT the config's Bead size: that bead could not be sliced (see SLICE_NOT_REDONE)"
     return [
         "## Made from CAD by the Soo slicer",
         "",
@@ -362,8 +367,9 @@ def _slicer_md(sl: dict | None) -> list[str]:
           f" centred at X {p['x_mm']} Y {p['y_mm']} mm, size {' x '.join(f'{v:.1f}' for v in p['size_mm'])} mm"
           for p in sl["parts"]],
         f"- Layer height {st['layer_height_mm']} mm, bead width {st['bead_width_mm']} mm, step-over"
-        f" {st['step_over_mm']} mm, {st['perimeters']} perimeter(s), infill {'on' if st['infill'] else 'off'},"
-        f" weld speed {st['weld_feed_mm_min']} mm/min",
+        f" {st['step_over_mm']} mm ({st['step_over_pct']:g} % of the width), {st['perimeters']} perimeter(s),"
+        f" infill {'on' if st['infill'] else 'off'}, weld speed {st['weld_feed_mm_min']} mm/min",
+        f"- Bead size from {source}",
         *[f"- {d['severity']} [{d['code']}]" + (f" L{d['line']}" if d["line"] else "") + f": {d['message']}"
           for d in sl["diagnostics"]],
         "",

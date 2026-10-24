@@ -38,7 +38,7 @@ SECTION_INFO: dict[str, tuple[str, str]] = {
     "limits": ("Work volume", "Volume programmed points must stay inside, in work-frame mm."),
     "weld": ("Weld interface", "How weld on/off reaches the Fronius. Only 'mock' (no I/O) exists today."),
     "robot": ("Robot model", "Kinematics, joint limits and speeds used for the reach, singularity and joint speed check. Choose a model from the robot library or enter measured values."),
-    "process": ("Bead size", "Nominal bead width and height, used to model the part as it grows for the collision check."),
+    "process": ("Bead size", "Nominal bead width and height: the bead the slicer plans parts with (layer height = bead height) and the one the collision check models the growing part with."),
     "deposition": ("Torch angles and overhang", "What the weld procedure allows: torch tilt from vertical, lead/lag along the travel, and the steepest overhang a bead may be deposited at in each weld position. The slicer tilts the torch into overhangs within these and flags every bead beyond them."),
     "cell": ("Cell geometry", "Simplified boxes (table, pedestal) used for the collision check, in robot base coordinates."),
 }
@@ -164,12 +164,16 @@ class Session:
         before = self._deposition() if hasattr(self, "cfg") else None
         self.cfg: CellConfig = cfg
         self.config_path = path
-        if getattr(self, "plate", None) is not None and self._deposition() != before:
-            try:  # the torch angles / overhang limits the parts were sliced with changed
-                self._reslice(self.plate)  # type: ignore[arg-type]
-            except SessionError as exc:
-                self.notices.append(Diagnostic(Severity.WARNING, "SLICE_NOT_REDONE",
-                                               f"the parts were not sliced again with the new [deposition]: {exc.detail}"))
+        plate = getattr(self, "plate", None)
+        if plate is not None:
+            changed = [name for name, differs in (("[deposition]", self._deposition() != before),
+                                                  ("[process] bead", not self._bead_in_sync(plate.settings))) if differs]
+            if changed:  # the torch angles / overhang limits or the bead the parts were sliced with changed
+                try:
+                    self._reslice(slicer.Plate(self._with_config_bead(plate.settings), plate.parts, plate._next))
+                except SessionError as exc:
+                    self.notices.append(Diagnostic(Severity.WARNING, "SLICE_NOT_REDONE",
+                                                   f"the parts were not sliced again with the new {' and '.join(changed)}: {exc.detail}"))
 
     def _deposition(self):
         """The config's [deposition] for the slicer, or None while it is unknown."""
@@ -343,20 +347,47 @@ class Session:
             self.slice_result = None
 
     # --- parts from CAD (slicer.py) -------------------------------------------------
+    # One bead: the config's [process] width and height are what the slicer plans with (layer
+    # height = bead height) and what the robot check's as-built model uses. Only while [process]
+    # is unknown does the slicer keep a bead of its own (and the as-built check is NOT CHECKED).
+    _BEAD_KEYS = {"bead_width_mm": "bead_width_mm", "layer_height_mm": "bead_height_mm"}  # slicer -> [process]
+
+    def _config_bead(self) -> tuple[float, float] | None:
+        """The config's [process] bead (width, height), or None while it is unknown."""
+        if not self.cfg.section("process").usable:
+            return None
+        p = self.cfg.process()
+        return (p.bead_width_mm, p.bead_height_mm)
+
+    def _bead_in_sync(self, st: slicer.SliceSettings) -> bool:
+        bead = self._config_bead()
+        return bead is None or bead == (st.bead_width_mm, st.layer_height_mm)
+
+    def _with_config_bead(self, st: slicer.SliceSettings) -> slicer.SliceSettings:
+        bead = self._config_bead()
+        if bead is None or bead == (st.bead_width_mm, st.layer_height_mm):
+            return st
+        try:
+            return st.updated({"bead_width_mm": bead[0], "layer_height_mm": bead[1]})
+        except slicer.SliceError as exc:
+            raise SessionError(422, f"the config's Bead size ({bead[0]:g} x {bead[1]:g} mm) can't be sliced: {exc}") from exc
+
     def _slice_defaults(self) -> slicer.SliceSettings:
+        """The remembered slice settings with the config's bead (a remembered bead is used only
+        while [process] is unknown)."""
+        base = slicer.SliceSettings()
         saved = self.settings.get("slice_settings")
-        try:  # the config's [process] bead, when it has a usable one
-            p = self.cfg.process()
-            base = slicer.SliceSettings.for_bead(p.bead_width_mm, p.bead_height_mm)
-            base.validate()
-        except Exception:
-            base = slicer.SliceSettings()
         if isinstance(saved, dict):
+            saved = dict(saved)
+            legacy = saved.pop("step_over_mm", None)  # derived since step_over_pct; older files stored mm
+            width = saved.get("bead_width_mm", base.bead_width_mm)
+            if "step_over_pct" not in saved and isinstance(legacy, (int, float)) and isinstance(width, (int, float)) and width > 0:
+                saved["step_over_pct"] = round(100 * legacy / width, 1)
             try:
-                return base.updated(saved)
+                base = base.updated(saved)
             except slicer.SliceError:
-                pass  # an old or edited settings file: fall back to the bead defaults
-        return base
+                pass  # an old or edited settings file: fall back to the defaults
+        return self._with_config_bead(base)
 
     def _reslice(self, plate: slicer.Plate) -> None:
         """Slice `plate` and make it the program; on failure nothing changes."""
@@ -406,13 +437,30 @@ class Session:
         return self.plate
 
     def update_slice_settings(self, changes: dict[str, Any]) -> None:
+        """Bead width and layer height are the config's Bead size while [process] has one: a
+        change here writes it there (same status and note), so the robot check models the bead
+        the slicer planned."""
         with self.lock:
             old = self._plate()
             try:
                 settings = old.settings.updated(changes)
             except slicer.SliceError as exc:
                 raise SessionError(422, str(exc)) from exc
+            section = self.cfg.section("process")
+            bead = {self._BEAD_KEYS[k]: getattr(settings, k) for k in self._BEAD_KEYS
+                    if getattr(settings, k) != getattr(old.settings, k)}
+            if bead and section.status is Status.VERIFIED:
+                raise SessionError(422, "bead width and layer height are the config's Bead size, which is verified: "
+                                        "set it back to mock there to change them")
+            before = (self.plate, self.slice_result, self.program, self._program_cache)
             self._reslice(slicer.Plate(settings, old.parts, old._next))
+            if bead and section.usable:
+                try:  # the plate already has this bead, so the config change does not slice again
+                    self.update_section("process", {"status": section.status.value, "note": section.note,
+                                                    "values": {**section.values, **bead}})
+                except SessionError:
+                    self.plate, self.slice_result, self.program, self._program_cache = before
+                    raise
             self.remember(slice_settings=settings.to_dict())
 
     def update_part(self, part_id: str, changes: dict[str, Any]) -> None:
@@ -464,13 +512,20 @@ class Session:
         if self.plate is None or self.slice_result is None:
             return None
         return {"parts": [{k: v for k, v in p.view().items() if k != "notes"} for p in self.plate.parts],
-                "settings": self.plate.settings.to_dict(), "stats": self.slice_result.stats,
+                "settings": self.plate.settings.to_dict(), "bead": self._bead_view(), "stats": self.slice_result.stats,
                 "diagnostics": [d.to_dict() for d in self.slice_result.diagnostics]}
+
+    def _bead_view(self) -> dict[str, Any]:
+        """Where the plate's bead comes from, for the UI and the report. in_sync is false only
+        when the config's bead could not be sliced (SLICE_NOT_REDONE says why)."""
+        section = self.cfg.section("process")
+        return {"source": "config" if section.usable else "slicer", "config_status": section.status.value,
+                "in_sync": self.plate is not None and self._bead_in_sync(self.plate.settings)}
 
     def plate_view(self) -> dict[str, Any] | None:
         if self.plate is None or self.slice_result is None:
             return None
-        return {"settings": self.plate.settings.to_dict(), "parts": [p.view() for p in self.plate.parts],
+        return {"settings": self.plate.settings.to_dict(), "bead": self._bead_view(), "parts": [p.view() for p in self.plate.parts],
                 "stats": self.slice_result.stats, "up_axes": list(slicer.UP_AXES),
                 "overhang": self.slice_result.overhang}
 

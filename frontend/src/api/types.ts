@@ -142,7 +142,9 @@ export type UpAxis = "+Z" | "-Z" | "+Y" | "-Y" | "+X" | "-X";
 export interface SliceSettings {
   layer_height_mm: number;
   bead_width_mm: number;
-  /** centre-to-centre distance of neighbouring beads in one layer */
+  /** centre-to-centre distance of neighbouring beads in one layer, % of the bead width */
+  step_over_pct: number;
+  /** the same in mm (derived from step_over_pct; read only) */
   step_over_mm: number;
   perimeters: number;
   infill: boolean;
@@ -198,8 +200,20 @@ export interface OrientationSuggestion {
 export type PartUpdate = Partial<Pick<PlatePart, "up" | "rotate_deg" | "x_mm" | "y_mm">>;
 
 /** Parts dropped in as STEP/STL; the program is the G-code the slicer made from them. */
+/** Where the plate's bead width / layer height come from. "config": the config's Bead size
+ * ([process]), which the robot check's as-built model uses too; "slicer": [process] is unknown,
+ * the slicer keeps its own bead and the as-built check is not run. in_sync is false only when
+ * the config's bead could not be sliced. */
+export interface PlateBead {
+  source: "config" | "slicer";
+  config_status: "unknown" | "mock" | "verified";
+  in_sync: boolean;
+}
+
 export interface PlateView {
   settings: SliceSettings;
+  /** optional: an older back end has no single bead source */
+  bead?: PlateBead;
   parts: PlatePart[];
   stats: {
     layers: number;

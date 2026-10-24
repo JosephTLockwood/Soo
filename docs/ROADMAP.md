@@ -18,6 +18,7 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
   layers (perimeters, zig-zag infill, thin walls as one bead) and the G-code goes through the normal
   pipeline. Add to plate / Replace when parts are loaded. STEP import is bundled in Soo.exe (gmsh).
 - ✅ Custom robots, torches and cell as packs (docs/PACKS.md)
+- ✅ One bead size: the config's Bead size drives the slicer (layer height = bead height) and the as-built check; step-over is a % of the width
 - ⬜ Slicer: show the part model itself (translucent) in the 3D view, and drag parts to place them
 - ⬜ Bead preview: draw welds as tubes of the configured bead size, not lines
 - ⬜ Smoother beads: optional path approximation inside a bead, so the robot doesn't stop at every corner

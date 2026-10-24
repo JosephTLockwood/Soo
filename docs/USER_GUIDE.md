@@ -65,11 +65,18 @@ program to try a part:
    G-code can't be added to a plate, only opened in place of it. With Open…, Soo asks.
 3. **Parts & slicing** (left) sets, per part, which model axis points **up**, a **turn**
    about the vertical, and where its footprint **centre** sits in the G-code frame (0, 0 is
-   the work origin, the table centre in the mock config). Below that are the layer height,
-   bead width, **step-over** (centre-to-centre distance of neighbouring beads), perimeters,
-   infill, weld speed and the overhang limit. A change applies when you press Enter or leave
-   the field, and the part is sliced again. The defaults come from the config's `[process]`
-   bead size.
+   the work origin, the table centre in the mock config). Below that are the bead width, the
+   layer height (= the bead height), **step-over** (centre-to-centre distance of neighbouring
+   beads, as a % of the bead width, so it follows the width; the mm is shown under it),
+   perimeters, infill, weld speed and the overhang limit. A change applies when you press Enter
+   or leave the field, and the part is sliced again.
+   **One bead size:** bead width and layer height *are* the config's **Bead size** section
+   (`[process]`), the bead the robot check's as-built model uses too. Changing them here changes
+   that section (keeping its status; the config then has unsaved changes), and changing the
+   section re-slices the parts. A verified Bead size can only be changed in the config (set it
+   back to Mock first). Only while Bead size is Unknown does the slicer keep its own bead; the
+   panel then says the as-built check is not run. The line under the fields says which bead is
+   in force.
    **Suggest orientation** (in an open part) tries every up axis and the turns 0, 45, 90 and
    135° and scores them by the area the slicer would flag as overhanging, summed over all
    layers, then the worst layer, then height. It lists the best turn of each up axis (and the

@@ -348,13 +348,24 @@ A STEP / STP / STL part can be opened instead of G-code. The back end slices it
 
 ```ts
 type UpAxis = "+Z" | "-Z" | "+Y" | "-Y" | "+X" | "-X";
-interface SliceSettings { layer_height_mm; bead_width_mm; step_over_mm; perimeters: number /* int */;
+interface SliceSettings { layer_height_mm; bead_width_mm;
+  step_over_pct;                         // % of the bead width (20-100)
+  step_over_mm;                          // derived from step_over_pct, read only (PUT refuses it)
+  perimeters: number /* int */;
   infill: boolean; infill_angle_deg; weld_feed_mm_min; max_overhang_deg; seam_step_deg;
   tilt_torch: boolean }                  // tilt into overhangs when the config's [deposition] is usable
+// One bead: while [process] is usable, bead_width_mm / layer_height_mm ARE its bead_width_mm /
+// bead_height_mm. PUT /api/plate/settings with either writes [process] (same status and note;
+// 422 when it is verified); PUT /api/config/sections/process re-slices the plate; a new plate
+// takes the config's bead, never a remembered one. source "slicer": [process] is unknown, the
+// slicer keeps its own bead and the as-built check is NOT CHECKED. in_sync false: the config's
+// bead could not be sliced (config diagnostic SLICE_NOT_REDONE says why).
+interface PlateBead { source: "config" | "slicer"; config_status: "unknown" | "mock" | "verified";
+  in_sync: boolean }
 interface PlatePart { id: string; name: string; sha256: string; up: UpAxis; rotate_deg: number;
   x_mm: number; y_mm: number;            // footprint centre in the G-code frame; bottom at Z 0
   size_mm: Vec3; triangles: number; bodies: number; notes: string[] }   // notes: unit / mesh repairs
-interface PlateView { settings: SliceSettings; parts: PlatePart[]; up_axes: UpAxis[];
+interface PlateView { settings: SliceSettings; bead: PlateBead; parts: PlatePart[]; up_axes: UpAxis[];
   stats: { layers; height_mm; printed_height_mm; beads; weld_length_mm;
     torch: "tilt" | "vertical"; tilted_beads; max_tilt_deg; flagged_beads };
   // per welded G-code line: overhang (growth direction from vertical) at its end point, null = nothing

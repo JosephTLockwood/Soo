@@ -28,7 +28,7 @@ def test_examples_pass(mock_cfg):
         v = analyze(path.read_text(encoding="utf-8"), mock_cfg, None, path.name, None)
         assert v["ok"], v["diagnostics"]
         assert v["robot"]["summary"]["as_built"] == "checked"
-        assert v["checks"]["as_built_collisions"] == "passed (nominal model, NOT VERIFIED; bead geometry NOT VERIFIED)"
+        assert v["checks"]["as_built_collisions"] == "passed (nominal model, NOT VERIFIED; bead geometry NOT VERIFIED; bead 6 x 2 mm)"
 
 
 def test_travel_dragged_across_a_bead(mock_cfg, tmp_path):

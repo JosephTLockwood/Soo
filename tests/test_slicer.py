@@ -190,7 +190,7 @@ def test_features_too_small_are_reported_not_dropped_silently():
 
 def test_settings_are_validated():
     with pytest.raises(slicer.SliceError, match="step-over"):
-        slicer.SliceSettings().updated({"step_over_mm": 10})
+        slicer.SliceSettings().updated({"step_over_pct": 110})
     with pytest.raises(slicer.SliceError, match="unknown"):
         slicer.SliceSettings().updated({"speed": 1})
     with pytest.raises(slicer.SliceError, match="whole number"):

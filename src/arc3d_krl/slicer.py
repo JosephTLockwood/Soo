@@ -72,7 +72,7 @@ class SliceError(ValueError):
 class SliceSettings:
     layer_height_mm: float = 2.0
     bead_width_mm: float = 6.0
-    step_over_mm: float = 4.2  # centre-to-centre distance of neighbouring beads in one layer
+    step_over_pct: float = 70.0  # centre-to-centre distance of neighbouring beads in one layer, % of the bead width
     perimeters: int = 1
     infill: bool = True
     infill_angle_deg: float = 0.0  # raster direction of layer 1; it turns 90 deg every layer
@@ -83,11 +83,18 @@ class SliceSettings:
 
     @staticmethod
     def for_bead(width_mm: float, height_mm: float) -> SliceSettings:
-        """Defaults that follow the config's [process] bead."""
-        return SliceSettings(layer_height_mm=height_mm, bead_width_mm=width_mm, step_over_mm=round(0.7 * width_mm, 3))
+        """Defaults that follow the config's [process] bead (layer height = bead height)."""
+        return SliceSettings(layer_height_mm=height_mm, bead_width_mm=width_mm)
+
+    @property
+    def step_over_mm(self) -> float:
+        """The step-over follows the bead width: a share of it, never a fixed distance."""
+        return round(self.bead_width_mm * self.step_over_pct / 100, 3)
 
     def updated(self, changes: dict[str, Any]) -> SliceSettings:
         names = {f.name: f for f in fields(self)}
+        if "step_over_mm" in changes:
+            raise SliceError("step_over_mm follows the bead width; set step_over_pct (% of the bead width) instead")
         unknown = sorted(set(changes) - set(names))
         if unknown:
             raise SliceError(f"unknown slice setting(s): {', '.join(unknown)}")
@@ -116,7 +123,9 @@ class SliceSettings:
             bad.append("layer height must be 0.2 to 20 mm")
         if not 0.5 <= self.bead_width_mm <= 50:
             bad.append("bead width must be 0.5 to 50 mm")
-        if not 0.2 * self.bead_width_mm <= self.step_over_mm <= self.bead_width_mm:
+        elif self.layer_height_mm > self.bead_width_mm:
+            bad.append("layer height (the bead height) may not exceed the bead width")
+        if not 20 <= self.step_over_pct <= 100:
             bad.append("step-over must be 20 to 100 % of the bead width")
         if not 0 <= self.perimeters <= 20:
             bad.append("perimeters must be 0 to 20")
@@ -132,7 +141,7 @@ class SliceSettings:
             raise SliceError("; ".join(bad))
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {**asdict(self), "step_over_mm": self.step_over_mm}  # step_over_mm: derived, for display
 
 
 # --- mesh ------------------------------------------------------------------------------

@@ -9,7 +9,7 @@ DEF A3D_SQUARE( )
 ; Reachability:          passed (nominal model, NOT VERIFIED)
 ; Singularities:         passed (nominal model, NOT VERIFIED)
 ; Collisions (cell):     passed (nominal model, NOT VERIFIED; cell boxes NOT VERIFIED)
-; Collisions (as-built): passed (nominal model, NOT VERIFIED; bead geometry NOT VERIFIED)
+; Collisions (as-built): passed (nominal model, NOT VERIFIED; bead geometry NOT VERIFIED; bead 6 x 2 mm)
 ; Weld on/off: MOCK flag ARC3D_MOCK_ARC via TRIGGER, no I/O is switched
 ;--------------------------------------------------------------------
 ; Source : square.gcode

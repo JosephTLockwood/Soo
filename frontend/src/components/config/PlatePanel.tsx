@@ -1,6 +1,6 @@
 import { Box, ChevronRight, Compass, Plus, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
-import type { OrientationSuggestion, PlatePart, PlateView, SliceSettings, UpAxis } from "@/api/types";
+import type { OrientationSuggestion, PlateBead, PlatePart, PlateView, SliceSettings, UpAxis } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { suggestionRows, unsupportedText } from "@/lib/orientation";
 import { addPart, putPart, putSliceSettings, removePart, suggestOrientation } from "@/store/app";
@@ -188,24 +188,44 @@ function TiltRow({ s, stats, put }: { s: SliceSettings; stats: PlateView["stats"
   );
 }
 
-function SettingsGrid({ s, stats }: { s: SliceSettings; stats: PlateView["stats"] }) {
+/** Which bead is in force: the config's Bead size (also the as-built check's) or, while that is
+ * unknown, the slicer's own. */
+function beadNote(bead: PlateBead | undefined): { text: string; warn: boolean } | null {
+  if (!bead) return null;
+  if (bead.source === "slicer")
+    return { text: "Bead: the slicer's own. The config's Bead size is unknown, so the as-built collision check is not run.", warn: true };
+  if (!bead.in_sync)
+    return { text: "Bead: NOT the config's Bead size, which could not be sliced (see Problems).", warn: true };
+  const how = bead.config_status === "verified" ? "verified: change it there" : bead.config_status;
+  return { text: `Bead width and layer height are the config's Bead size (${how}), the same bead the as-built check models.`, warn: false };
+}
+
+function SettingsGrid({ s, stats, bead }: { s: SliceSettings; stats: PlateView["stats"]; bead?: PlateBead }) {
   const put = (update: Partial<SliceSettings>) => void putSliceSettings(update);
+  const note = beadNote(bead);
   return (
     <div className="space-y-2.5">
       <div className="grid grid-cols-2 gap-2">
-        <NumberField label="Layer height" unit="mm" value={s.layer_height_mm} onCommit={(v) => put({ layer_height_mm: v })} />
         <NumberField label="Bead width" unit="mm" value={s.bead_width_mm} onCommit={(v) => put({ bead_width_mm: v })} />
         <NumberField
-          label="Step-over"
+          label="Layer height"
           unit="mm"
-          value={s.step_over_mm}
-          onCommit={(v) => put({ step_over_mm: v })}
-          hint={`${Math.round((100 * s.step_over_mm) / s.bead_width_mm)} % of bead`}
+          value={s.layer_height_mm}
+          onCommit={(v) => put({ layer_height_mm: v })}
+          hint="= bead height"
+        />
+        <NumberField
+          label="Step-over"
+          unit="%"
+          value={s.step_over_pct}
+          onCommit={(v) => put({ step_over_pct: v })}
+          hint={`${s.step_over_mm.toFixed(1)} mm`}
         />
         <NumberField label="Perimeters" value={s.perimeters} integer onCommit={(v) => put({ perimeters: v })} />
         <NumberField label="Weld speed" unit="mm/min" value={s.weld_feed_mm_min} onCommit={(v) => put({ weld_feed_mm_min: v })} />
         <NumberField label="Max overhang" unit="deg" value={s.max_overhang_deg} onCommit={(v) => put({ max_overhang_deg: v })} />
       </div>
+      {note && <p className={cn("text-2xs leading-snug", note.warn ? "text-warn" : "text-faint")}>{note.text}</p>}
       <TiltRow s={s} stats={stats} put={put} />
       <div className="flex items-center justify-between gap-2 rounded-md border border-line bg-sunken px-2.5 py-2">
         <Switch checked={s.infill} onCheckedChange={(v) => put({ infill: v })} label={<span className="text-xs">Zig-zag infill</span>} />
@@ -245,7 +265,7 @@ export function PlatePanel({ plate, open, onToggle }: { plate: PlateView; open: 
               <PartRow key={p.id} part={p} upAxes={plate.up_axes} only={plate.parts.length === 1} />
             ))}
           </ul>
-          <SettingsGrid s={plate.settings} stats={plate.stats} />
+          <SettingsGrid s={plate.settings} stats={plate.stats} bead={plate.bead} />
           <Tooltip content="Model height vs. the height the layers build">
             <p className="font-mono text-2xs text-faint tnum">
               {summary} · {st.printed_height_mm.toFixed(1)} of {st.height_mm.toFixed(1)} mm

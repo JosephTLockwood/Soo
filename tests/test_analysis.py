@@ -64,7 +64,7 @@ def test_square(mock_cfg):
     assert {t["module"] for t in v["krl"]["trace"]} == {"A3D_SQUARE"}
     # The mock cell has the nominal CAD robot model, table and bead geometry.
     assert v["checks"]["reachability"] == "passed (nominal model, NOT VERIFIED)"
-    assert v["checks"]["as_built_collisions"] == "passed (nominal model, NOT VERIFIED; bead geometry NOT VERIFIED)"
+    assert v["checks"]["as_built_collisions"] == "passed (nominal model, NOT VERIFIED; bead geometry NOT VERIFIED; bead 6 x 2 mm)"
     assert v["robot"]["status"] == "checked" and v["robot"]["summary"]["as_built"] == "checked"
     assert v["checks"]["gcode_parse"] == "passed"
     assert v["production_blockers"]
