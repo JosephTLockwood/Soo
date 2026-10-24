@@ -295,7 +295,21 @@ of the bare robot check) chooses it per move by dynamic programming over the who
 - **Then the full check** (every 5 mm). Poses it fails are banned and the search runs again (up to 3
   rounds); the best round is kept. A move where no turn passes is `ROBOT_POSE_INFEASIBLE` at its
   line (an error: export blocked); its least-bad pose is still drawn and checked, so the check's
-  own errors show what goes wrong. Nothing is dropped, and the tool axis is never bent.
+  own errors show what goes wrong. Nothing is dropped, and the tool axis is never bent. So is a move
+  whose poses pass but that no pair of poses joins to the move before (the torch would turn more
+  than 35 deg inside a bead, a joint would jump, or A4/A6 would go the long way round): the search
+  goes through the least bad pair. A joint jump or a long way round there is ROBOT_POSE_INFEASIBLE
+  where the check fails on that move too (elsewhere the check, which follows the arm, passed it); a
+  torch turn over 35 deg inside a bead is a ROBOT_WELD_TURN warning with the angle (the arm can do it;
+  the bead may suffer). The tilted square example turns 140 deg at one corner.
+- **Errors that follow from such a move** (2026-10-23): after it the least bad pose can leave the
+  check counting A4/A6 whole turns away from the planned poses (the check follows the arm
+  continuously; the plan picked a representation inside the limits), and every later move then
+  reports "A6 outside its limits". The check is not re-anchored (the arm really would get there).
+  Instead each such joint-limit error whose planned pose is inside the limits, and whose turn
+  offset starts at one of those moves, keeps its error but says "follows from L<n> ... counts A6 N
+  turn(s) away" (`consequence_of` on the issue). A run that starts at the move itself says only
+  that line fails on its own. Errors with other causes are left exactly as they are.
 - **Report** (`RobotView.optimiser`, `report.robot.optimiser`, report.md): moves changed from the
   configured turn, min |A5| against the configured turn's, the tightest joint, the largest turn
   between neighbours, joint speed accepted, and every move without a pose.

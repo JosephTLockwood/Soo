@@ -133,3 +133,34 @@ def test_analyze_and_export_agree(cfg, tmp_path):
     lins = lambda src: [ln for ln in src.splitlines() if ln.startswith("LIN")]  # noqa: E731
     assert v["ok"] and lins(v["krl"]["modules"][0]["src"]) == lins(r.krl.main.src)
     assert r.report["robot"]["optimiser"]["status"] == "optimised"
+
+
+def test_errors_that_follow_from_a_move_without_a_pose_say_so(cfg):
+    """The hollow cube's roof: at one move no pair of poses joins the move before, so the check
+    counts A6 whole turns away from the plan and every later move is "outside its limits". That
+    run stays an error, but says where it comes from, and the move itself is reported."""
+    from arc3d_krl import slicer
+
+    plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0))
+    plate.add("cube.stl", (ROOT / "examples" / "parts" / "hollow_cube_60.stl").read_bytes())
+    v = analyze(slicer.run(plate, cfg.deposition()).text, cfg, None, "cube.gcode", None)
+    issues = v["robot"]["issues"]
+    marked = [i for i in issues if "consequence_of" in i]
+    assert marked and all(i["kind"] == "joint_limit" and i["severity"] == "error" for i in marked)
+    cause = marked[0]["consequence_of"]["line"]
+    diags = [d for d in v["diagnostics"] if d.get("stage") == "robot"]
+    assert any(d["code"] == "ROBOT_POSE_INFEASIBLE" and d["line"] == cause and d["severity"] == "error" for d in diags)
+    assert any(d["code"] == "ROBOT_JOINT_LIMIT" and "follow" in d["message"] and d["severity"] == "error" for d in diags)
+    assert "turn(s)" in marked[0]["message"] and f"L{cause}" in marked[0]["message"]
+    assert v["robot"]["optimiser"]["consequence_errors"] == len(marked)
+    assert v["checks"]["reachability"].startswith("FAILED")  # nothing hidden: the check still fails
+
+
+def test_a_big_turn_inside_a_bead_is_a_weld_warning_not_a_robot_error(cfg):
+    """tilted_square.gcode turns the torch on the spot at its corners; at L12 no turn keeps the turn
+    about the wire under MAX_WELD_TURN_DEG. The arm can do it (the check passes), so it is a
+    warning about the bead, and the program still exports."""
+    v = analyze((ROOT / "examples" / "tilted_square.gcode").read_text(), cfg, None, "t.gcode", None)
+    turn = [d for d in v["diagnostics"] if d["code"] == "ROBOT_WELD_TURN"]
+    assert turn and all(d["severity"] == "warning" for d in turn) and turn[0]["line"] == 12
+    assert v["ok"] and not v["robot"]["optimiser"]["no_pose"]

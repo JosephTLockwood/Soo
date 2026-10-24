@@ -312,6 +312,8 @@ export interface RobotIssue {
   /** collision only, if the back end sends it (otherwise named in the message) */
   bead?: number | null;
   layer?: number | null;
+  /** joint limit errors that follow from an earlier move without a workable pose (still errors) */
+  consequence_of?: { move: number; line: number };
 }
 
 export interface RobotModel {
@@ -435,8 +437,10 @@ export interface PoseOptimiser {
   tightest_margin_deg?: number;
   max_turn_step_deg?: number;
   tradeoffs?: string[];
-  /** moves where no turn passes the robot check (errors at their lines) */
+  /** moves where no turn passes the robot check, or no pair of poses joins them to the move before (errors at their lines) */
   no_pose?: { move: number; line: number; reason: string }[];
+  /** joint limit errors marked as following from one of those moves */
+  consequence_errors?: number;
 }
 
 // ---- Packs (docs/PACKS.md, docs/API.md "Packs")

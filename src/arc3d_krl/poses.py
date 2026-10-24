@@ -232,6 +232,7 @@ class _Optimiser:
         self.no_pose: list[int] = []
         prev_cost = prev_idx = prev_c = None
         back: list[np.ndarray] = []
+        back_bad: list[np.ndarray] = []  # per state: its cheapest way in breaks a hard limit of the edge
         for i in range(n_moves):
             idx = np.arange(bounds[i], bounds[i + 1])
             c = node[idx].copy()
@@ -241,6 +242,7 @@ class _Optimiser:
             if prev_cost is None:
                 total = c
                 back.append(np.full(len(idx), -1))
+                back_bad.append(np.zeros(len(idx), dtype=bool))
             else:
                 dq = np.abs(self.s_q[idx][None, :, :] - self.s_q[prev_idx][:, None, :])  # (prev, cur, 6)
                 # as the check samples the move: every SAMPLE_MM of path and every ORI_SAMPLE_DEG of turn
@@ -265,13 +267,21 @@ class _Optimiser:
                 arg = np.argmin(tot, axis=0)
                 total = tot[arg, np.arange(len(idx))] + c
                 back.append(arg)
+                back_bad.append(edge[arg, np.arange(len(idx))] >= BANNED)
             prev_cost, prev_idx, prev_c = total, idx, c
         path = np.empty(n_moves, dtype=np.int64)
         k = int(np.argmin(prev_cost))
+        # Moves whose poses pass but that no pair of poses joins (e.g. the torch would turn more
+        # than MAX_WELD_TURN_DEG inside a bead, or a joint would jump): the search still goes on
+        # through the least bad pair, and the move is reported like one without a pose.
+        no_edge = set()
         for i in range(n_moves - 1, -1, -1):
             path[i] = bounds[i] + k
+            if back_bad[i][k] and i not in self.no_pose and i - 1 not in self.no_pose:
+                no_edge.add(i)
             if i:
                 k = int(back[i][k])
+        self.no_edge = sorted(no_edge)
         self.total_cost = float(prev_cost.min())
         return path
 
@@ -336,7 +346,7 @@ class _Optimiser:
             check = rb.check_path(self.tp, plan, self.cfg)
             errors = [i for i in check.view["issues"] if i["severity"] == "error"]
             if best is None or len(errors) < best[2]:
-                best = (path, plan, len(errors), check, list(self.no_pose))
+                best = (path, plan, len(errors), check, list(self.no_pose), list(self.no_edge))
             if not errors:
                 break
             # Ban the chosen pose of every free move the check failed on (and the move before it:
@@ -353,11 +363,88 @@ class _Optimiser:
                         self.banned[st] = changed = True
             if not changed:
                 break
-        path, plan, _, check, no_pose = best  # type: ignore[misc]
-        self._report(path, check, rounds, no_pose)
+        path, plan, _, check, no_pose, no_edge = best  # type: ignore[misc]
+        self._report(path, check, rounds, no_pose, no_edge)
         return plan, check
 
-    def _report(self, path: np.ndarray, check: rb.RobotCheck, rounds: int, no_pose: list[int]) -> None:
+    def _edge_break(self, path: np.ndarray, i: int) -> tuple[float | None, str | None]:
+        """What the chosen poses of moves i-1 and i break of the search's edge rules: the torch turn
+        inside a bead when that is over MAX_WELD_TURN_DEG (else None), and the joint motion problem
+        (a jump, or A4/A6 the long way round / through the wrist singularity), else None."""
+        a, b = path[i - 1], path[i]
+        ra, rbm = self.c_flange_rot[self.s_cand[a]], self.c_flange_rot[self.s_cand[b]]
+        turn = math.degrees(math.acos(max(-1.0, min(1.0, (float(np.einsum("ij,ij->", ra, rbm)) - 1.0) / 2.0))))
+        m0, m1 = self.moves[i - 1], self.moves[i]
+        weld = turn if m0.deposit and m1.deposit and m0.bead == m1.bead and turn > MAX_WELD_TURN_DEG else None
+        dq = np.abs(self.s_q[b] - self.s_q[a])
+        if dq.max() > MAX_JOINT_STEP_DEG:
+            k = int(np.argmax(dq))
+            return weld, f"A{k + 1} jumping {dq[k]:.0f} deg from the move before"
+        if weld is None or not self._edges_ok(i, np.array([a]), np.array([b]), np.ones((1, 1), dtype=bool))[0, 0]:
+            return weld, "A4/A6 going the long way round (or through the wrist singularity) from the move before"
+        return weld, None
+
+    def _consequences(self, path: np.ndarray, check: rb.RobotCheck, causes: dict[int, int]) -> int:
+        """Joint-limit errors that follow from an earlier move without a workable pose.
+
+        After such a move the least bad pose leaves the check counting A4/A6 (or A1/A2) whole
+        turns away from the poses the search planned. Every later move then fails "A6 outside its
+        limits" although its planned pose is inside them. Those errors stay errors (nothing is
+        hidden; the robot really would stop there), but they say what they follow from. Returns
+        how many were marked."""
+        actual = check.move_joints
+        if actual is None or not causes:
+            return 0
+        planned = self.s_q[path]
+        lo, hi = self.limits[:, 0], self.limits[:, 1]
+        turns = np.where(np.isfinite(actual), np.round((np.nan_to_num(actual) - planned) / 360.0), 0.0)
+        cause_moves = np.array(sorted(causes))
+        by_text = {(d.source.line, d.message): k for k, d in enumerate(check.diagnostics)
+                   if d.code == "ROBOT_JOINT_LIMIT" and d.source is not None}
+        marked = 0
+        for issue in check.view["issues"]:
+            if issue["kind"] != "joint_limit" or issue["severity"] != "error":
+                continue
+            m0 = issue["move"]
+            q = actual[m0]
+            if not np.isfinite(q).all():
+                continue
+            over = np.flatnonzero((q < lo) | (q > hi))
+            if not over.size or not all(j in rb._UNWRAP and turns[m0, j] != 0 and lo[j] <= planned[m0, j] <= hi[j] for j in over):
+                continue  # a joint the plan itself has outside its limits: a failure of its own
+            j = int(over[0])
+            start = m0
+            while start > 0 and turns[start - 1, j] == turns[m0, j]:
+                start -= 1
+            near = cause_moves[(cause_moves >= start - 1) & (cause_moves <= m0)]
+            if not near.size:
+                continue  # the count went off somewhere else: not explained, left as it is
+            c = int(near[-1]) if near[-1] <= start else int(near[0])
+            n = int(abs(turns[m0, j]))
+            joints = "/".join(f"A{k + 1}" for k in over)
+            why = (f"from there on the check counts {joints} {n} turn(s) ({360 * n} deg) away from the planned poses, "
+                   "which are inside the limits")
+            line = causes[c]
+            old = issue["message"]
+            if c == m0:
+                count = issue.get("last_move", m0) - m0
+                if not count:
+                    continue  # only the move itself: a failure of its own
+                text = (f"{old}. Only L{line} fails on its own (no workable pose there, see ROBOT_POSE_INFEASIBLE); "
+                        f"the {joints} errors on the {count} move(s) after it follow from it: {why}")
+            else:
+                text = f"{old}: follows from L{line} (no workable pose there, see ROBOT_POSE_INFEASIBLE): {why}"
+            issue["message"] = text
+            issue["consequence_of"] = {"move": c, "line": line}
+            k = by_text.get((issue["line"], old))
+            if k is not None:
+                check.diagnostics[k] = replace(check.diagnostics[k], message=text)
+            marked += 1
+        return marked
+
+    def _report(self, path: np.ndarray, check: rb.RobotCheck, rounds: int, no_pose: list[int],
+                no_edge: list[int] | None = None) -> None:
+        no_edge = no_edge or []
         free = np.array([_free(p) for p in self.plan.moves])
         q = self.s_q[path]
         cand = self.s_cand[path]
@@ -386,7 +473,6 @@ class _Optimiser:
             "tightest_joint": f"A{j_tight + 1}",
             "tightest_margin_deg": round(float(margin[:, j_tight].min()), 2),
             "max_turn_step_deg": round(float(steps.max()), 1) if steps.size else 0.0,
-            "no_pose_moves": len(no_pose),
         }
         trade = []
         if view["configured_turn_infeasible_moves"]:
@@ -407,7 +493,29 @@ class _Optimiser:
             reasons = [self.c_why[c] for c in np.flatnonzero(self.c_move == i) if self.c_why[c]]
             common = max(set(reasons), key=reasons.count) if reasons else "the move before / after forces a jump"
             problems.append({"move": i, "line": self.moves[i].source.line, "reason": common})
+        # A move no pair of poses joins to the one before: a joint problem is an error where the
+        # check fails on that move too (the check follows the arm, so elsewhere the plan's turn
+        # count was only a representation); a torch turn over MAX_WELD_TURN_DEG inside a bead is a
+        # weld-quality warning: the arm can do it, the bead may not like it.
+        failing = set()
+        for issue in check.view["issues"]:
+            if issue["severity"] == "error" and issue.get("move") is not None:
+                failing.update(range(issue["move"], issue.get("last_move", issue["move"]) + 1))
+        for i in no_edge:
+            weld, joint = self._edge_break(path, i)
+            if joint is not None and i in failing:
+                problems.append({"move": i, "line": self.moves[i].source.line,
+                                 "reason": f"no pair of poses joins it to the move before; the least bad needs {joint}"})
+            if weld is not None:
+                check.diagnostics.append(Diagnostic(
+                    Severity.WARNING, "ROBOT_WELD_TURN",
+                    f"the torch turns {weld:.0f} deg about the wire inside a bead (the search keeps it under "
+                    f"{MAX_WELD_TURN_DEG:g} deg where it can): no smaller turn here gets past the search's hard limits. The arm "
+                    "can do it; check what it does to the bead, or change the tool axes", self.moves[i].source))
+        problems.sort(key=lambda p: p["move"])
         view["no_pose"] = problems[:100]
+        view["no_pose_moves"] = len(problems)
+        view["consequence_errors"] = self._consequences(path, check, {p["move"]: p["line"] for p in problems})
         check.view["optimiser"] = view
         msg = (f"turn about the wire chosen for {view['free_moves']} move(s) ({TURN_STEP_DEG:g} deg steps, "
                f"{rb.branch_name(self.branch)}, {rounds} search round(s)): " + "; ".join(trade))
@@ -415,10 +523,12 @@ class _Optimiser:
         for p in self._runs(problems):
             first, last, reason = p
             where = f"L{first['line']}" + (f"-L{last['line']}" if last is not first else "")
+            what = (f"most turns fail with {reason}" if not reason.startswith("no pair")
+                    else reason)
             check.diagnostics.append(Diagnostic(
                 Severity.ERROR, "ROBOT_POSE_INFEASIBLE",
-                f"no turn about the wire gives a pose that passes the robot check ({where}): most turns fail with "
-                f"{reason}. Change the tool axis (the slicer's tilt), the part's place or the cell; nothing was bent",
+                f"no turn about the wire gives a pose that passes the robot check ({where}): {what}. Change the tool "
+                "axis (the slicer's tilt), the part's place or the cell; nothing was bent",
                 self.moves[first["move"]].source))
 
     @staticmethod

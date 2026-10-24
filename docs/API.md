@@ -211,6 +211,9 @@ interface RobotIssue {
   joints?: number[];
   bead?: number;           // as-built collisions: the bead that was hit
   layer?: number;          // ...and its layer index
+  consequence_of?: { move: number; line: number };  // joint limit errors only: they follow from that move without
+                           // a workable pose (the check counts A4/A6 whole turns away from the plan after it);
+                           // still errors, the message says so
 }
 
 interface RobotView {
@@ -241,7 +244,9 @@ interface RobotView {
     status: "optimised" | "not_run"; reason?: string; free_moves: number; turn_step_deg; branch; rounds;
     moved_from_configured_turn; min_abs_a5_deg; configured_turn_min_abs_a5_deg; configured_turn_infeasible_moves;
     tightest_joint: string; tightest_margin_deg; max_turn_step_deg; tradeoffs: string[];
-    no_pose: { move: number; line: number; reason: string }[] }   // ROBOT_POSE_INFEASIBLE errors
+    no_pose: { move: number; line: number; reason: string }[];   // ROBOT_POSE_INFEASIBLE errors: no turn passes,
+                                    // or no pair of poses joins the move to the one before
+    consequence_errors: number }    // joint limit issues marked consequence_of
 }
 ```
 

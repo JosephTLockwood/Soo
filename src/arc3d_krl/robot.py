@@ -413,6 +413,10 @@ class RobotCheck:
     view: dict[str, Any]
     diagnostics: list[Diagnostic] = field(default_factory=list)
     failed: set[str] = field(default_factory=set)  # "cell" / "as_built": which collision checks failed
+    # Joints at the end of every move as the check counts them (A1/A2/A4/A6 unwrapped along the
+    # path), NaN where unreachable; None when not checked. The pose optimiser compares them with
+    # its plan (poses.py).
+    move_joints: np.ndarray | None = None
 
     @property
     def errors(self) -> list[Diagnostic]:
@@ -1212,7 +1216,9 @@ class _Checker:
                 "to equal WORLD and the A1/A4/A6 sign conventions are not yet confirmed on the controller",
             ),
         )
-        return RobotCheck(self._view(fk), self.diags, self.failed)
+        last = np.r_[np.flatnonzero(np.diff(self.move_of)), self.move_of.size - 1]
+        move_joints = np.where(self.reach[last, None], self.q[last], np.nan)
+        return RobotCheck(self._view(fk), self.diags, self.failed, move_joints)
 
     def _view(self, fk: FkResult) -> dict[str, Any]:
         n = self.q.shape[0]
