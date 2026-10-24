@@ -44,7 +44,7 @@ from typing import Any
 import numpy as np
 
 from . import robots
-from .config import CellBox, CellConfig, RobotDims, RobotModel, Status, TorchCapsule
+from .config import CellBox, CellConfig, ProcessGeometry, RobotDims, RobotModel, Status, TorchCapsule
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame
 from .plan import Plan
@@ -59,6 +59,7 @@ SAMPLE_MM = 5.0
 MAX_CHECK_SAMPLES = 2_000_000  # beyond this the check would need gigabytes: an error instead
 MAX_SAMPLES_OUT = 20_000
 MAX_ISSUES = 1000
+NOZZLE_RIM_CHORDS = 16  # the flat end of a torch capsule where the TCP exclusion cuts it
 TORCH_TIP_EXCLUDED_MM = 40.0  # torch within this of the TCP is not checked against [cell]
 AS_BUILT_TORCH_TIP_MM = 15.0  # ... nor within this against deposited beads
 TORCH_TCP_MISMATCH_MM = 50.0  # [tool] TCP further than this from the torch capsules' surface: warn
@@ -588,6 +589,197 @@ def check_path(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> RobotCheck
     return _Checker(toolpath, planned, cfg, model).run()
 
 
+def torch_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel, exclude_mm: float):
+    """Torch collision segments in ROBROOT: (label, a, b, radius, usable per pose), the part within
+    exclude_mm of the TCP left out. capsules: [tool] torch_capsules in the internal flange frame, or
+    None for the centre line flange -> TCP."""
+    flange = fk.points[:, 4]
+    if not capsules:
+        a, b, ok = clip_outside_sphere(flange, tcp, tcp, exclude_mm)
+        return [("torch", a, b, model.link_radius_mm.get("torch", 0.0), ok)]
+    out = []
+    for c in capsules:
+        a0 = flange + fk.rotation @ np.array(c.a)
+        b0 = flange + fk.rotation @ np.array(c.b)
+        a, b, ok = clip_outside_sphere(a0, b0, tcp, exclude_mm)
+        # The nozzle ends flat: at its end near the TCP (or where the sphere cuts it), a capsule would
+        # bulge one radius further towards the work, onto fresh metal, most of all with the torch
+        # tilted. So that end stops one radius short and is checked as the nozzle's rim instead: a
+        # ring of chords at the capsule's radius. Only the end facing the TCP, and only when it is
+        # within two radii of the cut: the nozzle, not the joints between body and neck.
+        near_b = np.linalg.norm(b - tcp, axis=1) <= np.linalg.norm(a - tcp, axis=1)
+        reach = exclude_mm + 2.0 * c.radius
+        cut_b = ok & near_b & (np.linalg.norm(b - tcp, axis=1) <= reach)
+        cut_a = ok & ~near_b & (np.linalg.norm(a - tcp, axis=1) <= reach)
+        if (cut_a | cut_b).any() and c.radius > 0:
+            end = np.where(cut_b[:, None], b, a)
+            other = np.where(cut_b[:, None], a, b)
+            axis = end - other
+            length = np.linalg.norm(axis, axis=1)
+            u = axis / np.maximum(length, 1e-12)[:, None]
+            cut = cut_a | cut_b
+            short = np.where(cut[:, None], end - u * np.minimum(c.radius, length)[:, None], end)
+            a = np.where(cut_a[:, None], short, a)
+            b = np.where(cut_b[:, None], short, b)
+            ok = ok & ~(cut & (length <= c.radius))  # all of it within a radius of the cut: only the rim
+            v1 = np.cross(u, np.where(np.abs(u[:, :1]) < 0.9, [[1.0, 0.0, 0.0]], [[0.0, 1.0, 0.0]]))
+            v1 /= np.maximum(np.linalg.norm(v1, axis=1), 1e-12)[:, None]
+            v2 = np.cross(u, v1)
+            # chords sit inside the circle by r(1 - cos(pi/n)): grow the chord radius by that
+            n_rim = NOZZLE_RIM_CHORDS
+            sag = c.radius * (1.0 - math.cos(math.pi / n_rim))
+            for k in range(n_rim):
+                t0, t1 = 2 * math.pi * k / n_rim, 2 * math.pi * (k + 1) / n_rim
+                p0 = end + c.radius * (math.cos(t0) * v1 + math.sin(t0) * v2)
+                p1 = end + c.radius * (math.cos(t1) * v1 + math.sin(t1) * v2)
+                out.append((f"torch {c.name} rim", p0, p1, sag, cut))
+        out.append((f"torch {c.name}", a, b, c.radius, ok))
+    return out
+
+
+def robot_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel):
+    """Every link the [cell] check tests, ROBROOT: base, upper arm, forearm, wrist and the torch
+    (without its last TORCH_TIP_EXCLUDED_MM)."""
+    pts = fk.points  # origin, A2, A3, wrist, flange
+    everywhere = np.ones(len(tcp), dtype=bool)
+    radius = model.link_radius_mm
+    segments = [
+        (link, pts[:, i], pts[:, j], radius.get(link, 0.0), everywhere)
+        for link, i, j in (("base", 0, 1), ("upper_arm", 1, 2), ("forearm", 2, 3), ("wrist", 3, 4))
+    ]
+    return segments + torch_segments(fk, tcp, capsules, model, TORCH_TIP_EXCLUDED_MM)
+
+
+def cell_hits(boxes: list[CellBox], model: RobotModel, segments, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Poses whose links come within their radius + collision_margin_mm of a [cell] box, and what hit."""
+    margin = model.collision_margin_mm
+    n = len(valid)
+    hit = np.zeros(n, dtype=bool)
+    what = np.full(n, "", dtype=object)
+    for box in boxes:
+        lo, hi = np.array(box.min_xyz), np.array(box.max_xyz)
+        # The base stands on whatever box holds ROBROOT (the pedestal): not a collision.
+        under_base = bool(np.all(lo - margin <= 0.0) and np.all(0.0 <= hi + margin))
+        for link, a, b, r, usable in segments:
+            if link == "base" and under_base:
+                continue
+            limit = r + margin
+            # Prefilter: the segment's bounding box, grown by the limit, must overlap the box
+            # (the distance between the two boxes is a lower bound of the true distance).
+            near = np.all((np.minimum(a, b) - limit <= hi) & (np.maximum(a, b) + limit >= lo), axis=1)
+            cand = valid & near & usable
+            idx = np.flatnonzero(cand & ~hit)
+            if not idx.size:
+                continue
+            d = segment_box_distance(a[idx], b[idx], np.broadcast_to(lo, (idx.size, 3)), np.broadcast_to(hi, (idx.size, 3)))
+            touched = idx[d < limit]
+            hit[touched] = True
+            what[touched] = f"{link} vs {box.name}"
+    return hit, what
+
+
+class AsBuilt:
+    """The part as built so far, as obstacles for robot links ([process] bead slabs, work frame):
+    a pose at program position (move) k is checked against the beads of moves before k."""
+
+    def __init__(self, moves, starts_work: np.ndarray, ends_work: np.ndarray, proc: ProcessGeometry):
+        self.moves, self.starts_work, self.ends_work, self.proc = moves, starts_work, ends_work, proc
+        self.dep = np.array([m.deposit and m.start is not None for m in moves])
+        # Highest deposited point before each move (the slab top is the programmed path).
+        tops = np.where(self.dep, np.maximum(starts_work[:, 2], ends_work[:, 2]), -np.inf)
+        self.top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)[:-1]])
+        self.grids: dict[float, BeadGrid] = {}
+
+    def grid_for(self, reach: float) -> BeadGrid:
+        """A grid whose cells suit this query reach: one sized for the forearm's envelope would
+        put the whole part in one cell and compare every point with every bead piece. Grids are
+        built only when a query needs one (usually no link comes near the part)."""
+        key = round(reach, 1)
+        if key not in self.grids:
+            d = self.dep
+            self.grids[key] = BeadGrid(self.starts_work[d], self.ends_work[d], np.flatnonzero(d), self.proc.bead_width_mm,
+                                       self.proc.bead_height_mm, key)
+        return self.grids[key]
+
+    def bead_text(self, grid: BeadGrid, seg: int) -> str:
+        m = self.moves[int(grid.order[seg])]
+        return f"bead {m.bead} (layer {m.layer}, deposited at G-code L{m.source.line})"
+
+    def bead_fields(self, grid: BeadGrid, seg: int) -> dict[str, int]:
+        m = self.moves[int(grid.order[seg])]
+        return {"bead": int(m.bead), "layer": int(m.layer)}  # type: ignore[arg-type]
+
+    @staticmethod
+    def link_segments(fk: FkResult, tcp: np.ndarray, to_work: Frame, capsules, model: RobotModel):
+        """Torch (without its last AS_BUILT_TORCH_TIP_MM), wrist and forearm in the work frame.
+        Torch first: it is closest to the part, so collisions show up (and stop a check) early;
+        the forearm's large envelope makes it the most expensive link, so it goes last."""
+        rot, off = _frame_matrix(to_work)
+        pts = fk.points @ rot.T + off
+        everywhere = np.ones(len(pts), dtype=bool)
+        radius = model.link_radius_mm
+        segments = [(n, a @ rot.T + off, b @ rot.T + off, r, ok)
+                    for n, a, b, r, ok in torch_segments(fk, tcp, capsules, model, AS_BUILT_TORCH_TIP_MM)]
+        return segments + [
+            ("wrist", pts[:, 3], pts[:, 4], radius.get("wrist", 0.0), everywhere),
+            ("forearm", pts[:, 2], pts[:, 3], radius.get("forearm", 0.0), everywhere),
+        ]
+
+    def link_hits(self, segments, move_of: np.ndarray, valid: np.ndarray, stop=None):
+        """Poses (one per entry of move_of, their program position) whose links come within
+        clearance_mm of a bead deposited before them. stop(hit) -> reason ends the search early.
+        Returns (hit, info, bead fields, bead text per hit pose, the stop reason or "")."""
+        proc = self.proc
+        n = len(move_of)
+        idx_valid = np.flatnonzero(valid & (self.top_before[move_of] > -np.inf))
+        hit = np.zeros(n, dtype=bool)
+        closest = np.full(n, np.inf)
+        info: dict[int, str] = {}
+        hit_bead: dict[int, dict[str, int]] = {}
+        hit_text: dict[int, str] = {}
+        stopped = ""
+        for link, a, b, r, usable in segments:
+            todo_all = idx_valid[usable[idx_valid]]
+            # Points along the link every `step` mm (coarser for fat links), with half the spacing
+            # added to the limit so a hit between two points is never missed.
+            step = max(AS_BUILT_STEP_MM, r / AS_BUILT_STEP_PER_RADIUS)
+            limit = r + proc.clearance_mm + step / 2.0
+            for c0 in range(0, todo_all.size, AS_BUILT_CHUNK):
+                todo = todo_all[c0 : c0 + AS_BUILT_CHUNK]
+                thr = self.top_before[move_of[todo]] + limit
+                p, k, _ = band_points(a[todo], b[todo], thr, step)
+                sample = todo[k]
+                if not len(p):
+                    continue
+                link_grid = self.grid_for(limit)
+                pi, si, dist = link_grid.nearest_hits(p, move_of[sample], np.full(len(p), limit))
+                for i, seg, d in zip(sample[pi], si, dist):
+                    gap = d - r  # link surface to bead surface
+                    if not hit[i] or gap < closest[i]:
+                        hit[i], closest[i] = True, gap
+                        info[int(i)] = f"{link} comes within {gap:.1f} mm of {self.bead_text(link_grid, int(seg))}"
+                        hit_bead[int(i)] = self.bead_fields(link_grid, int(seg))
+                        hit_text[int(i)] = self.bead_text(link_grid, int(seg))
+                if stop is not None:
+                    stopped = stop(hit)
+                if stopped:
+                    break
+            if stopped:
+                break
+        return hit, info, hit_bead, hit_text, stopped
+
+
+def reference_joints(m: RobotModel) -> np.ndarray:
+    """[robot] home_joints (DEFAULT_REFERENCE without them): the pose the branch and the A4/A6 turns
+    are chosen nearest to."""
+    ref = np.array(m.home_joints or DEFAULT_REFERENCE, dtype=float)
+    if abs(ref[4]) < m.wrist_warning_deg:
+        # A home with a straight wrist (e.g. the CAD pose) can't pick a wrist configuration:
+        # take A5 = +45 from the default reference instead.
+        ref[4] = DEFAULT_REFERENCE[4]
+    return ref
+
+
 class _Checker:
     def __init__(self, toolpath: Toolpath, planned: Plan, cfg: CellConfig, model: RobotModel):
         self.tp, self.plan, self.cfg, self.m = toolpath, planned, cfg, model
@@ -648,17 +840,18 @@ class _Checker:
     # --- IK along the path ------------------------------------------------------------------
     def _solve(self) -> None:
         dims = self.m.dims
-        ref = np.array(self.m.home_joints or DEFAULT_REFERENCE)
-        if abs(ref[4]) < self.m.wrist_warning_deg:
-            # A home with a straight wrist (e.g. the CAD pose) can't pick a wrist configuration:
-            # take A5 = +45 from the default reference instead.
-            ref[4] = DEFAULT_REFERENCE[4]
-        joints_all, reach_all = inverse_all(dims, self.flange_rot[:1], self.flange[:1])
-        cand = joints_all[0].copy()
-        cand[:, _UNWRAP] = _nearest_turn(cand[:, _UNWRAP], ref[_UNWRAP])
-        inside = np.all((cand >= self.limits[:, 0]) & (cand <= self.limits[:, 1]), axis=1)
-        cost = np.abs(cand - ref).sum(axis=1) + np.where(reach_all[0], 0.0, 1e6) + np.where(inside, 0.0, 1e3)
-        self.branch = int(np.argmin(cost))
+        ref = reference_joints(self.m)
+        if self.plan.reference_joints is not None:  # the pose optimiser's first pose (poses.py)
+            ref = np.array(self.plan.reference_joints, dtype=float)
+        if self.plan.branch is not None:  # the branch the pose optimiser planned the path in
+            self.branch = self.plan.branch
+        else:
+            joints_all, reach_all = inverse_all(dims, self.flange_rot[:1], self.flange[:1])
+            cand = joints_all[0].copy()
+            cand[:, _UNWRAP] = _nearest_turn(cand[:, _UNWRAP], ref[_UNWRAP])
+            inside = np.all((cand >= self.limits[:, 0]) & (cand <= self.limits[:, 1]), axis=1)
+            cost = np.abs(cand - ref).sum(axis=1) + np.where(reach_all[0], 0.0, 1e6) + np.where(inside, 0.0, 1e3)
+            self.branch = int(np.argmin(cost))
 
         q, reach = inverse(dims, self.flange_rot, self.flange, self.branch)
         # Unwrap the modulo-360 joints along the path (over reachable samples), then put
@@ -829,19 +1022,7 @@ class _Checker:
             )
 
     def _torch_segments(self, fk: FkResult, exclude_mm: float) -> list[tuple[str, np.ndarray, np.ndarray, float, np.ndarray]]:
-        """Torch collision segments in ROBROOT: (label, a, b, radius, usable per sample), the
-        part within exclude_mm of the TCP left out."""
-        flange = fk.points[:, 4]
-        if not self.capsules:
-            a, b, ok = clip_outside_sphere(flange, self.tcp, self.tcp, exclude_mm)
-            return [("torch", a, b, self.m.link_radius_mm.get("torch", 0.0), ok)]
-        out = []
-        for c in self.capsules:
-            a = flange + fk.rotation @ np.array(c.a)
-            b = flange + fk.rotation @ np.array(c.b)
-            a, b, ok = clip_outside_sphere(a, b, self.tcp, exclude_mm)
-            out.append((f"torch {c.name}", a, b, c.radius, ok))
-        return out
+        return torch_segments(fk, self.tcp, self.capsules, self.m, exclude_mm)
 
     def _check_tool_geometry(self) -> None:
         """The capsules come from the real torch, the TCP from [tool] frame: they must agree,
@@ -886,37 +1067,8 @@ class _Checker:
                     f"{self.m.collision_margin_mm:g} mm margin",
                 )
             )
-        pts = fk.points  # origin, A2, A3, wrist, flange
-        tcp = self.tcp
-        everywhere = np.ones(len(tcp), dtype=bool)
-        segments = [
-            (link, pts[:, i], pts[:, j], radius.get(link, 0.0), everywhere)
-            for link, i, j in (("base", 0, 1), ("upper_arm", 1, 2), ("forearm", 2, 3), ("wrist", 3, 4))
-        ]
-        segments += self._torch_segments(fk, TORCH_TIP_EXCLUDED_MM)
         margin = self.m.collision_margin_mm
-        hit = np.zeros(len(tcp), dtype=bool)
-        what = np.full(len(tcp), "", dtype=object)
-        valid = self.reach
-        for box in boxes:
-            lo, hi = np.array(box.min_xyz), np.array(box.max_xyz)
-            # The base stands on whatever box holds ROBROOT (the pedestal): not a collision.
-            under_base = bool(np.all(lo - margin <= 0.0) and np.all(0.0 <= hi + margin))
-            for link, a, b, r, usable in segments:
-                if link == "base" and under_base:
-                    continue
-                limit = r + margin
-                # Prefilter: the segment's bounding box, grown by the limit, must overlap the box
-                # (the distance between the two boxes is a lower bound of the true distance).
-                near = np.all((np.minimum(a, b) - limit <= hi) & (np.maximum(a, b) + limit >= lo), axis=1)
-                cand = valid & near & usable
-                idx = np.flatnonzero(cand & ~hit)
-                if not idx.size:
-                    continue
-                d = segment_box_distance(a[idx], b[idx], np.broadcast_to(lo, (idx.size, 3)), np.broadcast_to(hi, (idx.size, 3)))
-                touched = idx[d < limit]
-                hit[touched] = True
-                what[touched] = f"{link} vs {box.name}"
+        hit, what = cell_hits(boxes, self.m, robot_segments(fk, self.tcp, self.capsules, self.m), self.reach)
         if hit.any():
             self.failed.add("cell")
         self._issue(
@@ -937,87 +1089,24 @@ class _Checker:
             return
         self.as_built = "checked"
         proc = self.cfg.process()
-        dep = np.array([m.deposit and m.start is not None for m in self.moves])
-        if not dep.any():
+        scene = AsBuilt(self.moves, self.starts_work, self.ends_work, proc)
+        if not scene.dep.any():
             return
-        radius = self.m.link_radius_mm
-        # Robot links, per sample, in the work frame (the beads' frame).
-        rot, off = _frame_matrix(self.to_work)
-        pts = fk.points @ rot.T + off
-        everywhere = np.ones(len(pts), dtype=bool)
-        # Torch first: it is closest to the part, so collisions show up (and stop the check) early;
-        # the forearm's large envelope makes it the most expensive link, so it goes last.
-        segments = [(n, a @ rot.T + off, b @ rot.T + off, r, ok) for n, a, b, r, ok in self._torch_segments(fk, AS_BUILT_TORCH_TIP_MM)]
-        segments += [
-            ("wrist", pts[:, 3], pts[:, 4], radius.get("wrist", 0.0), everywhere),
-            ("forearm", pts[:, 2], pts[:, 3], radius.get("forearm", 0.0), everywhere),
-        ]
-        grids: dict[float, BeadGrid] = {}
-
-        def grid_for(reach: float) -> BeadGrid:
-            """A grid whose cells suit this query reach: one sized for the forearm's envelope would
-            put the whole part in one cell and compare every point with every bead piece."""
-            key = round(reach, 1)
-            if key not in grids:
-                grids[key] = BeadGrid(
-                    self.starts_work[dep], self.ends_work[dep], np.flatnonzero(dep), proc.bead_width_mm, proc.bead_height_mm, key
-                )
-            return grids[key]
-
-        # Highest deposited point before each move (the slab top is the programmed path).
-        tops = np.where(dep, np.maximum(self.starts_work[:, 2], self.ends_work[:, 2]), -np.inf)
-        top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)[:-1]])
-
-        # Grids are built only when a query needs one: usually no link comes near the part, and
-        # building them was most of the check's time. Segment indices are per grid (pieces).
-        def bead_text(grid: BeadGrid, seg: int) -> str:
-            m = self.moves[int(grid.order[seg])]
-            return f"bead {m.bead} (layer {m.layer}, deposited at G-code L{m.source.line})"
-
-        def bead_fields(grid: BeadGrid, seg: int) -> dict[str, int]:
-            m = self.moves[int(grid.order[seg])]
-            return {"bead": int(m.bead), "layer": int(m.layer)}  # type: ignore[arg-type]
-
+        dep, top_before, grid_for, bead_text, bead_fields = scene.dep, scene.top_before, scene.grid_for, scene.bead_text, scene.bead_fields
         tcp = self.tcp_work
-        valid = np.flatnonzero(self.reach & (top_before[self.move_of] > -np.inf))
-        hit = np.zeros(len(tcp), dtype=bool)
-        closest = np.full(len(tcp), np.inf)
-        info: dict[int, str] = {}
-        hit_bead: dict[int, dict[str, int]] = {}
-        hit_text: dict[int, str] = {}
+        segments = scene.link_segments(fk, self.tcp, self.to_work, self.capsules, self.m)
+        started = time.perf_counter()
+
+        def stop(hit: np.ndarray) -> str:
+            colliding = np.unique(self.move_of[hit]).size
+            if colliding >= AS_BUILT_MAX_COLLIDING_MOVES:
+                return f"after collisions on {colliding} moves"
+            if time.perf_counter() - started > AS_BUILT_TIME_BUDGET_S:
+                return f"after {AS_BUILT_TIME_BUDGET_S:g} s"
+            return ""
+
+        hit, info, hit_bead, hit_text, stopped = scene.link_hits(segments, self.move_of, self.reach, stop)
         allowance = f"needs {proc.clearance_mm:g} mm clearance (checked with a {AS_BUILT_STEP_MM / 2:g} mm sampling allowance)"
-        started, stopped = time.perf_counter(), ""
-        for link, a, b, r, usable in segments:
-            todo_all = valid[usable[valid]]
-            # Points along the link every `step` mm (coarser for fat links), with half the spacing
-            # added to the limit so a hit between two points is never missed.
-            step = max(AS_BUILT_STEP_MM, r / AS_BUILT_STEP_PER_RADIUS)
-            limit = r + proc.clearance_mm + step / 2.0
-            for c0 in range(0, todo_all.size, AS_BUILT_CHUNK):
-                todo = todo_all[c0 : c0 + AS_BUILT_CHUNK]
-                thr = top_before[self.move_of[todo]] + limit
-                p, k, _ = band_points(a[todo], b[todo], thr, step)
-                sample = todo[k]
-                if not len(p):
-                    continue
-                link_grid = grid_for(limit)
-                pi, si, dist = link_grid.nearest_hits(p, self.move_of[sample], np.full(len(p), limit))
-                for i, seg, d in zip(sample[pi], si, dist):
-                    gap = d - r  # link surface to bead surface
-                    if not hit[i] or gap < closest[i]:
-                        hit[i], closest[i] = True, gap
-                        info[int(i)] = f"{link} comes within {gap:.1f} mm of {bead_text(link_grid, int(seg))}"
-                        hit_bead[int(i)] = bead_fields(link_grid, int(seg))
-                        hit_text[int(i)] = bead_text(link_grid, int(seg))
-                colliding = np.unique(self.move_of[hit]).size
-                if colliding >= AS_BUILT_MAX_COLLIDING_MOVES:
-                    stopped = f"after collisions on {colliding} moves"
-                elif time.perf_counter() - started > AS_BUILT_TIME_BUDGET_S:
-                    stopped = f"after {AS_BUILT_TIME_BUDGET_S:g} s"
-                if stopped:
-                    break
-            if stopped:
-                break
         self._issue(
             "collision",
             Severity.ERROR,

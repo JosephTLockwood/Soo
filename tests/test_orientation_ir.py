@@ -119,10 +119,12 @@ def test_free_turn_follows_the_configured_orientation():
 # --- plan and KRL: NX files unchanged, an explicit vertical axis the same as none ------------------
 
 
-def test_a_vertical_tool_axis_without_tr_writes_the_same_krl(tmp_path):
+def test_a_vertical_tool_axis_with_tr0_writes_the_same_krl(tmp_path):
+    """TX0 TY0 TZ1 TR0 is exactly the mock [orientation] (A0 B90 C0). Without TR the turn is free
+    and the pose optimiser chooses it (test_poses.py)."""
     cfg = load_config(MOCK_CONFIG)
     plain = SQUARE.read_text()
-    with_axis = plain.replace("G0 X10 Y10 Z5", "G0 X10 Y10 Z5 TX0 TY0 TZ1", 1)
+    with_axis = plain.replace("G0 X10 Y10 Z5", "G0 X10 Y10 Z5 TX0 TY0 TZ1 TR0", 1)
     assert with_axis != plain
     a = convert_text(plain, "s.gcode", cfg, tmp_path / "a", name="A3D_S", generated_at=FIXED_TIME)
     b = convert_text(with_axis, "s.gcode", cfg, tmp_path / "b", name="A3D_S", generated_at=FIXED_TIME)

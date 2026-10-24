@@ -20,7 +20,8 @@ from .frames import AXIS_VECTORS, Vec3, matvec
 from .gcode import split_lines
 from .krl import KrlOutput, default_name, emit_mock
 from .plan import Plan, check_mock_config, plan
-from .robot import RobotCheck, check_labels, check_path, not_checked
+from .poses import optimise_and_check
+from .robot import RobotCheck, check_labels, not_checked
 from .toolpath import DepositEvent, DwellEvent, Move, Toolpath, build_toolpath_for
 
 STAGES = ("config", "gcode", "plan", "robot")
@@ -141,7 +142,7 @@ def _analyze(
     if planned is not None:
         assert cfg is not None
         try:
-            robot = check_path(toolpath, planned, cfg)
+            planned, robot = optimise_and_check(toolpath, planned, cfg)
             add(robot.diagnostics, "robot")
         except Exception as exc:
             add([_internal("robot", exc)], "robot")

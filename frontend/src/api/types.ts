@@ -393,6 +393,27 @@ export interface RobotView {
   cell: CellBox[];
   /** display mesh of the imported cell pack [cell] came from (ROBROOT mm), or null */
   cell_mesh_url?: string | null;
+  /** the turn about the wire chosen per move (poses.py); absent when the G-code fixes every turn */
+  optimiser?: PoseOptimiser;
+}
+
+export interface PoseOptimiser {
+  status: "optimised" | "not_run";
+  reason?: string;
+  free_moves: number;
+  turn_step_deg?: number;
+  branch?: string;
+  rounds?: number;
+  moved_from_configured_turn?: number;
+  min_abs_a5_deg?: number;
+  configured_turn_min_abs_a5_deg?: number | null;
+  configured_turn_infeasible_moves?: number;
+  tightest_joint?: string;
+  tightest_margin_deg?: number;
+  max_turn_step_deg?: number;
+  tradeoffs?: string[];
+  /** moves where no turn passes the robot check (errors at their lines) */
+  no_pose?: { move: number; line: number; reason: string }[];
 }
 
 // ---- Packs (docs/PACKS.md, docs/API.md "Packs")

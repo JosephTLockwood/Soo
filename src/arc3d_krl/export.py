@@ -22,7 +22,8 @@ from .config import PRODUCTION_SECTIONS, CellConfig, Status, load_config, write_
 from .diagnostics import ConversionError, Diagnostic
 from .krl import OUTPUT_CLASS, HeaderInfo, KrlOutput, default_name, emit_mock, validate_name
 from .plan import Plan, check_mock_config, estimate_time_s, plan
-from .robot import RobotCheck, check_labels, check_path
+from .poses import optimise_and_check
+from .robot import RobotCheck, check_labels
 from .toolpath import DepositEvent, DwellEvent, Move, Toolpath, build_toolpath_for
 
 
@@ -151,7 +152,7 @@ def convert_text(
     check_mock_config(cfg)
     toolpath = build_toolpath_for(gcode_text, cfg)
     planned = plan(toolpath, cfg)
-    robot = check_path(toolpath, planned, cfg)
+    planned, robot = optimise_and_check(toolpath, planned, cfg)  # the turn about the wire, then the check
     if robot.errors:  # only possible with a usable [robot] model
         raise ConversionError("robot", robot.diagnostics)
 
@@ -300,6 +301,8 @@ def build_report(
         "layers": layer_dicts(toolpath),
         "robot": {
             **{k: robot.view[k] for k in ("status", "reason", "model", "summary", "issues")},
+            # the turn about the wire chosen per move (poses.py), when the G-code left it free
+            **({"optimiser": robot.view["optimiser"]} if "optimiser" in robot.view else {}),
             "known_gaps": robot_check_gaps(cfg),
         },
         "production_blockers": production_blockers(cfg),
@@ -308,6 +311,16 @@ def build_report(
         "sequence": sequence,
         "trace": krl.trace,
     }
+
+
+def _optimiser_md(o: dict | None) -> list[str]:
+    if not o:
+        return []
+    if o["status"] != "optimised":
+        return [f"- Turn about the wire: NOT optimised ({o.get('reason')}); {o['free_moves']} move(s) use the configured turn"]
+    return [f"- Turn about the wire chosen for {o['free_moves']} move(s) ({o['turn_step_deg']:g} deg steps, "
+            f"{o['rounds']} search round(s)); trade-offs:", *[f"  - {t}" for t in o["tradeoffs"]],
+            *[f"  - no pose passes at L{p['line']}: {p['reason']}" for p in o["no_pose"][:20]]]
 
 
 def toolpath_stats(toolpath: Toolpath, planned: Plan | None) -> dict:
@@ -405,6 +418,7 @@ def render_report_md(r: dict) -> str:
         f"- Status: {r['robot']['status']}" + (f" ({r['robot']['reason']})" if r["robot"]["reason"] else ""),
         f"- Configuration: {r['robot']['summary']['branch'] or '-'}; "
         f"as-built check: {r['robot']['summary']['as_built']}",
+        *_optimiser_md(r["robot"].get("optimiser")),
         *[f"- {i['severity']} [{i['kind']}] L{i['line']}: {i['message']}" for i in r["robot"]["issues"]],
         "- Known gaps:",
         *[f"  - {g}" for g in r["robot"]["known_gaps"]],

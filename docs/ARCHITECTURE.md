@@ -93,8 +93,9 @@ Soo's G-code dialect has four optional words for the torch orientation on **G0/G
   −axis and a fixed perpendicular tool axis (tool +Z for torch_axis ±X, else +X) points along
   `ref(axis)` turned by TR. With KUKA's usual torch_axis +X, `TX0 TY0 TZ1 TR0` is A0 B90 C0 in
   the work frame, the mock `[orientation]`. A free turn takes the TR that keeps the
-  `[orientation]`'s perpendicular axis closest, so `TX0 TY0 TZ1` without TR writes the same KRL
-  as no orientation at all (tested).
+  `[orientation]`'s perpendicular axis closest (only while `[robot]` is unknown; with a robot model
+  the pose optimiser chooses it, below). `TX0 TY0 TZ1 TR0` writes the same KRL as no orientation
+  at all (tested).
 - Why not reuse existing letters: NX `A/B/C` are machine rotary axes and do not map onto KUKA
   A/B/C (still refused); `I/J/K` are arc centres here (K refused); `U/V/W` are secondary linear
   axes on many controllers. A two-letter `T?` word was a lexing error before, so no file that
@@ -250,6 +251,40 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 14. **ROBROOT = WORLD** is assumed (`$ROBROOT` may be offset on the controller).
 15. **Branch naming** (front/back, elbow up/down, wrist ±) is descriptive only; it is not
     mapped to KUKA Status bits, and no S/T is written.
+
+## Pose optimisation: the turn about the wire (2026-10-23, `poses.py`)
+
+A move whose G-code gives a tool axis without `TR` leaves the rotation of the torch about the wire
+free. With a usable `[robot]`, `optimise_and_check` (called by the analysis and the export instead
+of the bare robot check) chooses it per move by dynamic programming over the whole path:
+
+- **States**: 24 turns (15 deg) per free move, each in every A1/A2/A4/A6 representation (±360)
+  inside the joint limits; moves with `TR` or the constant `[orientation]` have one state. One
+  configuration branch for the whole path (the one that can do the most moves, then nearest HOME),
+  handed to the check together with the first pose (`Plan.branch`, `Plan.reference_joints`), so
+  both count A4/A6 turns from the same place.
+- **Hard limits, with the check's own code** (`robot.cell_hits`, `robot.AsBuilt`): reachable,
+  inside the limits, |A5| ≥ `wrist_singularity_deg`, no `[cell]` or as-built collision, no step the
+  check would call a flip, at most 35 deg of torch turn between two welding moves of a bead.
+- **Edges are checked half way** when the torch turns more than 10 deg: the robot follows the
+  interpolated orientation, and near the wrist singularity A4/A6 may go the long way round; an edge
+  whose midpoint does not lead to the state's A4/A6 representation is not taken.
+- **Cost**: |A5| under 30 deg, joints within 10 deg of a limit, joint motion and estimated joint
+  speed over `max_speed_deg_s`, and a little for leaving the configured turn.
+- **Then the full check** (every 5 mm). Poses it fails are banned and the search runs again (up to 3
+  rounds); the best round is kept. A move where no turn passes is `ROBOT_POSE_INFEASIBLE` at its
+  line (an error: export blocked); its least-bad pose is still drawn and checked, so the check's
+  own errors show what goes wrong. Nothing is dropped, and the tool axis is never bent.
+- **Report** (`RobotView.optimiser`, `report.robot.optimiser`, report.md): moves changed from the
+  configured turn, min |A5| against the configured turn's, the tightest joint, the largest turn
+  between neighbours, joint speed accepted, and every move without a pose.
+- Not done: a cone around the requested axis (allowed deviation of the tool axis). That changes
+  what is deposited, so it needs a weld-procedure value first (`docs/ROADMAP.md`).
+
+Robot check change that came with it: the torch's **nozzle ends flat**. The torch capsule end near
+the TCP (or where the TCP exclusion cuts it) stops one radius short and is checked as a ring of 16
+chords at the capsule radius (the rim). A rounded capsule end bulged 13 mm towards the work, which
+put the vertical torch right at the as-built clearance and every tilted torch inside it.
 
 ## Controller target (from the KUKA quotation, 2026-10-21)
 

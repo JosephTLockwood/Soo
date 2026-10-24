@@ -49,6 +49,11 @@ class Plan:
     # one module; more means a main module calling one part module per entry.
     parts: list[tuple[int, int]] = field(default_factory=list)
     max_tilt_deg: float = 0.0  # largest torch tilt from vertical over all moves
+    # Set by the pose optimiser (poses.py): the arm configuration branch the whole path was planned
+    # in, and its first pose's joints (the A4/A6 turns are counted from there). None: the robot
+    # check chooses them itself at the first point.
+    branch: int | None = None
+    reference_joints: tuple[float, ...] | None = None
 
 
 def orientation_abc(work: Frame, axis, turn_deg: float, torch_axis: str) -> tuple[float, float, float]:

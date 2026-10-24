@@ -235,6 +235,11 @@ interface RobotView {
   cell: { name: string; min: Vec3; max: Vec3 }[];   // simplified cell boxes, converted to the work frame (config [cell] is in ROBROOT)
   cell_mesh_url: string | null;     // display mesh of the cell pack [cell] pack_id names (ROBROOT mm, place it with
                                     // base_in_work); "/cell-assets/<id>/<file>?v=<rev>"; display only, not checked
+  optimiser?: {                     // only when the G-code leaves the turn about the wire free (TX TY TZ, no TR)
+    status: "optimised" | "not_run"; reason?: string; free_moves: number; turn_step_deg; branch; rounds;
+    moved_from_configured_turn; min_abs_a5_deg; configured_turn_min_abs_a5_deg; configured_turn_infeasible_moves;
+    tightest_joint: string; tightest_margin_deg; max_turn_step_deg; tradeoffs: string[];
+    no_pose: { move: number; line: number; reason: string }[] }   // ROBOT_POSE_INFEASIBLE errors
 }
 ```
 
