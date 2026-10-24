@@ -357,9 +357,13 @@ def _step_worker(path: str, conn) -> None:  # runs in a child process
                 conn.send(("error", "the STEP has no solid bodies (only surfaces or curves); Soo slices closed solids"))
                 return
             # Coarse but faithful: a bead is millimetres wide, so ~0.1 mm chord error is plenty.
+            # One thread: with more, the surfaces mesh in a different order each run and the same
+            # STEP slices to slightly different G-code. Single-threaded it repeats exactly (the
+            # LSSU anchor 2.7 -> 6.7 s, the 6.8 MB torch model 37 s, well inside STEP_TIMEOUT_S).
             for k, val in (("Mesh.MeshSizeFromCurvature", 12), ("Mesh.MeshSizeMin", 0.5), ("Mesh.MeshSizeMax", 10),
                            ("Mesh.MeshSizeExtendFromBoundary", 0), ("Mesh.MeshSizeFromPoints", 0),
-                           ("Mesh.Algorithm", 6), ("General.NumThreads", 4)):
+                           ("Mesh.Algorithm", 6), ("General.NumThreads", 1), ("Mesh.MaxNumThreads1D", 1),
+                           ("Mesh.MaxNumThreads2D", 1)):
                 gmsh.option.setNumber(k, val)
             gmsh.model.mesh.generate(2)
             tags, coords, _ = gmsh.model.mesh.getNodes()

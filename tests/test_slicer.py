@@ -1,5 +1,6 @@
 """Slicer: STEP/STL part -> planar WAAM layers -> G-code the converter reads (slicer.py)."""
 
+import hashlib
 import math
 import re
 import struct
@@ -334,3 +335,35 @@ def test_export_keeps_the_generated_gcode_and_slicer_record(client, tmp_path):
     client.post("/api/program/text", json={"name": "part.gcode", "text": SQUARE.read_text()}, headers=H)
     client.post("/api/export", json={"mode": "mock", "out_dir": str(tmp_path)}, headers=H)
     assert not (out / "A3D_PART_source.gcode").exists()
+
+
+@pytest.fixture(scope="module")
+def step_curvy(tmp_path_factory):
+    """Many curved faces: the kind of part a multi-threaded mesher triangulates differently each run."""
+    gmsh = pytest.importorskip("gmsh")
+    path = tmp_path_factory.mktemp("step") / "curvy.step"
+    gmsh.initialize(readConfigFiles=False, interruptible=False)
+    try:
+        gmsh.option.setNumber("General.Terminal", 0)
+        occ = gmsh.model.occ
+        base = occ.addBox(0, 0, 0, 80, 60, 12)
+        holes = [(3, occ.addCylinder(15 + 25 * i, 15 + 30 * j, -1, 0, 0, 14, 5 + i)) for i in range(3) for j in range(2)]
+        part, _ = occ.cut([(3, base)], holes)
+        bumps = [(3, occ.addSphere(15 + 25 * i, 30, 12, 7)) for i in range(3)] + [(3, occ.addTorus(40, 30, 20, 25, 3))]
+        occ.fuse(part, bumps)
+        occ.synchronize()
+        gmsh.write(str(path))
+    finally:
+        gmsh.finalize()
+    return path.read_bytes()
+
+
+def test_step_slices_the_same_every_time(step_curvy):
+    """gmsh meshes with one thread: the same STEP gives the same mesh and the same G-code."""
+    texts = []
+    for _ in range(3):
+        plate = slicer.Plate(slicer.SliceSettings())
+        plate.add_mesh("curvy.step", "0" * 64, slicer.load_model("curvy.step", step_curvy))
+        texts.append(slicer.run(plate).text)
+    shas = {hashlib.sha256(t.encode()).hexdigest() for t in texts}
+    assert len(shas) == 1

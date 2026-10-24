@@ -24,9 +24,8 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ⬜ Smoother beads: optional path approximation inside a bead, so the robot doesn't stop at every corner
   (needs a KUKA check of trigger timing and of `$ORI_TYPE #VAR` in approximation, ARCHITECTURE.md items 16-17)
 - ⬜ Simulator hand-off: package the export so it drops straight into iiQWorks.Sim (needs the import format from 5.)
-- ⬜ STEP meshing is not deterministic: gmsh meshes with 4 threads, so the same STEP can slice to slightly
-  different G-code (seen on the LSSU anchor). Mesh with one thread, or sort the mesh, so a STEP's G-code and
-  its sha256 repeat exactly.
+- ✅ STEP slicing repeats exactly: gmsh meshes with one thread (the same STEP gives the same G-code sha256;
+  tested; the LSSU anchor takes 6.7 s instead of 2.7 s)
 
 ## 2. Support-free printing with a tilted torch (2026-10-23)
 
