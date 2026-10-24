@@ -474,6 +474,7 @@ import math  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from arc3d_krl.plan import plan as plan_fn  # noqa: E402
+from arc3d_krl.poses import optimise_and_check  # noqa: E402
 from arc3d_krl.toolpath import build_toolpath_for  # noqa: E402
 
 import krl_check  # noqa: E402
@@ -489,7 +490,8 @@ def _check_krl(text, cfg, name="p.gcode"):
         return v, None
     tp = build_toolpath_for(text, cfg)
     sim = krl_check.simulate(v["krl"]["modules"])
-    krl_check.assert_matches_program(sim, tp, plan_fn(tp, cfg), v["krl"]["trace"])
+    planned, _ = optimise_and_check(tp, plan_fn(tp, cfg), cfg)  # the poses the KRL was written with
+    krl_check.assert_matches_program(sim, tp, planned, v["krl"]["trace"])
     return v, sim
 
 

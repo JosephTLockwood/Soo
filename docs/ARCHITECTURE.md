@@ -191,6 +191,19 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 
 - All path motion is `LIN` with full `{X,Y,Z,A,B,C}` in BASE. No Cartesian `PTP`, so no
   S/T bits are needed or invented. The only PTP is `PTP $AXIS_ACT` for the BCO run.
+- **Orientation per point (2026-10-23).** Each LIN's A/B/C is its own pose (KUKA Z-Y'-X'' in BASE,
+  from the G-code's tool axis and the chosen turn). When any move has a tool axis, INIT sets
+  **`$ORI_TYPE=#VAR`** explicitly (in the main module of a split program; system variables persist
+  into the part modules). Why `#VAR`: the tool turns continuously from the start orientation to the
+  target along the LIN, in proportion to the path. That is the orientation path the robot check
+  and the pose optimiser sample (shortest rotation). `#CONSTANT` would hold the start orientation
+  and jump at the end; `#JOINT` interpolates the wrist axes linearly, so the tool's orientation
+  between the points is not what was checked (it avoids the wrist singularity, but the optimiser
+  already keeps |A5| away from it). Programs without tool axes don't write the line and are
+  unchanged (the golden square). `tests/golden/A3D_TILTED_SQUARE.src` pins a varying program, and
+  the KRL checker refuses a LIN that turns the tool without `$ORI_TYPE=#VAR` set before motion.
+- Each such LIN's comment says where its tool axis came from (`axis L<n>`, it is modal) and the
+  turn used (`turn <deg>`, `chosen` when the pose optimiser picked it); the trace has `tool_line`.
 - `$VEL.CP` is set in m/s from F (mm/min ÷ 60000). Rapids use `[speeds] travel_m_s`.
   Out-of-range speeds are errors, never clamped.
 - Weld on/off uses path `TRIGGER WHEN DISTANCE=0/1`, so the advance run can't fire it early.
@@ -251,6 +264,14 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 14. **ROBROOT = WORLD** is assumed (`$ROBROOT` may be offset on the controller).
 15. **Branch naming** (front/back, elbow up/down, wrist ±) is descriptive only; it is not
     mapped to KUKA Status bits, and no S/T is written.
+16. **`$ORI_TYPE=#VAR` with exact-stop LINs** on KSS 8.7: confirm the orientation interpolates as the
+    shortest rotation from start to target (the check assumes it), whatever A/B/C representation is
+    written (A/B/C equal mod 360, and A/C trade off at B = ±90). Orientation speed is limited by
+    `$VEL.ORI1/ORI2` (set by `BAS(#INITMOV)`): a torch turning on the spot, or a short move with a big
+    turn, takes longer than `$VEL.CP` suggests, so the cycle-time estimate is low there.
+17. **Smoothed LIN with changing orientation** (`C_DIS` / `C_VEL` approximation) is not written yet. The
+    approximated corner path and orientation are not what the check sampled; check what KSS 8.7
+    does with `$ORI_TYPE #VAR` in approximation, and the trigger timing, before turning it on.
 
 ## Pose optimisation: the turn about the wire (2026-10-23, `poses.py`)
 

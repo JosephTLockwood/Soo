@@ -58,6 +58,10 @@ def simulate(modules: list[dict]) -> dict:
                 continue
             if code in ("PTP $AXIS_ACT", "$IPO_MODE=#BASE"):
                 continue
+            if code == "$ORI_TYPE=#VAR":
+                assert not state["seen_lin"], f"{name}:{i}: $ORI_TYPE set after motion started"
+                state["ori_type"] = "#VAR"
+                continue
             if code == f"{FLAG}=FALSE":
                 assert not state["flag"], f"{name}:{i}: arc flag reset while ON (a split inside a bead?)"
                 continue
@@ -84,6 +88,10 @@ def simulate(modules: list[dict]) -> dict:
                 m = re.match(r"\s*L(\d+)\b", comment)
                 assert m, f"{name}:{i}: LIN without its G-code line"
                 welded = state["flag"] or pending_on is not None
+                pose = tuple(map(float, _FRAME.search(code).groups()))
+                if out["lins"] and any(abs(((a - b) + 180) % 360 - 180) > 1e-6 for a, b in zip(pose[3:], out["lins"][-1]["pose"][3:])):
+                    # the tool turns along this LIN: only defined continuously with #VAR set explicitly
+                    assert state.get("ori_type") == "#VAR", f"{name}:{i}: orientation changes without $ORI_TYPE=#VAR"
                 out["lins"].append(
                     {"pose": tuple(map(float, _FRAME.search(code).groups())), "vel": state["vel"], "welded": welded,
                      "gcode_line": int(m.group(1)), "module": name, "krl_line": i,

@@ -56,6 +56,7 @@ from .toolpath import Toolpath
 JOINT_SIGN = np.array([-1.0, 1.0, 1.0, -1.0, 1.0, -1.0])
 
 SAMPLE_MM = 5.0
+ORI_SAMPLE_DEG = 5.0  # a move that turns the torch is also sampled at least this often
 MAX_CHECK_SAMPLES = 2_000_000  # beyond this the check would need gigabytes: an error instead
 MAX_SAMPLES_OUT = 20_000
 MAX_ISSUES = 1000
@@ -803,7 +804,22 @@ class _Checker:
         starts = np.array([m.start if m.start is not None else m.end for m in moves], dtype=float)
         lengths = np.linalg.norm(ends - starts, axis=1)
         self.starts_work, self.ends_work, self.lengths = starts, ends, lengths
-        n = np.maximum(1, np.ceil(lengths / SAMPLE_MM - 1e-9)).astype(int)
+        base = self.cfg.frame("base")
+        tool_rot, tool_off = tool_in_internal_flange(self.cfg)
+        base_rot, _ = _frame_matrix(base)
+        # Orientation per move: its END pose (constant [orientation]: one distinct rotation). A move
+        # whose orientation differs from the one before turns the torch along the way; the samples
+        # in between interpolate it (shortest rotation, proportional to the path: LIN, $ORI_TYPE #VAR).
+        abc = [(p.pose.a, p.pose.b, p.pose.c) for p in self.plan.moves]
+        distinct = {k: i for i, k in enumerate(dict.fromkeys(abc))}
+        rots = np.array([base_rot @ np.array(Frame(0, 0, 0, *k).rotation) @ tool_rot.T for k in distinct])
+        per_move = np.array([distinct[k] for k in abc])
+        # A move is sampled every SAMPLE_MM of path and every ORI_SAMPLE_DEG of torch turn: a torch
+        # turning on the spot moves the wrist a long way over no path at all.
+        turn = np.zeros(len(moves))
+        if len(distinct) > 1:
+            turn[1:] = np.degrees(np.linalg.norm(rotation_log(np.transpose(rots[per_move[:-1]], (0, 2, 1)) @ rots[per_move[1:]]), axis=1))
+        n = np.maximum(1, np.maximum(np.ceil(lengths / SAMPLE_MM - 1e-9), np.ceil(turn / ORI_SAMPLE_DEG - 1e-9))).astype(int)
         n[0] = 1  # the first move starts at the unknown robot pose: only its end is checked
         self.move_of = np.repeat(np.arange(len(moves)), n)
         first = np.repeat(np.cumsum(n) - n, n)
@@ -814,19 +830,9 @@ class _Checker:
         self.spacing[self.move_of == 0] = 0.0
 
         # ROBROOT (= WORLD) <- BASE <- work frame; orientation per move from the plan.
-        base = self.cfg.frame("base")
         world_work = base.compose(self.cfg.frame("work_frame"))
         rot_ww, off_ww = _frame_matrix(world_work)
         self.tcp = self.tcp_work @ rot_ww.T + off_ww
-        tool_rot, tool_off = tool_in_internal_flange(self.cfg)
-        base_rot, _ = _frame_matrix(base)
-        # Orientation per move: its END pose (constant [orientation]: one distinct rotation). A move
-        # whose orientation differs from the one before turns the torch along the way; the samples
-        # in between interpolate it (shortest rotation, proportional to the path: LIN, $ORI_TYPE #VAR).
-        abc = [(p.pose.a, p.pose.b, p.pose.c) for p in self.plan.moves]
-        distinct = {k: i for i, k in enumerate(dict.fromkeys(abc))}
-        rots = np.array([base_rot @ np.array(Frame(0, 0, 0, *k).rotation) @ tool_rot.T for k in distinct])
-        per_move = np.array([distinct[k] for k in abc])
         self.flange_rot = rots[per_move[self.move_of]]
         turning = np.r_[False, per_move[1:] != per_move[:-1]]
         sel = turning[self.move_of] & (self.s < 1.0)

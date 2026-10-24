@@ -243,7 +243,11 @@ class _Optimiser:
                 back.append(np.full(len(idx), -1))
             else:
                 dq = np.abs(self.s_q[idx][None, :, :] - self.s_q[prev_idx][:, None, :])  # (prev, cur, 6)
-                samples = max(1, math.ceil(lengths[i] / rb.SAMPLE_MM - 1e-9))
+                # as the check samples the move: every SAMPLE_MM of path and every ORI_SAMPLE_DEG of turn
+                ra_, rc_ = self.c_flange_rot[self.s_cand[prev_idx]], self.c_flange_rot[self.s_cand[idx]]
+                cos_ = np.clip((np.einsum("pij,cij->pc", ra_, rc_) - 1.0) / 2.0, -1.0, 1.0)
+                samples = np.maximum(1, np.maximum(math.ceil(lengths[i] / rb.SAMPLE_MM - 1e-9),
+                                                   np.ceil(np.degrees(np.arccos(cos_)) / rb.ORI_SAMPLE_DEG - 1e-9)))[:, :, None]
                 t = max(lengths[i] / max(vel[i], 1e-9), 1e-3)
                 if vmax is not None:
                     motion = (dq / vmax).sum(axis=2)
@@ -251,7 +255,7 @@ class _Optimiser:
                     edge = W_MOTION * motion + W_SPEED * np.maximum(0.0, ratio - 1.0) ** 2
                 else:
                     edge = W_MOTION * dq.sum(axis=2) / 300.0
-                jump = (dq.max(axis=2) > MAX_JOINT_STEP_DEG) | (dq.max(axis=2) / samples > rb.JOINT_FLIP_DEG)
+                jump = (dq.max(axis=2) > MAX_JOINT_STEP_DEG) | (dq.max(axis=2) / samples[:, :, 0] > rb.JOINT_FLIP_DEG)
                 edge = np.where(jump, BANNED, edge)
                 # prev_c / c: node costs after relaxing a move without any feasible state, so the
                 # edges into and out of the least bad pose are still checked for the turn count

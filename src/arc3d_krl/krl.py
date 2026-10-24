@@ -1,7 +1,8 @@
 """KRL text generation (mock / preview only for now).
 
 Design notes (KRL-specific, see docs/ARCHITECTURE.md):
-- Every motion is a LIN with a full {X,Y,Z,A,B,C} in BASE coordinates. No PTP to
+- Every motion is a LIN with a full {X,Y,Z,A,B,C} in BASE coordinates, its own orientation
+  per point when the G-code has tool axes ($ORI_TYPE=#VAR, set explicitly). No PTP to
   Cartesian points, so no Status/Turn bits are needed or invented.
 - Every LIN carries a trailing comment with its G-code source line. G2/G3 arcs
   arrive already linearised, so each piece is a LIN tagged "arc k/n" (native
@@ -60,6 +61,7 @@ _STATEMENTS = re.compile(
             r"HALT",
             rf"\$(BASE|TOOL)={_FRAME}",
             r"\$IPO_MODE=#BASE",
+            r"\$ORI_TYPE=#VAR",
             rf"{MOCK_FLAG}=FALSE",
             rf"DECL BOOL {MOCK_FLAG}=FALSE",
             r"PTP \$AXIS_ACT",
@@ -230,7 +232,7 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
     if len(parts) == 1:
         w = _Writer(name)
         _begin(w, name, header([]))
-        _init(w, cfg, with_flag=True)
+        _init(w, cfg, with_flag=True, varying=toolpath.has_orientation)
         w.add(_section("PATH"))
         _path(w, toolpath.items, ctx)
         _end(w, with_flag=True)
@@ -252,7 +254,7 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
             ]
         ),
     )
-    _init(main, cfg, with_flag=False)
+    _init(main, cfg, with_flag=False, varying=toolpath.has_orientation)
     main.add(_section("PARTS"))
     for part, items in zip(names, groups):
         main.add(f"{part}( ) ; {_part_summary(items)}")
@@ -325,7 +327,7 @@ def _begin(w: _Writer, name: str, header: list[str]) -> None:
         w.add(line)
 
 
-def _init(w: _Writer, cfg: CellConfig, with_flag: bool) -> None:
+def _init(w: _Writer, cfg: CellConfig, with_flag: bool, varying: bool = False) -> None:
     w.add(_section("INIT"))
     w.add("BAS(#INITMOV,0)")
     w.add("; MOCK output: stop here so nobody runs this on the real cell by accident.")
@@ -336,6 +338,10 @@ def _init(w: _Writer, cfg: CellConfig, with_flag: bool) -> None:
     w.add(f"$TOOL={frame_aggregate(cfg.frame('tool'))} ; {tool_tag}")
     w.add("; $LOAD is NOT set: tool load data must come from a verified measurement.")
     w.add("$IPO_MODE=#BASE")
+    if varying:
+        w.add("; The orientation changes from point to point: each LIN turns the tool continuously")
+        w.add("; from its start orientation to its target (the robot check assumes exactly this).")
+        w.add("$ORI_TYPE=#VAR")
     if with_flag:
         w.add(f"{MOCK_FLAG}=FALSE")
     w.add("; BCO run at the current pose (no motion). The path from here to the first")
@@ -384,11 +390,20 @@ def _path(w: _Writer, items: list[Item], ctx: _PathContext) -> None:
         if id(m) in ctx.arc_piece:
             k, n = ctx.arc_piece[id(m)]
             tag += f" arc {k}/{n}"
+        extra = {}
+        if m.tool is not None:
+            # where the tool axis came from (it is modal) and the turn about the wire used
+            if m.tool.source.line != m.source.line:
+                tag += f" axis L{m.tool.source.line}"
+            if p.turn_deg is not None:
+                tag += f" turn {p.turn_deg:g}" + (" chosen" if m.tool.turn_deg is None else "")
+            extra["tool_line"] = m.tool.source.line
         w.traced(
             f"LIN {frame_aggregate(p.pose)} ; L{m.source.line} {_gcode_text(m.source.text)} | {tag}",
             m.source.line,
             "LIN",
             deposit=m.deposit,
+            **extra,
         )
 
 
@@ -451,6 +466,11 @@ def _header_lines(
         f"weld {toolpath.weld_length_mm:.1f} mm, travel {toolpath.travel_length_mm:.1f} mm "
         "(travel excludes the unplanned approach)",
         "; Trailing ';Lnn' on each LIN = source line in the G-code file.",
+        *(
+            ["; Orientation: per move from the G-code's tool axes (TX TY TZ), $ORI_TYPE #VAR;",
+             ";   'turn .. chosen' = turn about the wire picked by the pose optimiser"]
+            if toolpath.has_orientation else []
+        ),
         *extra,
         bar,
     ]
