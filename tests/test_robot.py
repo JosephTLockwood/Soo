@@ -315,6 +315,7 @@ def test_joint_speed_warning_only_when_max_given():
     v = analyze(SQUARE.read_text(encoding="utf-8"), mock_with_robot("max_speed_deg_s = [1, 1, 1, 1, 1, 1]\n"), None, "s", None)
     speed = issues(v, "joint_speed", "warning")
     assert speed and v["ok"] and "deg/s" in speed[0]["message"]
+    assert "estimated from $VEL.CP" in speed[0]["message"] and "$VEL.ORI" in speed[0]["message"]
     assert v["robot"]["model"]["max_speed_deg_s"] == [1.0] * 6
     v = analyze(SQUARE.read_text(encoding="utf-8"), mock_with_robot(), None, "s", None)
     assert not issues(v, "joint_speed", "warning") and v["checks"]["joint_speed"].startswith("NOT CHECKED")
@@ -480,3 +481,27 @@ def test_link_radius_note_names_the_missing_links(mock_cfg):
     v = analyze(SQUARE.read_text(encoding="utf-8"), mock_with_robot(), None, "square.gcode", None)
     (note,) = [d["message"] for d in v["diagnostics"] if d["code"] == "ROBOT_LINK_RADIUS"]
     assert note.startswith("base, upper arm, forearm, wrist and torch have no radius")
+
+
+TURN_ON_A_SHORT_MOVE = """G21
+G90
+G0 X-20 Y-20 Z10 TX0 TY0 TZ1 TR0
+G1 Z1 F1200
+M100
+G1 X20 F1200
+G1 X20.2 TX0.6428 TY0 TZ0.766 TR0
+G1 X40
+M101
+G0 Z25
+"""
+
+
+def test_joint_speed_is_not_estimated_from_vel_cp_where_the_torch_mostly_turns(mock_cfg):
+    """L7 tilts the torch 40 deg over 0.2 mm: $VEL.CP makes that ~18000 deg/s of A4, but the
+    controller times it by $VEL.ORI1/2, which Soo does not know. No made-up warning; an info that
+    says why, at the line."""
+    v = analyze(TURN_ON_A_SHORT_MOVE, mock_cfg, None, "turn.gcode", None)
+    assert v["ok"] and not issues(v, "joint_speed")
+    info = [d for d in v["diagnostics"] if d["code"] == "ROBOT_SPEED_ORIENTATION"]
+    assert len(info) == 1 and info[0]["severity"] == "info" and info[0]["line"] == 7 and "$VEL.ORI" in info[0]["message"]
+    assert "estimated from $VEL.CP" in v["checks"]["joint_speed"]

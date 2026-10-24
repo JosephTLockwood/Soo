@@ -486,7 +486,7 @@ class _Optimiser:
         speed = [i for i in check.view["issues"] if i["kind"] == "joint_speed"]
         if speed:
             trade.append(f"estimated joint speed above [robot] max_speed_deg_s on {len(speed)} stretch(es), accepted to keep "
-                         "the hard limits (an estimate from $VEL.CP; the controller slows down)")
+                         "the hard limits (an estimate from $VEL.CP that ignores the orientation speed; the controller slows down)")
         view["tradeoffs"] = trade
         problems = []
         for i in no_pose:

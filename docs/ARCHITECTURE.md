@@ -160,7 +160,10 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 - Errors: unreachable, joint limit, |A5| < `wrist_singularity_deg`, joint flip > 90° between
   samples (shoulder singularity), configuration change, collision. Warnings: |A5| <
   `wrist_warning_deg`, joint speed above `max_speed_deg_s` (only when given; estimated from
-  sample spacing and `$VEL.CP`, ignoring acceleration).
+  sample spacing and `$VEL.CP`, ignoring acceleration and the orientation speed `$VEL.ORI1/2`, and
+  the warning says so). A move that turns the torch more degrees than it travels mm is not
+  estimated: the controller times it by `$VEL.ORI1/2`, which Soo does not know (no value is assumed),
+  so `$VEL.CP` would only invent a speed. One info, `ROBOT_SPEED_ORIENTATION`, lists those moves.
 - Collisions: capsules base (A1 column), upper arm, forearm, wrist and torch (flange → TCP,
   the last 40 mm excluded) against `[cell]` boxes, with `collision_margin_mm`. The base is
   never checked against a box that holds ROBROOT (the pedestal). Link radii come from

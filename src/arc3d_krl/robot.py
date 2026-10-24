@@ -825,6 +825,7 @@ class _Checker:
         turn = np.zeros(len(moves))
         if len(distinct) > 1:
             turn[1:] = np.degrees(np.linalg.norm(rotation_log(np.transpose(rots[per_move[:-1]], (0, 2, 1)) @ rots[per_move[1:]]), axis=1))
+        self.move_turn_deg = turn
         n = np.maximum(1, np.maximum(np.ceil(lengths / SAMPLE_MM - 1e-9), np.ceil(turn / ORI_SAMPLE_DEG - 1e-9))).astype(int)
         n[0] = 1  # the first move starts at the unknown robot pose: only its end is checked
         self.move_of = np.repeat(np.arange(len(moves)), n)
@@ -1012,22 +1013,41 @@ class _Checker:
         )
 
         if self.m.max_speed_deg_s is not None:
+            # Time per sample from $VEL.CP alone: an estimate that ignores acceleration and the
+            # orientation speed limits ($VEL.ORI1/ORI2, set by BAS(#INITMOV); Soo does not know
+            # them). A move that turns the torch more degrees than it travels mm takes as long as
+            # its turn does at $VEL.ORI, so $VEL.CP says nothing about it: not estimated, and
+            # said so, rather than a joint speed nobody would see.
             vmax = np.array(self.m.max_speed_deg_s)
             dt = np.where(self.spacing > 0, self.spacing / np.maximum(self.vel_mm_s, 1e-9), np.inf)
             speed = dq / dt[:, None]
+            turning = (self.move_turn_deg > np.maximum(self.lengths, 0.0) * ORI_SAMPLE_DEG / SAMPLE_MM)
+            turning[0] = False
             fast = both & ~flip & (speed > vmax).any(axis=1)
+            skipped = np.unique(self.move_of[fast & turning[self.move_of]])
+            fast &= ~turning[self.move_of]
 
             def speed_text(i: int, c: int) -> str:
                 j = int(np.argmax(speed[i] / vmax))
-                return f"A{j + 1} needs ~{speed[i, j]:.0f} deg/s > {vmax[j]:g} deg/s at $VEL.CP ({where(i, c)})"
+                return (f"A{j + 1} needs ~{speed[i, j]:.0f} deg/s > {vmax[j]:g} deg/s, estimated from $VEL.CP "
+                        f"(ignores acceleration and the orientation speed $VEL.ORI1/2) ({where(i, c)})")
 
             self._issue(
                 "joint_speed",
                 Severity.WARNING,
                 fast,
                 speed_text,
-                lambda i: "joint speed above [robot] max_speed_deg_s at $VEL.CP",
+                lambda i: "joint speed above [robot] max_speed_deg_s, estimated from $VEL.CP "
+                "(ignores acceleration and the orientation speed $VEL.ORI1/2)",
             )
+            if skipped.size:
+                lines = ", ".join(f"L{self.moves[k].source.line}" for k in skipped[:8]) + (" ..." if skipped.size > 8 else "")
+                self.diags.append(Diagnostic(
+                    Severity.INFO, "ROBOT_SPEED_ORIENTATION",
+                    f"joint speed not estimated on {skipped.size} move(s) that mostly turn the torch ({lines}): "
+                    "$VEL.CP would call them too fast, but the controller times a turn by the orientation speed "
+                    "($VEL.ORI1/ORI2), which Soo does not know. Expect them to take longer than the cycle-time estimate",
+                    self.moves[int(skipped[0])].source))
         else:
             self.diags.append(
                 Diagnostic(Severity.INFO, "ROBOT_SPEED_NOT_CHECKED", "joint speed not checked: [robot] has no max_speed_deg_s")
@@ -1313,7 +1333,7 @@ def check_labels(cfg: CellConfig | None, check: RobotCheck | None) -> dict[str, 
         "singularities": label({"singularity"}),
         "collisions": collision_label("cell", "cell", "cell boxes"),
         "as_built_collisions": collision_label("as_built", "process", "bead geometry", bead),
-        "joint_speed": label({"joint_speed"})
+        "joint_speed": label({"joint_speed"}, "; estimated from $VEL.CP, orientation speed not included")
         if cfg.robot().max_speed_deg_s
         else "NOT CHECKED ([robot] has no max_speed_deg_s)",
     }
