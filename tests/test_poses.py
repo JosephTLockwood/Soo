@@ -2,6 +2,7 @@
 mock cell (KR 6 R1840-2 arc HW nominal model, cell boxes, as-built check)."""
 
 import math
+import re
 
 import numpy as np
 import pytest
@@ -25,6 +26,17 @@ S30, C30 = math.sin(math.radians(30)), math.cos(math.radians(30))
 @pytest.fixture(scope="module")
 def cfg():
     return load_config(MOCK_CONFIG)
+
+
+@pytest.fixture(scope="module")
+def tight_cfg(cfg):
+    """The mock cell as it was before the forearm got its measured capsules and the clearance went
+    to 1 mm: one 275 mm forearm capsule and 2 mm from the beads, tight enough to leave moves with
+    no workable pose and turns the search cannot keep small."""
+    text = re.sub(r"\nforearm_capsules = \[.*?\n\]\n", "\n", cfg.raw_text, flags=re.S)
+    text = text.replace("\nclearance_mm = 1.0\n", "\nclearance_mm = 2.0\n")
+    assert "forearm_capsules" not in text and "clearance_mm = 2.0" in text
+    return parse_config(text)
 
 
 def square(axis_words: str, z=1.0, side=40.0) -> str:
@@ -135,14 +147,18 @@ def test_analyze_and_export_agree(cfg, tmp_path):
     assert r.report["robot"]["optimiser"]["status"] == "optimised"
 
 
-def test_errors_that_follow_from_a_move_without_a_pose_say_so(cfg):
-    """The hollow cube's roof: at one move no pair of poses joins the move before, so the check
-    counts A6 whole turns away from the plan and every later move is "outside its limits". That
-    run stays an error, but says where it comes from, and the move itself is reported."""
+def test_errors_that_follow_from_a_move_without_a_pose_say_so(tight_cfg, monkeypatch):
+    """The hollow cube's roof with its rings all one way (as before loops alternated): the wrist
+    winds up until at one move no pair of poses joins the move before, so the check counts A6
+    whole turns away from the plan and every later move is "outside its limits". That run stays
+    an error, but says where it comes from, and the move itself is reported."""
     from arc3d_krl import slicer
 
+    one_way = slicer._order
+    monkeypatch.setattr(slicer, "_order", lambda layers, alternate=False: one_way(layers))
     plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0))
     plate.add("cube.stl", (ROOT / "examples" / "parts" / "hollow_cube_60.stl").read_bytes())
+    cfg = tight_cfg
     v = analyze(slicer.run(plate, cfg.deposition()).text, cfg, None, "cube.gcode", None)
     issues = v["robot"]["issues"]
     marked = [i for i in issues if "consequence_of" in i]
@@ -156,11 +172,11 @@ def test_errors_that_follow_from_a_move_without_a_pose_say_so(cfg):
     assert v["checks"]["reachability"].startswith("FAILED")  # nothing hidden: the check still fails
 
 
-def test_a_big_turn_inside_a_bead_is_a_weld_warning_not_a_robot_error(cfg):
-    """tilted_square.gcode turns the torch on the spot at its corners; at L12 no turn keeps the turn
-    about the wire under MAX_WELD_TURN_DEG. The arm can do it (the check passes), so it is a
-    warning about the bead, and the program still exports."""
-    v = analyze((ROOT / "examples" / "tilted_square.gcode").read_text(), cfg, None, "t.gcode", None)
+def test_a_big_turn_inside_a_bead_is_a_weld_warning_not_a_robot_error(tight_cfg):
+    """tilted_square.gcode turns the torch on the spot at its corners; with the fat forearm capsule
+    no turn at L12 keeps the turn about the wire under MAX_WELD_TURN_DEG. The arm can do it (the
+    check passes), so it is a warning about the bead, and the program still exports."""
+    v = analyze((ROOT / "examples" / "tilted_square.gcode").read_text(), tight_cfg, None, "t.gcode", None)
     turn = [d for d in v["diagnostics"] if d["code"] == "ROBOT_WELD_TURN"]
     assert turn and all(d["severity"] == "warning" for d in turn) and turn[0]["line"] == 12
     assert v["ok"] and not v["robot"]["optimiser"]["no_pose"]
@@ -191,3 +207,67 @@ def test_lazy_as_built_test_finds_the_same_path_as_testing_every_pose(cfg, monke
 
     monkeypatch.setattr(poses._Optimiser, "_feasibility", eager)
     assert turns_and_issues() == lazy
+
+
+def test_vectorised_tool_rotations_match_the_scalar_ones():
+    from arc3d_krl.orientation import tool_rotation
+    from arc3d_krl.poses import _tool_rotations
+
+    rng = np.random.default_rng(7)
+    axes = rng.normal(size=(200, 3))
+    axes[:3] = [(1, 0, 0), (-1, 0, 0), (0, 0, 1)]  # ref(axis) falls back to Y for an axis along X
+    axes /= np.linalg.norm(axes, axis=1)[:, None]
+    turns = rng.uniform(-360, 360, 200)
+    for torch_axis in ("+X", "-Z", "+Y"):
+        got = _tool_rotations(axes, turns, torch_axis)
+        want = np.array([tool_rotation(tuple(a), t, torch_axis) for a, t in zip(axes, turns)])
+        assert np.allclose(got, want, atol=1e-12)
+
+
+def test_a_resumed_search_finds_the_path_of_a_fresh_one(cfg):
+    """Later passes redo only the moves from the first changed one: same path, same cost, same
+    moves without a pose, as a search from scratch."""
+    from arc3d_krl import slicer
+
+    plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0))
+    plate.add("ramp.stl", (ROOT / "examples" / "parts" / "ramp_45.stl").read_bytes())
+    tp = build_toolpath_for(slicer.run(plate, cfg.deposition()).text, cfg)
+    o = poses._Optimiser(tp, plan(tp, cfg), cfg)
+    for step in (o._candidates, o._branch, o._states, o._feasibility):
+        step()
+    first = o._search()
+    rng = np.random.default_rng(3)
+    for frac in (0.8, 0.4, 0.1):  # ban the chosen state of a few moves from late, then early, on
+        moves = rng.choice(np.arange(int(len(o.moves) * frac), len(o.moves)), size=5, replace=False)
+        o.banned[first[moves]] = True
+        resumed = o._search()
+        state = (resumed.copy(), o.total_cost, list(o.no_pose), list(o.no_edge))
+        del o._memo
+        fresh = o._search()
+        assert np.array_equal(state[0], fresh) and state[1:] == (o.total_cost, o.no_pose, o.no_edge)
+        first = fresh
+
+
+@pytest.mark.parametrize("part", ["ramp_45.stl", "ramp_60.stl", "hollow_cube_60.stl"])
+def test_the_two_level_search_on_tilted_parts(cfg, monkeypatch, part):
+    """Long programs are searched over key moves first, then in full near that answer. On the test
+    parts (forced to use it) it must pass the robot check wherever the full search does, at a
+    similar cost."""
+    from arc3d_krl import slicer
+
+    plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0))
+    plate.add(part, (ROOT / "examples" / "parts" / part).read_bytes())
+    tp = build_toolpath_for(slicer.run(plate, cfg.deposition()).text, cfg)
+
+    def solve():
+        o = poses._Optimiser(tp, plan(tp, cfg), cfg)
+        _, check = o.run()
+        return o, check
+
+    full, full_check = solve()
+    assert full.keys is None
+    monkeypatch.setattr(poses, "COARSE_ABOVE_MOVES", 0)
+    two, two_check = solve()
+    assert two.keys is not None and 0 < len(two.keys) < len(two.moves)
+    assert len(errors(two_check)) <= len(errors(full_check))
+    assert two.total_cost <= full.total_cost * 1.25 + 1.0

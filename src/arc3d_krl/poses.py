@@ -32,15 +32,20 @@ from typing import Any
 
 import numpy as np
 
+from . import progress
 from . import robot as rb
 from .config import CellConfig
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame, matrix_to_abc
-from .orientation import default_turn, tool_rotation
+from .frames import AXIS_VECTORS
+from .orientation import _PARALLEL, PERP_FOR_TORCH_AXIS, default_turn
 from .plan import Plan, PlannedMove
 from .toolpath import Toolpath
 
 TURN_STEP_DEG = 15.0
+# Turns searched per free move: within this of the configured [orientation]'s turn (the torch neck
+# kept fixed in the cell, as RoboDK's default and the UTK WAAM work recommend), not all round.
+TURN_WINDOW_DEG = 180.0  # all round: +-90 / +-60 sped Benchy up (12 -> 7 s) but broke the upright vase (2 -> 16 / 37 robot errors), whose lean turns all the way round every loop
 COMFORT_A5_DEG = 30.0  # |A5| below this costs (the check's limits are far lower)
 LIMIT_MARGIN_DEG = 10.0  # a joint closer than this to a limit costs
 W_A5, W_LIMIT, W_MOTION, W_SPEED, W_DEFAULT = 4.0, 2.0, 1.0, 20.0, 0.25
@@ -49,8 +54,34 @@ MIDPOINT_ABOVE_DEG = 10.0  # pairs of poses further apart than this are checked 
 MAX_JOINT_STEP_DEG = 180.0  # between neighbouring moves; beyond it the turn direction is ambiguous
 BANNED = 1e9  # cost of a state that fails a hard limit
 NO_POSE = 1e6  # node cost when no state of a move is feasible (the search must still go on)
-REPAIR_ROUNDS = 3
+REPAIR_ROUNDS = 8  # each round bans the poses the full check failed on; the Benchy needs about 5
 AS_BUILT_SPREAD = 2  # a chosen pose that hits the part: test every candidate this many moves either side too
+# Long programs: a coarse pass over key moves, then the full search near its answer (_search).
+COARSE_ABOVE_MOVES = 3000  # free moves; fewer: one full search, every turn of every move
+KEY_MM = 25.0  # inside a bead, a key move at least every this much path ...
+KEY_AXIS_DEG = 10.0  # ... or wherever the tool axis has turned this much since the last key move
+WINDOW_DEG = TURN_STEP_DEG + 0.5  # the full search looks at turns this close to the coarse answer
+
+
+def _tool_rotations(axes: np.ndarray, turns_deg: np.ndarray, torch_axis: str) -> np.ndarray:
+    """orientation.tool_rotation for many (axis, turn) pairs at once: (N,3) unit axes, (N,) turns
+    -> (N,3,3) tool frames in the work frame. Same construction, vectorised."""
+    a = np.asarray(axes, dtype=float).reshape(-1, 3)
+    # ref(axis): X with its axis part removed, or Y where the axis is (nearly) X
+    ref = np.eye(3)[0] - a[:, :1] * a
+    use_y = np.linalg.norm(ref, axis=1) <= _PARALLEL
+    ref[use_y] = np.eye(3)[1] - a[use_y, 1:2] * a[use_y]
+    ref /= np.linalg.norm(ref, axis=1)[:, None]
+    t = np.radians(np.asarray(turns_deg, dtype=float))[:, None]
+    p_work = ref * np.cos(t) - np.cross(ref, a) * np.sin(t)
+    p_work /= np.linalg.norm(p_work, axis=1)[:, None]
+    w_work = -a
+    w_tool = np.array(AXIS_VECTORS[torch_axis])
+    p_tool = np.array(AXIS_VECTORS[PERP_FOR_TORCH_AXIS[torch_axis]])
+    q_tool, q_work = np.cross(w_tool, p_tool), np.cross(w_work, p_work)
+    # R = sum over the orthonormal pairs of work_vec (outer) tool_vec
+    return (w_work[:, :, None] * w_tool[None, None, :] + p_work[:, :, None] * p_tool[None, None, :]
+            + q_work[:, :, None] * q_tool[None, None, :])
 
 
 def _free(p: PlannedMove) -> bool:
@@ -95,13 +126,15 @@ class _Optimiser:
             for c in cfg.torch_capsules() or ()
         ) or None
         self.ref = rb.reference_joints(self.m)
+        self.passes = 0  # searches run, for the progress display
+        self.keys: np.ndarray | None = None  # key moves of a long program (_keys)
 
     # --- candidates ----------------------------------------------------------------------
     def _candidates(self) -> None:
         orient = self.cfg.orientation()
         turns = np.arange(0.0, 360.0, TURN_STEP_DEG)
-        rot_cache: dict[tuple, np.ndarray] = {}
         move_of, turn, rots, default = [], [], [], []
+        need_row, need_axis, need_turn = [], [], []  # rows whose rotation is computed in one go below
         for i, p in enumerate(self.plan.moves):
             tool = p.move.tool
             if tool is None:
@@ -110,14 +143,14 @@ class _Optimiser:
                 options = [(tool.turn_deg, None, True)]
             else:
                 pref = default_turn(tool.axis, orient.rotation, self.torch_axis)
-                near = float(turns[np.argmin(np.abs((turns - pref + 180.0) % 360.0 - 180.0))])
-                options = [(float(t), None, t == near) for t in turns]
+                off = np.abs((turns - pref + 180.0) % 360.0 - 180.0)
+                near = float(turns[np.argmin(off)])
+                options = [(float(t), None, t == near) for t, o in zip(turns, off) if o <= TURN_WINDOW_DEG or t == near]
             for t, r, is_default in options:
                 if r is None:
-                    key = (tool.axis, t)  # type: ignore[union-attr]
-                    if key not in rot_cache:
-                        rot_cache[key] = np.array(tool_rotation(tool.axis, t, self.torch_axis))  # type: ignore[union-attr]
-                    r = rot_cache[key]
+                    need_row.append(len(rots))
+                    need_axis.append(tool.axis)  # type: ignore[union-attr]
+                    need_turn.append(t)
                 move_of.append(i)
                 turn.append(t)
                 rots.append(r)
@@ -125,7 +158,12 @@ class _Optimiser:
         self.c_move = np.array(move_of)
         self.c_turn = np.array([np.nan if t is None else t for t in turn])
         self.c_default = np.array(default)
-        tool_work = np.array(rots)  # tool frame in the work frame
+        tool_work = np.empty((len(rots), 3, 3))  # tool frame in the work frame
+        fixed = [k for k, r in enumerate(rots) if r is not None]
+        if fixed:
+            tool_work[fixed] = np.array([rots[k] for k in fixed])
+        if need_row:
+            tool_work[need_row] = _tool_rotations(np.array(need_axis), np.array(need_turn), self.torch_axis)
         ends = np.array([m.end for m in self.moves], dtype=float)
         self.c_tcp = ends[self.c_move] @ self.rot_ww.T + self.off_ww  # ROBROOT
         self.c_pose_rot = self.work_rot @ tool_work  # tool frame in BASE
@@ -133,17 +171,23 @@ class _Optimiser:
         self.c_flange = self.c_tcp - self.c_flange_rot @ self.tool_off
         self.starts_work = np.array([m.start if m.start is not None else m.end for m in self.moves], dtype=float)
         self.ends_work = ends
+        self.keys = self._keys()
 
     # --- branch and joint states -------------------------------------------------------------
     def _branch(self) -> None:
+        """The arm configuration that can do the most moves, then the one nearest the reference
+        pose at the first move. A long program is judged on its key moves (_keys), then solved
+        once in the chosen configuration."""
         dims, sing = self.m.dims, self.m.wrist_singularity_deg
+        sel = np.flatnonzero(np.isin(self.c_move, self.keys)) if self.keys is not None else np.arange(len(self.c_move))
+        moves = self.c_move[sel]
         best = None
         for b in range(len(rb.BRANCHES)):
-            q, reach = rb.inverse(dims, self.c_flange_rot, self.c_flange, b)
+            q, reach = rb.inverse(dims, self.c_flange_rot[sel], self.c_flange[sel], b)
             ok = reach & (np.abs(q[:, 4]) >= sing) & self._inside_some_turn(q)
             covered = np.zeros(len(self.moves), dtype=bool)
-            covered[self.c_move[ok]] = True
-            first = np.flatnonzero(self.c_move == 0)
+            covered[moves[ok]] = True
+            first = np.flatnonzero(moves == 0)
             q0 = q[first].copy()
             q0[:, rb._UNWRAP] = rb._nearest_turn(q0[:, rb._UNWRAP], self.ref[rb._UNWRAP])
             closeness = float(np.min(np.abs(q0 - self.ref).sum(axis=1) + np.where(ok[first], 0.0, 1e4)))
@@ -151,6 +195,8 @@ class _Optimiser:
             if best is None or key < best[0]:
                 best = (key, b, q, reach)
         _, self.branch, self.c_q, self.c_reach = best  # type: ignore[misc]
+        if self.keys is not None:
+            self.c_q, self.c_reach = rb.inverse(dims, self.c_flange_rot, self.c_flange, self.branch)
 
     def _inside_some_turn(self, q: np.ndarray) -> np.ndarray:
         lo, hi = self.limits[:, 0], self.limits[:, 1]
@@ -163,20 +209,31 @@ class _Optimiser:
         return ok
 
     def _states(self) -> None:
-        """Expand each candidate into its joint representations inside the limits."""
+        """Expand each candidate into its joint representations inside the limits: every
+        combination of -360/0/+360 on the A1/A2/A4/A6 values that keeps all joints inside, and the
+        base representation always. States are ordered by candidate, then by combination."""
         lo, hi = self.limits[:, 0], self.limits[:, 1]
-        s_cand, s_q = [], []
-        for ks in itertools.product((-1, 0, 1), repeat=len(rb._UNWRAP)):
-            q = self.c_q.copy()
-            q[:, rb._UNWRAP] += 360.0 * np.array(ks)
-            ok = np.all((q >= lo) & (q <= hi), axis=1)
-            idx = np.flatnonzero(ok | (np.array(ks) == 0).all())  # keep the base representation always
-            s_cand.append(idx)
-            s_q.append(q[idx])
-        cand = np.concatenate(s_cand)
-        order = np.argsort(cand, kind="stable")
-        self.s_cand = cand[order]
-        self.s_q = np.concatenate(s_q)[order]
+        unwrap = rb._UNWRAP
+        other = [j for j in range(6) if j not in unwrap]
+        offsets = np.array(list(itertools.product((-1, 0, 1), repeat=len(unwrap))))  # combinations, product order
+        base = int(np.flatnonzero((offsets == 0).all(axis=1))[0])
+        turns = 360.0 * np.array([-1, 0, 1])
+        cands, combos = [], []
+        for c0 in range(0, len(self.c_q), 200_000):  # a mask of (candidates x combinations) at a time
+            q = self.c_q[c0:c0 + 200_000]
+            inside = np.all((q[:, other] >= lo[other]) & (q[:, other] <= hi[other]), axis=1)
+            mask = np.ones((len(q), 1), dtype=bool)
+            for j in unwrap:  # the last joint varies fastest, as in itertools.product
+                v = q[:, j, None] + turns
+                mask = (mask[:, :, None] & ((v >= lo[j]) & (v <= hi[j]))[:, None, :]).reshape(len(q), -1)
+            mask &= inside[:, None]
+            mask[:, base] = True
+            r, k = np.nonzero(mask)
+            cands.append(r + c0)
+            combos.append(k)
+        self.s_cand = np.concatenate(cands)
+        self.s_q = self.c_q[self.s_cand]
+        self.s_q[:, unwrap] += 360.0 * offsets[np.concatenate(combos)]
         self.s_move = self.c_move[self.s_cand]
         within = np.all((self.s_q >= lo) & (self.s_q <= hi), axis=1)
         self.s_inside = within
@@ -200,7 +257,7 @@ class _Optimiser:
             c_ok[idx[hit]] = False
         self.c_ok = c_ok
         self.banned = np.zeros(len(self.s_cand), dtype=bool)
-        self._edge_cache: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._edge_cache: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
         # The as-built test is the expensive one (every candidate against the part built so far):
         # it runs lazily, on the poses the search picks (_search_built). The configured turn of
         # every move is tested now, so the report's comparison with it stays exact.
@@ -257,73 +314,195 @@ class _Optimiser:
         return np.where(hard, BANNED, cost)
 
     def _search(self) -> np.ndarray:
-        """Cheapest sequence of states, one per move (indices into the state arrays)."""
+        """Cheapest sequence of states, one per move (indices into the state arrays).
+
+        A long program (more than COARSE_ABOVE_MOVES free moves) is searched in two levels: a
+        coarse pass over the key moves only (_keys), with every turn, then the full search over
+        every move with only the turns near the coarse answer (_window). Neighbouring moves a few
+        mm apart want nearly the same turn, so the coarse pass decides the shape and the full pass
+        refines it with every rule of the search. Shorter programs: the full search, every turn."""
         node = self._node_cost()
         n_moves = len(self.moves)
         bounds = np.searchsorted(self.s_move, np.arange(n_moves + 1))
+        full = [np.arange(bounds[i], bounds[i + 1]) for i in range(n_moves)]
+        self.passes += 1
+        suffix = f" · pass {self.passes}" if self.passes > 1 else ""
+        allowed = full
+        if self.keys is not None:
+            progress.phase("poses", "Choosing torch poses: key moves" + suffix, len(self.keys))
+            key_path, *_ = self._dp(node, self.keys, [full[i] for i in self.keys], "_memo_keys")
+            allowed = self._window(node, key_path, full)
+        progress.phase("poses", "Choosing torch poses" + suffix, n_moves)
+        path, self.total_cost, self.no_pose, self.no_edge = self._dp(node, np.arange(n_moves), allowed, "_memo")
+        return path
+
+    def _keys(self) -> np.ndarray | None:
+        """Key moves of a long program (None for a short one): the first and last move, every move
+        with a fixed pose, every bead start and end and every travel move, and inside a bead one
+        move every KEY_MM of path or wherever the tool axis has turned KEY_AXIS_DEG since the
+        last key move."""
+        free = np.array([_free(p) for p in self.plan.moves])
+        if free.sum() <= COARSE_ABOVE_MOVES:
+            return None
+        n = len(self.moves)
+        lengths = np.linalg.norm(self.ends_work - self.starts_work, axis=1)
+        axes = np.array([m.tool.axis if m.tool is not None else (0.0, 0.0, 1.0) for m in self.moves], dtype=float)
+        cos_key = math.cos(math.radians(KEY_AXIS_DEG))
+        keys = []
+        since, key_axis = 0.0, axes[0]
+        for i, m in enumerate(self.moves):
+            prev = self.moves[i - 1] if i else None
+            nxt = self.moves[i + 1] if i + 1 < n else None
+            since += lengths[i]
+            edge = (prev is None or nxt is None or not free[i] or not m.deposit
+                    or not (prev.deposit and prev.bead == m.bead) or not (nxt.deposit and nxt.bead == m.bead))
+            if edge or since >= KEY_MM or float(axes[i] @ key_axis) < cos_key:
+                keys.append(i)
+                since, key_axis = 0.0, axes[i]
+        return np.array(keys)
+
+    def _window(self, node: np.ndarray, key_path: np.ndarray, full: list[np.ndarray]) -> list[np.ndarray]:
+        """Per move, the states whose turn lies within WINDOW_DEG of the turn the coarse pass gives
+        there (between two key moves: along the path, the short way round). A move none of whose
+        nearby states passes the hard limits keeps all its states."""
+        keys = self.keys
+        n = len(self.moves)
+        turn_of = self.c_turn[self.s_cand]
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(self.ends_work - self.starts_work, axis=1)[1:])])
+        key_turn = turn_of[key_path]
+        # each move between key moves a and b: a's turn plus a share of the short way to b's
+        right = np.clip(np.searchsorted(keys, np.arange(n)), 0, len(keys) - 1)
+        left = np.clip(right - (keys[right] != np.arange(n)), 0, len(keys) - 1)
+        ka, kb = keys[left], keys[right]
+        ta, tb = key_turn[left], key_turn[right]
+        span = s[kb] - s[ka]
+        w = np.where(span > 0, (s - s[ka]) / np.where(span > 0, span, 1.0), 0.0)
+        target = ta + w * ((tb - ta + 180.0) % 360.0 - 180.0)
+        out = []
+        for i in range(n):
+            idx = full[i]
+            t = turn_of[idx]
+            if len(idx) <= 1 or np.isnan(t).all() or np.isnan(target[i]):
+                out.append(idx)  # a fixed pose, or no turn to aim at: nothing to narrow
+                continue
+            near = idx[np.abs((t - target[i] + 180.0) % 360.0 - 180.0) <= WINDOW_DEG]
+            out.append(near if near.size and (node[near] < BANNED).any() else idx)
+        return out
+
+    def _dp(self, node: np.ndarray, seq: np.ndarray, allowed: list[np.ndarray], memo_name: str | None
+            ) -> tuple[np.ndarray, float, list[int], list[int]]:
+        """Dynamic programming over the moves `seq` (in order), move seq[k] choosing among the
+        states allowed[k]. Neighbours in seq that are several moves apart (the coarse pass) count
+        as one move spanning them: their lengths and times add up and the per-move limits scale with
+        the number of moves spanned; the half-way checks (_edges_ok) are left to the full search.
+        Returns the chosen state per position, the total cost, and the moves without a pose and
+        those no pair of poses joins to the one before.
+
+        memo_name: where to keep the forward pass between calls. A later pass (rounds only ban
+        states) redoes it only from the first position whose costs or allowed states changed; the
+        path is the one a pass from scratch finds."""
+        m = len(seq)
+        memo = getattr(self, memo_name, None) if memo_name else None
+        start = 0
+        if memo is not None:
+            changed = np.flatnonzero(node != memo["node"])
+            start = int(np.searchsorted(seq, self.s_move[changed[0]])) if changed.size else m
+            for k in range(start):
+                if not np.array_equal(allowed[k], memo["allowed"][k]):
+                    start = k
+                    break
+        if start == 0 or memo is None:
+            memo = {"total": [None] * m, "c": [None] * m, "back": [None] * m, "bad": [None] * m, "no_pose": []}
+            start = 0
+        memo["node"], memo["allowed"] = node, allowed
+        memo["no_pose"] = [k for k in memo["no_pose"] if k < start]
+        if memo_name:
+            setattr(self, memo_name, memo)
         vmax = np.array(self.m.max_speed_deg_s) if self.m.max_speed_deg_s else None
         lengths = np.linalg.norm(self.ends_work - self.starts_work, axis=1)
         vel = np.array([p.vel_m_s * 1000.0 for p in self.plan.moves])
-        self.no_pose: list[int] = []
+        cum_len = np.cumsum(lengths)
+        cum_time = np.cumsum(lengths / np.maximum(vel, 1e-9))
         prev_cost = prev_idx = prev_c = None
-        back: list[np.ndarray] = []
-        back_bad: list[np.ndarray] = []  # per state: its cheapest way in breaks a hard limit of the edge
-        for i in range(n_moves):
-            idx = np.arange(bounds[i], bounds[i + 1])
+        if 0 < start <= m:
+            prev_cost, prev_c, prev_idx = memo["total"][start - 1], memo["c"][start - 1], allowed[start - 1]
+        for k in range(start, m):
+            if not k % 256:
+                progress.advance(k)
+            i = int(seq[k])
+            idx = allowed[k]
             c = node[idx].copy()
             if (c >= BANNED).all():
-                self.no_pose.append(i)
+                memo["no_pose"].append(k)
                 c = np.minimum(c, NO_POSE + (c - BANNED).clip(0, 1e5))  # least bad: the check reports it
             if prev_cost is None:
                 total = c
-                back.append(np.full(len(idx), -1))
-                back_bad.append(np.zeros(len(idx), dtype=bool))
+                memo["back"][k] = np.full(len(idx), -1)
+                memo["bad"][k] = np.zeros(len(idx), dtype=bool)
             else:
+                j = int(seq[k - 1])
+                span = i - j
+                if span == 1:
+                    length = lengths[i]
+                    t = max(lengths[i] / max(vel[i], 1e-9), 1e-3)
+                else:
+                    length = cum_len[i] - cum_len[j]
+                    t = max(cum_time[i] - cum_time[j], 1e-3)
                 dq = np.abs(self.s_q[idx][None, :, :] - self.s_q[prev_idx][:, None, :])  # (prev, cur, 6)
                 # as the check samples the move: every SAMPLE_MM of path and every ORI_SAMPLE_DEG of turn
                 ra_, rc_ = self.c_flange_rot[self.s_cand[prev_idx]], self.c_flange_rot[self.s_cand[idx]]
                 cos_ = np.clip((np.einsum("pij,cij->pc", ra_, rc_) - 1.0) / 2.0, -1.0, 1.0)
-                samples = np.maximum(1, np.maximum(math.ceil(lengths[i] / rb.SAMPLE_MM - 1e-9),
+                samples = np.maximum(1, np.maximum(math.ceil(length / rb.SAMPLE_MM - 1e-9),
                                                    np.ceil(np.degrees(np.arccos(cos_)) / rb.ORI_SAMPLE_DEG - 1e-9)))[:, :, None]
-                t = max(lengths[i] / max(vel[i], 1e-9), 1e-3)
                 if vmax is not None:
                     motion = (dq / vmax).sum(axis=2)
                     ratio = (dq / (vmax * t)).max(axis=2)
                     edge = W_MOTION * motion + W_SPEED * np.maximum(0.0, ratio - 1.0) ** 2
                 else:
                     edge = W_MOTION * dq.sum(axis=2) / 300.0
-                jump = (dq.max(axis=2) > MAX_JOINT_STEP_DEG) | (dq.max(axis=2) / samples[:, :, 0] > rb.JOINT_FLIP_DEG)
+                jump = (dq.max(axis=2) > MAX_JOINT_STEP_DEG * span) | (dq.max(axis=2) / samples[:, :, 0] > rb.JOINT_FLIP_DEG)
                 edge = np.where(jump, BANNED, edge)
                 # prev_c / c: node costs after relaxing a move without any feasible state, so the
                 # edges into and out of the least bad pose are still checked for the turn count
                 open_ = (edge < BANNED) & (prev_c < BANNED)[:, None] & (c < BANNED)[None, :]
-                edge = np.where(open_ & ~self._edges_ok_cached(i, prev_idx, idx, open_), BANNED, edge)
+                if span == 1:
+                    edge = np.where(open_ & ~self._edges_ok_cached(i, prev_idx, idx, open_), BANNED, edge)
+                else:
+                    m0, m1 = self.moves[j], self.moves[i]
+                    if m0.deposit and m1.deposit and m0.bead == m1.bead:
+                        edge = np.where(np.degrees(np.arccos(cos_)) > MAX_WELD_TURN_DEG * span, BANNED, edge)
                 tot = prev_cost[:, None] + edge
                 arg = np.argmin(tot, axis=0)
                 total = tot[arg, np.arange(len(idx))] + c
-                back.append(arg)
-                back_bad.append(edge[arg, np.arange(len(idx))] >= BANNED)
+                memo["back"][k] = arg
+                memo["bad"][k] = edge[arg, np.arange(len(idx))] >= BANNED  # its cheapest way in breaks a hard limit
+            memo["total"][k], memo["c"][k] = total, c
             prev_cost, prev_idx, prev_c = total, idx, c
-        path = np.empty(n_moves, dtype=np.int64)
-        k = int(np.argmin(prev_cost))
+        no_pose_pos = set(memo["no_pose"])
+        last = memo["total"][m - 1]
+        path = np.empty(m, dtype=np.int64)
+        kk = int(np.argmin(last))
         # Moves whose poses pass but that no pair of poses joins (e.g. the torch would turn more
         # than MAX_WELD_TURN_DEG inside a bead, or a joint would jump): the search still goes on
         # through the least bad pair, and the move is reported like one without a pose.
         no_edge = set()
-        for i in range(n_moves - 1, -1, -1):
-            path[i] = bounds[i] + k
-            if back_bad[i][k] and i not in self.no_pose and i - 1 not in self.no_pose:
-                no_edge.add(i)
-            if i:
-                k = int(back[i][k])
-        self.no_edge = sorted(no_edge)
-        self.total_cost = float(prev_cost.min())
-        return path
+        for k in range(m - 1, -1, -1):
+            path[k] = allowed[k][kk]
+            if memo["bad"][k][kk] and k not in no_pose_pos and k - 1 not in no_pose_pos:
+                no_edge.add(int(seq[k]))
+            if k:
+                kk = int(memo["back"][k][kk])
+        return path, float(last.min()), [int(seq[k]) for k in memo["no_pose"]], sorted(no_edge)
 
     def _edges_ok_cached(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray) -> np.ndarray:
-        """_edges_ok for the todo pairs of move i, remembered between search rounds (an edge's
-        answer depends only on its two poses; rounds only ban states)."""
-        ok, done = self._edge_cache.setdefault(i, (np.ones(todo.shape, dtype=bool), np.zeros(todo.shape, dtype=bool)))
+        """_edges_ok for the todo pairs of move i, remembered between search passes (an edge's
+        answer depends only on its two poses; passes only ban states, or change which states of
+        a move are looked at, which starts that move's memory afresh)."""
+        entry = self._edge_cache.get(i)
+        if entry is None or not (np.array_equal(entry[0], prev_idx) and np.array_equal(entry[1], idx)):
+            entry = (prev_idx, idx, np.ones(todo.shape, dtype=bool), np.zeros(todo.shape, dtype=bool))
+            self._edge_cache[i] = entry
+        _, _, ok, done = entry
         need = todo & ~done
         if need.any():
             ok[need] = self._edges_ok(i, prev_idx, idx, need)[need]
@@ -379,10 +558,11 @@ class _Optimiser:
                        reference_joints=tuple(float(x) for x in self.s_q[path[0]]))
 
     def run(self) -> tuple[Plan, rb.RobotCheck]:
-        self._candidates()
-        self._branch()
-        self._states()
-        self._feasibility()
+        prep = (self._candidates, self._branch, self._states, self._feasibility)
+        progress.phase("poses", "Preparing torch poses", len(prep))
+        for k, step in enumerate(prep):
+            progress.advance(k)
+            step()
         best = None
         rounds = 0
         for rounds in range(1, REPAIR_ROUNDS + 1):
