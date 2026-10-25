@@ -119,7 +119,9 @@ closed solids; a STEP of surfaces only is refused. An STL of several solids that
 is sliced as their union.
 
 **Example: the vase.** `vase.step` is saved Y-up, so it arrives lying on its side and the hint
-offers to stand it up (+Y up, turned 45°). Standing, it is 76,922 moves: about 6 s to read, 11 s to
+offers to stand it up (+Y up, turned 45°). Today the hint appears only after Soo has planned the
+robot for the part as it arrived: about 18 minutes for the lying vase (a known problem, see the
+roadmap). To skip that wait, set **up** to +Y in Parts & slicing as soon as the part appears. Standing, it is 76,922 moves: about 6 s to read, 11 s to
 slice, then about 5 minutes of robot planning, shown by the progress pill. Its foot flares out right
 at the table, so the torch leans the full 45° there; the planner finds turns of the torch that keep
 the forearm clear of the table, and the robot check passes with no errors (mock cell). Lying on its
