@@ -107,6 +107,16 @@ the slicer"). Its limits are example values until these are answered:
   `C_DIS`/`C_VEL` with `$ORI_TYPE`; any option package)? Soo writes exact-stop LINs today.
 - [ ] Contact-tip-to-work distance and the real nozzle diameter: the robot check models the nozzle as a
   13 mm capsule 17 mm above the wire tip, and a tilted nozzle's rim comes close to fresh metal.
+- [ ] **Changing the arm configuration between beads** (added 2026-10-25): Soo plans a whole program in one
+  configuration (S/T), since a LIN cannot change it. A PTP at a travel move could switch the wrist where a
+  part needs it (the lying 45° cone held A4 within 15° of its limit for whole layers). OK to add PTP
+  configuration changes to the KRL, and with what approach / retract height?
+- [ ] **Tilt near the table** (added 2026-10-25): the upright vase needed no limit (the planner finds turns
+  that keep the forearm clear), but the vase lying on its side leans 45° at table level over long stretches
+  and the forearm meets the table again and again (23 collisions). Should Soo cap the tilt within some height
+  of the table (and flag the overhang instead), or is "stand the part up" (Suggest orientation) enough?
+- [ ] Orientation speed (`$VEL.ORI1/2`, section 2) also decides whether a leaning torch on a small loop
+  (it turns a full turn about the vertical in a loop a few mm round) slows the weld travel down.
 
 ## 6. Tooling / licences (architecture decision)
 - [ ] Does the university / 4D Systems already hold licences for RoboDK, KUKA|prc (Association for Robots in Architecture membership), NX Robotics, or KUKA.Sim?

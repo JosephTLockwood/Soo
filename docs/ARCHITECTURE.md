@@ -27,8 +27,9 @@ Existing tools checked (not adopted as the generator, but worth knowing):
 
 ## Stack
 
-- **Python 3.11+**, pure standard library for the core (TOML config via `tomllib`). Easy for
-  students to read and extend; numpy/scipy are available later for kinematics checks.
+- **Python 3.11+**. The G-code, KRL and config core is plain Python (TOML via `tomllib`; tomlkit
+  writes config edits back with their comments). Geometry uses libraries: numpy, scipy, pyclipper,
+  trimesh, Shapely, cascadio (STEP).
 - **pytest** for tests. A golden-file test pins the exact KRL output.
 - **CLI now**. **App:** local desktop app, web front end + Python back end (decided
   2026-10-21). React + TypeScript + Vite + three.js front end; FastAPI back end on
@@ -49,7 +50,8 @@ dev tools that build packs.)
 ```
 (optional) part model: STEP / STL
   └─ slicer.py     mesh (STEP via cascadio/OpenCASCADE in a child process) → planar sections →
-                   beads (perimeters, zig-zag infill, centre-line beads for thin walls) →
+                   beads (perimeters, zig-zag infill, centre-line beads for thin walls, one
+                   short bead for a feature narrower than the bead) →
                    G-code with M100/M101 per bead, plus diagnostics per layer
 G-code text
   └─ gcode.py      lexer: text → blocks of words (strict; bad syntax is an error)
@@ -127,9 +129,31 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   being how far the bead centre lies outward of the support's edge (under 10 % of the bead width is
   noise, 0). A bead with no overlap below that touches an earlier bead of its layer grows sideways:
   90 deg. One that touches nothing: SLICE_NO_SUPPORT.
-- **Tilt**: towards the outward direction by min(alpha, max tilt); past the flat limit at least into the
-  horizontal posture (31 deg). Smoothed over ±one bead width along the bead, never below what a point
-  needs; then lead/lag about the travel. Points are written where the axis turned 1.5 deg.
+- **Tilt** (2026-10-24): the torch stays vertical up to the `[deposition]` flat limit (it welds that
+  overhang as it is); past it, it tilts by min(alpha, max tilt), at least into the horizontal posture
+  (31 deg). A wall bead leans **across its path** towards the open side (`_side_directions`: the
+  path's tangent smoothed over ±w turns only as much as the part does; the nearest point of the
+  jagged support edge jumped from point to point). **Infill stays vertical** (welded onto the layer
+  below; its overhang is still measured and flagged). Smoothed over ±one bead width along the bead,
+  never below what a point needs; then lead/lag about the travel. Points are written where the axis
+  turned 5 deg (keeps the interpolated axis within 0.2 deg on a 15-45 deg wall; the robot check
+  samples every 5 deg too).
+- **Loop direction** (2026-10-25): every other *tilted* closed loop runs the other way (counted across
+  layers). A torch leaning outward round a loop turns once about the vertical per lap; laps all one
+  way wind A6 up a turn per loop. Loops the torch welds vertical keep their direction, so a
+  straight-walled part's G-code does not change when tilt is switched on. Before, every closed loop
+  alternated, and two tilted loops in a row could run the same way when a vertical loop sat between
+  them (the lying 45 deg cone: 3 robot errors -> 0, the torus 1 -> 0).
+- **Features narrower than the bead** (2026-10-25): an island no loop, strip or infill fits in (a pin,
+  a strut) gets one short bead through its centre along its long axis, area / bead width long (its
+  volume: a 6 mm pillar with a 6 mm bead, 4.7 mm), torch vertical, SLICE_DOT (info). Not a dwell
+  with the arc on: that timing is not designed. Slivers under 0.25 w² are left out as before.
+- **Tiny loops** (2026-10-25, measured, no rule added): a leaning torch on a loop a few mm round
+  precesses a full turn in that loop. On the test corpus (15 generated shapes, 6 open test models,
+  the reference parts) no robot error fell on a tilted loop shorter than 57 mm (3 bead-width
+  circles), down to 7.6 mm loops with 360 deg of precession; only the lying vase had some, among its
+  other errors (below). What the controller's orientation speed `$VEL.ORI1/2` does to the travel
+  speed there is unknown (docs/QUESTIONS.md).
 - **Weld position** from the final tilt: flat < 30 deg, horizontal ≤ 100, overhead beyond; vertical-up
   when the travel climbs over 45 deg (never with planar layers). Classification boundaries, not machine
   values. Every bead whose alpha exceeds its position's limit is a SLICE_BEAD_OVERHANG warning at its
@@ -143,6 +167,10 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   are verified.
 - Mesh pieces: a closed shell inside an odd number of other shells is a cavity and keeps facing the void
   (before, every shell was turned outward, which filled a hollow part's cavity).
+- **Bodies that touch** (2026-10-25): an STL of several solids sharing faces or edges has mesh edges
+  with several cut segments. `section()` keeps them all; every body's cut is closed, so any chaining
+  gives the same winding number and the non-zero union is the union of the bodies. Before, those
+  chains broke and the whole section was dropped.
 
 ## Robot check (v1.1)
 
@@ -306,8 +334,10 @@ of the bare robot check) chooses it per move by dynamic programming over the who
   whose midpoint does not lead to the state's A4/A6 representation is not taken.
 - **Cost**: |A5| under 30 deg, joints within 10 deg of a limit, joint motion and estimated joint
   speed over `max_speed_deg_s`, and a little for leaving the configured turn.
-- **Then the full check** (every 5 mm). Poses it fails are banned and the search runs again (up to 3
-  rounds); the best round is kept. A move where no turn passes is `ROBOT_POSE_INFEASIBLE` at its
+- **Then the full check** (every 5 mm). Poses it fails are banned and the search runs again (up to 16
+  rounds, measured on the test corpus of the slicer tilt section: 8 -> 16 rounds took the corpus from 11 to 5 errors; a
+  "stop when the errors repeat" rule was rejected, the sphere repeats one error for 4 rounds and
+  then reaches 0); the best round is kept. A move where no turn passes is `ROBOT_POSE_INFEASIBLE` at its
   line (an error: export blocked); its least-bad pose is still drawn and checked, so the check's
   own errors show what goes wrong. Nothing is dropped, and the tool axis is never bent. So is a move
   whose poses pass but that no pair of poses joins to the move before (the torch would turn more
@@ -327,6 +357,24 @@ of the bare robot check) chooses it per move by dynamic programming over the who
 - **Report** (`RobotView.optimiser`, `report.robot.optimiser`, report.md): moves changed from the
   configured turn, min |A5| against the configured turn's, the tightest joint, the largest turn
   between neighbours, joint speed accepted, and every move without a pose.
+- **Long programs** (over 3000 free moves): a coarse pass over key moves (every 25 mm of bead or 10
+  deg of axis turn), every turn, then the full search within one turn step of its answer. A move the
+  check fails on opens that window to every turn over its key interval; a stretch that fails again
+  opens twice as far (1, 2, 4 ... intervals). The upright vase's layer 2 needed it: the turn has to
+  leave the coarse answer several moves before the table blocks it (2 errors -> 0).
+- **Repair passes reuse the last pass** (2026-10-25): the dynamic programme redoes a stretch only
+  from a changed move until its totals equal the old ones plus a constant for every state, then keeps
+  the old pass up to the next change. Totals are kept relative to each move's cheapest state (the
+  vase's least-bad paths carry 1e9-1e10 totals where rounding decided near-ties differently).
+  Identical paths (tested); vase analysis 386 s -> 302 s.
+- **One arm configuration per program** (`Plan.branch`): KRL cannot change it inside a LIN. A part
+  that needs the other wrist configuration for some beads (the lying 45 deg cone holds A4 near -150
+  deg in its branch) can only get it from a PTP at a travel move: not done (docs/QUESTIONS.md).
+- **Known hard case: the vase lying on its side** (2026-10-25): 39 errors. Its first layers lean 45 deg
+  at table level over long stretches (the forearm meets the table: 23 collisions), and 95 moves cannot be
+  joined to the one before without A6 jumping a turn (winding over its many leaning loops). The full
+  search does no better than the two-level one there (a 5,700-move stretch: 19 vs 14 errors), so it is
+  the part's orientation, not the search; Suggest orientation stands it up (0 errors).
 - Not done: a cone around the requested axis (allowed deviation of the tool axis). That changes
   what is deposited, so it needs a weld-procedure value first (`docs/ROADMAP.md`).
 

@@ -28,7 +28,7 @@ overrides it.
 
 | Area | What it is |
 |---|---|
-| **Top bar** | Open (G-code, or a STEP / STL part to slice), open/save the cell config, Export. The orange **MOCK · UNVERIFIED** label is always there on purpose. |
+| **Top bar** | Open (G-code, or a STEP / STL part to slice), open/save the cell config, Export. The orange **MOCK · UNVERIFIED** label is always there on purpose. While Soo works, a **progress pill** shows what it is doing (reading, slicing, planning, choosing torch poses, robot check), how far it is when that is counted, and for how long; hover it for details. You can keep looking around meanwhile. |
 | **Left: Parts & slicing** | Only when the program was sliced from parts: each part's placement, and the bead and layer settings (see "Start from a part"). |
 | **Left: Cell config** | Every machine value Soo uses, each with a status (see below). |
 | **Centre: 3D view** | The path. **Orange** = welding, **blue** = travel, **dashed grey** = rapid. Green/red dots = arc on/off. Drag to rotate, right-drag to pan, wheel to zoom; Iso / Top / Front / Fit, Persp / Ortho. The layer slider shows the part up to a layer, or one layer alone. |
@@ -58,7 +58,12 @@ program to try a part:
 1. **Drag a `.step`, `.stp` or `.stl` file onto the window** (or Open…). Soo cuts it into flat
    layers one bead high and writes one bead per perimeter loop, plus zig-zag infill inside.
    Each bead gets its own weld on (M100) and off (M101). The result is ordinary G-code: the
-   same checks, 3D view and KRL export as a file from NX.
+   same checks, 3D view and KRL export as a file from NX. While the part is read and sliced, a
+   laker locks up through the Soo Locks; once slicing is done the top bar's progress pill takes
+   over for the robot planning, which can take minutes on a big part.
+   **Orientation hint:** right after loading, Soo runs Suggest orientation (below). If another up
+   axis or turn ranks first (less overhang, or it fits the work volume), a note offers it with the
+   numbers and an **Apply** button. CAD files are often saved Y-up, so a part may arrive lying down.
 2. **Drop another part while one is loaded:** the window splits in two. Drop on the left,
    **Add to plate**, to slice it together with what's there (placed beside it, every layer
    visits every part). Drop on the right, **Replace**, to start over with only the new file.
@@ -84,8 +89,11 @@ program to try a part:
    With flat layers a turn never changes an overhang: it only decides the fit. Nothing changes
    until you apply a row.
    **Tilt the torch into overhangs** (on by default) uses the config's **Torch angles and overhang**
-   section (`[deposition]`): where the model leans out beyond the layer below, the torch tilts towards
-   the overhang, up to the allowed tilt, smoothly along the bead, plus the lead/lag angle. A roof or
+   section (`[deposition]`): where the model leans out beyond the layer below by more than the flat
+   position's limit, a wall bead's torch leans out across the bead's path, towards the open side, up to
+   the allowed tilt, smoothly along the bead, plus the lead/lag angle. Infill stays vertical (it is
+   welded onto the layer below). Leaning loops alternate direction layer by layer, so the robot's
+   wrist does not wind up. A roof or
    bridge over open space is closed with rings from its edge inward, each welded onto the side of the
    one before. Every bead steeper than the limit for its weld position is listed under Problems
    (*beyond the [deposition] limit … needs support, another build direction or a positioner*), and so is
@@ -98,6 +106,8 @@ program to try a part:
    - *not covered by any bead*: features smaller or thinner than the bead, or gaps;
    - *thinner than the bead … one bead on its centre line*: thin walls are still welded,
      but the bead is wider than the model there;
+   - *too small for any bead pattern … one short bead each* (info): a pin or strut narrower than
+     the bead all round gets one short bead through its centre, as long as deposits its volume;
    - *the mesh is not closed*: an STL with holes; sections there may be incomplete.
 
 The bead settings are **example values, not a qualified weld procedure**. A sliced program's
@@ -105,7 +115,16 @@ export also writes the G-code (`<name>_source.gcode`) next to the KRL, and the r
 parts and settings it was made from.
 
 STEP files carry their unit and are read in mm. STL has no unit and is read as mm. Soo slices
-closed solids; a STEP of surfaces only is refused.
+closed solids; a STEP of surfaces only is refused. An STL of several solids that touch or overlap
+is sliced as their union.
+
+**Example: the vase.** `vase.step` is saved Y-up, so it arrives lying on its side and the hint
+offers to stand it up (+Y up, turned 45°). Standing, it is 76,922 moves: about 6 s to read, 11 s to
+slice, then about 5 minutes of robot planning, shown by the progress pill. Its foot flares out right
+at the table, so the torch leans the full 45° there; the planner finds turns of the torch that keep
+the forearm clear of the table, and the robot check passes with no errors (mock cell). Lying on its
+side, it has far more leaning loops and the planner cannot avoid every problem: Problems lists them
+by line. Standing it up is the better choice, as the hint said.
 
 ## Cell config and the three statuses
 

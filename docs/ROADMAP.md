@@ -1,6 +1,6 @@
 # Soo roadmap: what's left
 
-Status as of 2026-10-24. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
+Status as of 2026-10-25. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
 
 ## 1. Software I can finish now
 
@@ -63,6 +63,21 @@ Status as of 2026-10-24. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
   forearm is two capsules that hold the CAD's forearm solids, not one 275 mm capsule about twice the tube;
   (3) mock `clearance_mm` 2 -> 1 (a nozzle passing a few mm from the last bead is normal welding);
   (4) the pose search gets 8 repair rounds instead of 3 (the Benchy needs about 5).
+  What changed on 2026-10-25 (each measured on a test corpus: 15 generated shapes aimed at known failure
+  mechanisms, 6 open test models (Stanford bunny, armadillo, teapot, Spot, fandisk, rocker arm), the anchor,
+  Benchy and the vase upright and lying; mock cell, Suggest orientation's choice):
+  (1) the upright vase's last 2 errors (forearm vs table at layer 2) came from the two-level search's window,
+  not from a missing pose: a failed stretch now searches every turn (2 -> 0; no tilt limit or starter layers
+  needed); (2) repair passes reuse the last pass where nothing changed, same path (vase 386 s -> 302 s);
+  (3) 16 repair rounds (corpus 11 -> 5 errors); (4) bodies that touch in one STL are sliced as their union
+  (a bridge was not sliced at all); (5) a feature narrower than the bead gets one short bead (6 mm pillars
+  were dropped); (6) only tilted loops alternate direction (lying cone 3 -> 0, torus 1 -> 0).
+  Result: the anchor, Benchy, the upright vase and 20 of the 21 corpus parts plan with 0 robot errors; the
+  Stanford bunny has 1. The vase lying on its side does not (39 errors: 45° lean at table level over long
+  stretches, and A6 winding across many leaning loops); Suggest orientation stands it up.
+- ⬜ **Arm configuration change at travel moves** (to decide): one configuration (S/T) per program today, as a
+  LIN cannot change it. A PTP at a travel move could switch the wrist where a part needs it (the lying 45°
+  cone held A4 near its limit). Changes the KRL output.
 - ⬜ **Pose search: turning far on a short hop.** Between layers the search may turn the bent torch ~165°
   about the wire during a 20 mm travel hop, which swings the forearm; a midpoint cell test alone made other
   parts worse. Needs a rule that keeps hops near the part from turning far, or tests along the whole hop.
