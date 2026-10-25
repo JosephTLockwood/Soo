@@ -285,3 +285,18 @@ def test_a_failed_stretch_of_a_long_program_searches_every_turn(cfg, monkeypatch
     monkeypatch.setattr(poses, "COARSE_ABOVE_MOVES", 100)  # the same program as a long one
     windowed = analyze(text, cfg, name="vase.gcode")["robot"]
     assert not [i for i in windowed["issues"] if i["severity"] == "error"]
+
+
+def test_a_resumed_search_finds_the_path_a_full_pass_finds(cfg, monkeypatch):
+    """Repair passes reuse the previous pass wherever its totals are the old ones plus a constant
+    (_dp). That must not change a single choice: the vase's first layers, searched as a long program
+    over several repair rounds, give the same turns with the reuse switched off."""
+    text = (ROOT / "tests" / "data" / "vase_layers_1-3.gcode").read_text(encoding="utf-8")
+    monkeypatch.setattr(poses, "COARSE_ABOVE_MOVES", 100)
+    toolpath = build_toolpath_for(text, cfg)
+    planned = plan(toolpath, cfg)
+    reused, check = poses._Optimiser(toolpath, planned, cfg).run()
+    assert check.view["optimiser"]["rounds"] > 1  # the reuse was exercised
+    monkeypatch.setattr(poses, "SAME_COST_REL", -1.0)  # never "the same": every pass from its first change on
+    full, _ = poses._Optimiser(toolpath, planned, cfg).run()
+    assert [p.turn_deg for p in reused.moves] == [p.turn_deg for p in full.moves]

@@ -53,6 +53,12 @@ MAX_WELD_TURN_DEG = 35.0  # the torch may turn this much between two welding mov
 MIDPOINT_ABOVE_DEG = 10.0  # pairs of poses further apart than this are checked half way along the move
 MAX_JOINT_STEP_DEG = 180.0  # between neighbouring moves; beyond it the turn direction is ambiguous
 BANNED = 1e9  # cost of a state that fails a hard limit
+# _dp: a move's totals in two passes count as the same within this share of the total. Totals are
+# relative to the move's cheapest state, so a usable state's total is a cost difference between turns
+# (well under 1e4): 1e-12 of it is under 1e-8, while the smallest real difference the search sees,
+# 0.01 deg of joint motion, costs W_MOTION x 0.01 / max_speed_deg_s (a few hundred deg/s) ~ 3e-5.
+# Float rounding of one step is a few ulp (2.2e-16) of the total, far under 1e-12.
+SAME_COST_REL = 1e-12
 NO_POSE = 1e6  # node cost when no state of a move is feasible (the search must still go on)
 REPAIR_ROUNDS = 8  # each round bans the poses the full check failed on; the Benchy needs about 5
 AS_BUILT_SPREAD = 2  # a chosen pose that hits the part: test every candidate this many moves either side too
@@ -431,41 +437,54 @@ class _Optimiser:
         those no pair of poses joins to the one before.
 
         memo_name: where to keep the forward pass between calls. A later pass (rounds only ban
-        states) redoes it only from the first position whose costs or allowed states changed; the
-        path is the one a pass from scratch finds."""
+        states, or open a window) redoes it only where it can differ: from each position whose
+        costs or allowed states changed, until the new totals are the old ones plus one constant
+        for every state. From there on every choice is the old one (each step adds the same costs
+        to both and takes the minimum), so the old pass is kept, shifted by that constant, up to the
+        next changed position. The path is the one a pass from scratch finds.
+
+        Totals are kept relative to each position's cheapest state (its offset in memo["off"]): a
+        program whose least bad path breaks a hard limit carries BANNED-sized totals, where float
+        rounding (2e-7 at 1e9) would otherwise decide near-ties differently from pass to pass."""
         m = len(seq)
         memo = getattr(self, memo_name, None) if memo_name else None
-        start = 0
-        if memo is not None:
-            changed = np.flatnonzero(node != memo["node"])
-            start = int(np.searchsorted(seq, self.s_move[changed[0]])) if changed.size else m
-            for k in range(start):
-                if not np.array_equal(allowed[k], memo["allowed"][k]):
-                    start = k
-                    break
-        if start == 0 or memo is None:
-            memo = {"total": [None] * m, "c": [None] * m, "back": [None] * m, "bad": [None] * m, "no_pose": []}
-            start = 0
+        if memo is not None and len(memo["total"]) == m and np.array_equal(memo["seq"], seq):
+            dirty = np.zeros(m, dtype=bool)
+            moved = np.unique(self.s_move[np.flatnonzero(node != memo["node"])])
+            dirty[np.flatnonzero(np.isin(seq, moved))] = True
+            old_allowed = memo["allowed"]
+            for k in range(m):
+                if not dirty[k] and allowed[k] is not old_allowed[k] and not np.array_equal(allowed[k], old_allowed[k]):
+                    dirty[k] = True
+        else:
+            memo = {"seq": seq, "total": [None] * m, "c": [None] * m, "back": [None] * m, "bad": [None] * m,
+                    "no_pose": np.zeros(m, dtype=bool), "off": np.zeros(m)}
+            dirty = np.ones(m, dtype=bool)
+        fresh = memo["total"][0] is None  # nothing to fall back on
         memo["node"], memo["allowed"] = node, allowed
-        memo["no_pose"] = [k for k in memo["no_pose"] if k < start]
         if memo_name:
             setattr(self, memo_name, memo)
+        dirty_at = np.flatnonzero(dirty)
+        start = int(dirty_at[0]) if dirty_at.size else m
         vmax = np.array(self.m.max_speed_deg_s) if self.m.max_speed_deg_s else None
         lengths = np.linalg.norm(self.ends_work - self.starts_work, axis=1)
         vel = np.array([p.vel_m_s * 1000.0 for p in self.plan.moves])
         cum_len = np.cumsum(lengths)
         cum_time = np.cumsum(lengths / np.maximum(vel, 1e-9))
         prev_cost = prev_idx = prev_c = None
+        prev_off = 0.0
         if 0 < start <= m:
             prev_cost, prev_c, prev_idx = memo["total"][start - 1], memo["c"][start - 1], allowed[start - 1]
-        for k in range(start, m):
+            prev_off = float(memo["off"][start - 1])
+        k = start
+        while k < m:
             if not k % 256:
                 progress.advance(k)
             i = int(seq[k])
             idx = allowed[k]
             c = node[idx].copy()
-            if (c >= BANNED).all():
-                memo["no_pose"].append(k)
+            memo["no_pose"][k] = (c >= BANNED).all()
+            if memo["no_pose"][k]:
                 c = np.minimum(c, NO_POSE + (c - BANNED).clip(0, 1e5))  # least bad: the check reports it
             if prev_cost is None:
                 total = c
@@ -508,9 +527,25 @@ class _Optimiser:
                 total = tot[arg, np.arange(len(idx))] + c
                 memo["back"][k] = arg
                 memo["bad"][k] = edge[arg, np.arange(len(idx))] >= BANNED  # its cheapest way in breaks a hard limit
-            memo["total"][k], memo["c"][k] = total, c
+            low = float(total.min())
+            total = total - low
+            old, old_off = memo["total"][k], float(memo["off"][k])
+            prev_off += low
+            memo["total"][k], memo["c"][k], memo["off"][k] = total, c, prev_off
             prev_cost, prev_idx, prev_c = total, idx, c
-        no_pose_pos = set(memo["no_pose"])
+            k += 1
+            if dirty[k - 1] or fresh or old is None:
+                continue
+            if np.all(np.abs(total - old) <= SAME_COST_REL * np.maximum(1.0, np.abs(total))):
+                # the old pass from here on, its offsets shifted, up to the next changed position
+                nxt = int(np.searchsorted(dirty_at, k))
+                stop = int(dirty_at[nxt]) if nxt < dirty_at.size else m
+                memo["off"][k:stop] += prev_off - old_off
+                k = stop
+                if k < m:
+                    prev_cost, prev_c, prev_idx = memo["total"][k - 1], memo["c"][k - 1], allowed[k - 1]
+                    prev_off = float(memo["off"][k - 1])
+        no_pose_pos = set(np.flatnonzero(memo["no_pose"]).tolist())
         last = memo["total"][m - 1]
         path = np.empty(m, dtype=np.int64)
         kk = int(np.argmin(last))
@@ -524,7 +559,7 @@ class _Optimiser:
                 no_edge.add(int(seq[k]))
             if k:
                 kk = int(memo["back"][k][kk])
-        return path, float(last.min()), [int(seq[k]) for k in memo["no_pose"]], sorted(no_edge)
+        return path, float(last.min() + memo["off"][m - 1]), [int(seq[k]) for k in sorted(no_pose_pos)], sorted(no_edge)
 
     def _edges_ok_cached(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray) -> np.ndarray:
         """_edges_ok for the todo pairs of move i, remembered between search passes (an edge's
