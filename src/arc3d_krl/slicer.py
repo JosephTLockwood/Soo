@@ -786,7 +786,11 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
 # --- torch orientation: tilt into overhangs ([deposition]) -----------------------------------
 
 ORIENT_SAMPLE_MM = 2.0  # bead points are evaluated this far apart
-ORIENT_KEEP_DEG = 1.5  # a resampled point is written when the tool axis turned this much since the last one
+# A resampled point is written when the tool axis turned this much since the last one. Between
+# written points the controller interpolates the orientation; on a wall tilted 15-45 deg, 5 deg
+# apart keeps it within 0.2 deg of the intended axis (1.5 deg: 0.02). The robot check samples the
+# orientation every 5 deg too (robot.ORI_SAMPLE_DEG).
+ORIENT_KEEP_DEG = 5.0
 TILT_MIN_DEG = 0.5  # a bead tilted less than this everywhere (and no lead/lag) keeps the vertical torch
 # A cantilever up to this fraction of the bead width is placement noise (sections simplified a little
 # differently from layer to layer, chords of curves), not an overhang.
@@ -917,14 +921,41 @@ _MEASURE_ONLY = _Measure()
 
 
 def _target_tilt(alpha: np.ndarray, dep) -> np.ndarray:
-    """Torch tilt (deg) aimed for at overhang alpha: along the growth direction, at most
-    max_tilt_deg. Past the flat position's limit the torch goes at least into the horizontal
-    posture (FLAT_BELOW_DEG + 1, if max_tilt allows), so the horizontal limit applies; tilting a
-    degree or two less would leave the bead in the flat position, judged by the flat limit."""
+    """Torch tilt (deg) aimed for at overhang alpha. The vertical torch first: up to the flat
+    position's limit it welds the overhang as it is (gravity-aligned GMAW manages about 25 deg on a
+    KR6 cell, Penney & Hamel, SFF 2019), so it stays vertical. Past that limit it tilts along the
+    growth direction, at most max_tilt_deg, and at least into the horizontal posture
+    (FLAT_BELOW_DEG + 1, if max_tilt allows), so the horizontal limit applies; tilting a degree or
+    two less would leave the bead in the flat position, judged by the flat limit."""
     lim = dep.overhang_limit_deg
-    tilt = np.minimum(alpha, dep.max_tilt_deg)
-    past_flat = (alpha > lim["flat"]) & (tilt < FLAT_BELOW_DEG + 1.0)
-    return np.where(past_flat, min(FLAT_BELOW_DEG + 1.0, dep.max_tilt_deg), tilt)
+    past_flat = alpha > lim["flat"]
+    tilt = np.where(past_flat, np.minimum(alpha, dep.max_tilt_deg), 0.0)
+    return np.where(past_flat & (tilt < FLAT_BELOW_DEG + 1.0), min(FLAT_BELOW_DEG + 1.0, dep.max_tilt_deg), tilt)
+
+
+def _side_directions(pts: np.ndarray, out_dir: np.ndarray, closed: bool, w: float) -> np.ndarray:
+    """The direction a wall bead leans out over its overhang: across the bead's path (its tangent
+    smoothed over +-w along the bead), on the side the nearest-edge directions `out_dir` point to
+    taken over the whole bead. The nearest point of the jagged support edge jumps from point to
+    point; the path turns only as much as the part does (a circle of radius r: 1/r rad per mm).
+    Zero where out_dir is zero (nothing overhangs there); out_dir where the path has no direction."""
+    seg = np.diff(pts, axis=0)
+    if not len(seg) or not np.abs(out_dir).any():
+        return out_dir
+    unit = seg / np.maximum(np.hypot(seg[:, 0], seg[:, 1]), 1e-12)[:, None]
+    tang = np.zeros_like(pts)
+    tang[:-1] += unit
+    tang[1:] += unit
+    if closed:  # the first and last point are the same: both see the segments on either side
+        tang[0] += unit[-1]
+        tang[-1] += unit[0]
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(seg[:, 0], seg[:, 1]))])
+    tang = _smooth(tang, s, w, closed)
+    size = np.hypot(tang[:, 0], tang[:, 1])
+    perp = np.column_stack([-tang[:, 1], tang[:, 0]]) / np.maximum(size, 1e-12)[:, None]
+    side = 1.0 if (perp * out_dir).sum() >= 0 else -1.0
+    has = np.abs(out_dir).sum(axis=1) > 0
+    return np.where((has & (size > 1e-6))[:, None], side * perp, out_dir)
 
 
 def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int, st: SliceSettings, dep,
@@ -938,27 +969,30 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
     far the bead centre lies outward of the support's edge (0 on a vertical wall); 90 deg when
     the bead only touches the side of an earlier bead of this layer; NaN when it touches
     nothing. Only points whose bead reaches into `zone` (_overhang_zone; None on the first
-    layer) can overhang at all. The torch tilts towards the outward direction by min(alpha, max_tilt_deg),
-    smoothed along the bead over +-one bead width; lead/lag then turns it along the travel.
+    layer) can overhang at all. A wall bead's torch tilts across its path towards the open side
+    (_side_directions) by min(alpha, max_tilt_deg), smoothed along the bead over +-one bead width; an infill bead's stays
+    vertical (it is measured and flagged all the same); lead/lag then turns it along the travel.
     Tilting does not remove gravity: alpha is checked against the limit of the weld position
     the torch ends up in."""
     w, h = st.bead_width_mm, st.layer_height_mm
     max_tilt, lead = dep.max_tilt_deg, math.radians(dep.lead_lag_deg)
-    ba, bb = _edges(below)
-    za, zb = _edges(zone) if zone else (None, None)
+    below_edges = _edges(below)
+    zone_edges = _edges(zone) if zone else None
     side_paths: list = []
     for bead in beads:
-        pts, vertex = _resample(bead.pts, ORIENT_SAMPLE_MM)
+        # The bead's path simplified as the G-code of a vertical-torch bead is (offsets leave points
+        # hundredths of a mm apart); the tilt then adds points where the tool axis turns.
+        pts, vertex = _resample(_simplify(bead.pts, SIMPLIFY_MM), ORIENT_SAMPLE_MM)
         n = len(pts)
         alpha = np.zeros(n)
         out_dir = np.zeros((n, 2))
-        if za is not None and len(za):
-            dz, _ = _signed_distance(pts, za, zb)
+        if zone_edges is not None:
+            dz, _ = _signed_distance(pts, zone_edges)
             reaches = dz < w / 2  # the bead's footprint reaches into the model's overhang
         else:
             reaches = np.zeros(n, dtype=bool)
         if reaches.any():
-            d, near = _signed_distance(pts, ba, bb)
+            d, near = _signed_distance(pts, below_edges)
             cant = d + w / 2
             cant = np.where(cant > CANT_TOLERANCE * w, cant, 0.0)
             off = pts - near
@@ -969,14 +1003,20 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
             if hanging.any():
                 alpha[hanging] = np.nan
                 if side_paths:
-                    sa, sb = _edges(_bool(side_paths, None, pyclipper.CT_UNION))
-                    ds, ns = _signed_distance(pts[hanging], sa, sb)
+                    ds, ns = _signed_distance(pts[hanging], _edges(_bool(side_paths, None, pyclipper.CT_UNION)))
                     touch = ds < w / 2
                     idx = np.flatnonzero(hanging)[touch]
                     alpha[idx] = 90.0
                     so = pts[idx] - ns[touch]
                     out_dir[idx] = so / np.maximum(np.hypot(so[:, 0], so[:, 1]), 1e-9)[:, None]
+            out_dir = _side_directions(pts, out_dir, bead.closed, w)
         target = np.radians(_target_tilt(np.nan_to_num(alpha, nan=90.0), dep))
+        if bead.kind == "infill":
+            # Infill rows are welded onto the layer below; only walls (perimeters, thin walls, the
+            # rings that close a roof) lean out over open space. Tilting a row towards its nearest
+            # edge swung the torch round within millimetres. The overhang is still measured and
+            # judged against the vertical torch's limit (_flag).
+            target = np.zeros(n)
         axes = np.column_stack([np.sin(target)[:, None] * out_dir, np.cos(target)])
         seg = np.diff(pts, axis=0)
         s = np.concatenate([[0.0], np.cumsum(np.hypot(seg[:, 0], seg[:, 1]))])

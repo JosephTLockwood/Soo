@@ -13,7 +13,7 @@ from arc3d_krl.config import Deposition, Status, load_config
 from arc3d_krl.toolpath import build_toolpath
 
 from conftest import MARKERS, MOCK_CONFIG, ROOT
-from test_slicer import box_tris, stl_binary
+from test_slicer import box_tris, stl_binary, tube_tris
 
 PARTS = ROOT / "examples" / "parts"
 # The mock [deposition]: max tilt 45, no lead/lag, overhang flat 20 / horizontal 50 / vertical-up 30 / overhead 0
@@ -210,3 +210,76 @@ def test_overhang_is_measured_without_deposition_too():
     r = slicer.run(plate, None)
     assert r.overhang["lines"] and max(a for a in r.overhang["alpha_deg"] if a is not None) == pytest.approx(45, abs=1.5)
     assert set(r.overhang["limit_deg"]) == {None}  # no limits without [deposition]
+
+
+def _signed_area(pts):
+    x, y = pts[:, 0], pts[:, 1]
+    return 0.5 * float((x * np.roll(y, -1) - np.roll(x, -1) * y).sum())
+
+
+def test_loops_alternate_direction_when_the_torch_tilts():
+    """A torch tilted outward all round a loop turns once about the vertical per lap: laps all one
+    way wind the wrist up a turn per loop. With the torch tilting, closed loops go back and forth
+    (each keeps its start); with the vertical torch they all stay counter-clockwise."""
+    cone = stl_binary(tube_tris(20, 15, 40, n=96, r_out_top=20 + 40 * math.tan(math.radians(30)),
+                                r_in_top=15 + 40 * math.tan(math.radians(30))))
+    _, layers, _, stats = slice_file(cone)
+    assert stats["tilted_beads"]
+    loops = [b for L in layers for b in L.beads if b.closed]
+    signs = [np.sign(_signed_area(b.pts)) for b in loops]
+    assert all(a == -b for a, b in zip(signs, signs[1:]))
+    _, flat, _, _ = slice_file(cone, deposition=None)
+    assert all(_signed_area(b.pts) > 0 for L in flat for b in L.beads if b.closed)
+
+
+def test_tilted_cone_does_not_wind_the_wrist_up():
+    """The 30 deg cone with the mock cell: no move without a workable pose and no A4/A6 run past its
+    limits (before loops alternated, A6 ran out after two layers)."""
+    from arc3d_krl.analysis import analyze
+
+    cfg = load_config(MOCK_CONFIG)
+    cone = stl_binary(tube_tris(20, 15, 40, n=96, r_out_top=20 + 40 * math.tan(math.radians(30)),
+                                r_in_top=15 + 40 * math.tan(math.radians(30))))
+    plate, _, _, _ = slice_file(cone)
+    v = analyze(slicer.run(plate, cfg.deposition()).text, cfg, None, "cone.gcode", None)
+    codes_ = {d["code"] for d in v["diagnostics"] if d["severity"] == "error"}
+    assert not codes_ & {"ROBOT_POSE_INFEASIBLE", "ROBOT_JOINT_LIMIT"}
+
+
+@pytest.mark.parametrize("lead", [0.0, 10.0])
+def test_only_walls_tilt_infill_stays_vertical(lead):
+    """Infill rows are welded onto the layer below: they keep the vertical torch (only lead/lag
+    leans them along the travel), while the wall beads lean out over the overhang. The infill's
+    overhang is still measured."""
+    # a solid square cup, 20 mm across at the bottom and 80 at the top, 12 high: a 68 deg overhang,
+    # wider per layer than the perimeter, so the infill reaches out over it too
+    c = np.array([[x * w / 2, y * w / 2, z] for z, w in ((0.0, 20.0), (12.0, 80.0)) for y in (-1, 1) for x in (-1, 1)])
+    quads = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    cup = stl_binary([t for a, b, cc, d in quads for t in ((c[a], c[b], c[cc]), (c[a], c[cc], c[d]))])
+    _, layers, _, _ = slice_file(cup, dep(lead_lag_deg=lead), infill=True)
+    infill = [b for L in layers for b in L.beads if b.kind == "infill"]
+    walls = [b for L in layers for b in L.beads if b.kind != "infill" and b.axes is not None]
+    assert infill and walls
+    assert any(np.nanmax(np.nan_to_num(b.alpha, nan=90.0)) > 10 for b in infill)  # the infill does overhang
+    assert max(tilt_of(b).max() for b in walls) > 30
+    for b in infill:
+        assert b.alpha is not None
+        if b.axes is not None:
+            assert tilt_of(b).max() <= lead + 0.5
+
+
+@pytest.mark.parametrize("flat_limit, tilts", [(40.0, False), (20.0, True)])
+def test_vertical_first_tilt_only_past_the_flat_limit(flat_limit, tilts):
+    """A cone shell flaring out at 35 deg (both walls). Up to the [deposition] flat limit the
+    vertical torch welds the overhang as it is; past it, the walls tilt."""
+    t = math.tan(math.radians(35.0))
+    cone = stl_binary(tube_tris(20, 15, 40, n=96, r_out_top=20 + 40 * t, r_in_top=15 + 40 * t))
+    limits = {**MOCK.overhang_limit_deg, "flat": flat_limit}
+    _, layers, _, stats = slice_file(cone, dep(overhang_limit_deg=limits))
+    alpha = np.concatenate([np.nan_to_num(b.alpha, nan=90.0) for L in layers[2:] for b in L.beads])
+    assert np.median(alpha) == pytest.approx(35.0, abs=1.0)  # the overhang is measured either way
+    max_tilt = max((tilt_of(b).max() for L in layers for b in L.beads if b.axes is not None), default=0.0)
+    if tilts:
+        assert stats["tilted_beads"] and max_tilt > flat_limit
+    else:
+        assert max_tilt < slicer.TILT_MIN_DEG + 1e-9 and not stats["tilted_beads"]
