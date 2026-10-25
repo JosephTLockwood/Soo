@@ -4,12 +4,12 @@
  "up": "-Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 0.6,
+ "slice_s": 0.8,
  "slice_flags": {
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 0.0,
- "analysis_s": 1.1,
+ "analysis_s": 1.5,
  "moves": 4205,
  "rounds": [
   0

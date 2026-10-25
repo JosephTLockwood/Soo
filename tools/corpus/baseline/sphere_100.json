@@ -4,7 +4,7 @@
  "up": "-Y",
  "turn": 0.0,
  "fits": true,
- "slice_s": 1.2,
+ "slice_s": 1.7,
  "slice_flags": {
   "SLICE_NO_SUPPORT": 3,
   "SLICE_BEAD_OVERHANG": 24,
@@ -12,7 +12,7 @@
   "SLICE_OPEN_SECTION": 2
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 54.7,
+ "analysis_s": 56.4,
  "moves": 6459,
  "rounds": [
   44,

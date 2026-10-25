@@ -50,7 +50,7 @@ COMFORT_A5_DEG = 30.0  # |A5| below this costs (the check's limits are far lower
 LIMIT_MARGIN_DEG = 10.0  # a joint closer than this to a limit costs
 W_A5, W_LIMIT, W_MOTION, W_SPEED, W_DEFAULT = 4.0, 2.0, 1.0, 20.0, 0.25
 MAX_WELD_TURN_DEG = 35.0  # the torch may turn this much between two welding moves of a bead, not more
-MIDPOINT_ABOVE_DEG = 10.0  # pairs of poses further apart than this are checked half way along the move
+MIDPOINT_ABOVE_DEG = 10.0  # pairs of poses further apart than this are followed along the move (_edge_grade)
 MAX_JOINT_STEP_DEG = 180.0  # between neighbouring moves; beyond it the turn direction is ambiguous
 BANNED = 1e9  # cost of a state that fails a hard limit
 # _dp: a move's totals in two passes count as the same within this share of the total. Totals are
@@ -279,6 +279,8 @@ class _Optimiser:
         self.c_ok = c_ok
         self.banned = np.zeros(len(self.s_cand), dtype=bool)
         self._edge_cache: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = {}
+        self._unfollowed: dict[int, set[tuple[int, int]]] = {}  # per move: pairs _follow_path failed
+        self._regraded: set[int] = set()  # moves whose edge grades _follow_path changed
         # The as-built test is the expensive one (every candidate against the part built so far):
         # it runs lazily, on the poses the search picks (_search_built). The configured turn of
         # every move is tested now, so the report's comparison with it stays exact.
@@ -318,8 +320,11 @@ class _Optimiser:
             path = self._search()
             chosen = self.s_cand[path]
             failed = self._test_built(chosen)
-            if not failed.size:
+            unfollowed = self._follow_path(path)
+            if not failed.size and not unfollowed:
                 return path
+            if not failed.size:
+                continue
             near = np.unique((self.c_move[failed][:, None] + np.arange(-AS_BUILT_SPREAD, AS_BUILT_SPREAD + 1)).ravel())
             self._test_built(np.flatnonzero(np.isin(self.c_move, near)))
 
@@ -439,7 +444,7 @@ class _Optimiser:
         """Dynamic programming over the moves `seq` (in order), move seq[k] choosing among the
         states allowed[k]. Neighbours in seq that are several moves apart (the coarse pass) count
         as one move spanning them: their lengths and times add up and the per-move limits scale with
-        the number of moves spanned; the half-way checks (_edges_ok) are left to the full search.
+        the number of moves spanned; the along-the-move checks (_edge_grade) are left to the full search.
         Returns the chosen state per position, the total cost, and the moves without a pose and
         those no pair of poses joins to the one before.
 
@@ -459,6 +464,7 @@ class _Optimiser:
             dirty = np.zeros(m, dtype=bool)
             moved = np.unique(self.s_move[np.flatnonzero(node != memo["node"])])
             dirty[np.flatnonzero(np.isin(seq, moved))] = True
+            dirty[np.flatnonzero(np.isin(seq, list(self._regraded - memo["regraded"])))] = True
             old_allowed = memo["allowed"]
             for k in range(m):
                 if not dirty[k] and allowed[k] is not old_allowed[k] and not np.array_equal(allowed[k], old_allowed[k]):
@@ -468,7 +474,7 @@ class _Optimiser:
                     "no_pose": np.zeros(m, dtype=bool), "off": np.zeros(m)}
             dirty = np.ones(m, dtype=bool)
         fresh = memo["total"][0] is None  # nothing to fall back on
-        memo["node"], memo["allowed"] = node, allowed
+        memo["node"], memo["allowed"], memo["regraded"] = node, allowed, set(self._regraded)
         if memo_name:
             setattr(self, memo_name, memo)
         dirty_at = np.flatnonzero(dirty)
@@ -519,12 +525,16 @@ class _Optimiser:
                 else:
                     edge = W_MOTION * dq.sum(axis=2) / 300.0
                 jump = (dq.max(axis=2) > MAX_JOINT_STEP_DEG * span) | (dq.max(axis=2) / samples[:, :, 0] > rb.JOINT_FLIP_DEG)
-                edge = np.where(jump, BANNED, edge)
+                edge = np.where(jump, 2.0 * BANNED, edge)  # the arm would not follow it as planned: grade 2
                 # prev_c / c: node costs after relaxing a move without any feasible state, so the
                 # edges into and out of the least bad pose are still checked for the turn count
                 open_ = (edge < BANNED) & (prev_c < BANNED)[:, None] & (c < BANNED)[None, :]
                 if span == 1:
-                    edge = np.where(open_ & ~self._edges_ok_cached(i, prev_idx, idx, open_), BANNED, edge)
+                    # a pair that only turns too far inside a bead (grade 1) is a lesser evil than one
+                    # the arm cannot follow as planned (grade 2): when every pair of a move breaks a
+                    # rule, the least bad one the search goes through is then one the arm can do
+                    grade = self._edge_grade_cached(i, prev_idx, idx, open_)
+                    edge = np.where(open_ & (grade == 2), 2.0 * BANNED, np.where(open_ & (grade > 0), BANNED, edge))
                 else:
                     m0, m1 = self.moves[j], self.moves[i]
                     if m0.deposit and m1.deposit and m0.bead == m1.bead:
@@ -568,55 +578,114 @@ class _Optimiser:
                 kk = int(memo["back"][k][kk])
         return path, float(last.min() + memo["off"][m - 1]), [int(seq[k]) for k in sorted(no_pose_pos)], sorted(no_edge)
 
-    def _edges_ok_cached(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray) -> np.ndarray:
-        """_edges_ok for the todo pairs of move i, remembered between search passes (an edge's
+    def _edge_grade_cached(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray) -> np.ndarray:
+        """_edge_grade for the todo pairs of move i, remembered between search passes (an edge's
         answer depends only on its two poses; passes only ban states, or change which states of
-        a move are looked at, which starts that move's memory afresh)."""
+        a move are looked at, which starts that move's memory afresh). Pairs _follow_path found
+        the arm does not follow stay grade 2 whatever the memory."""
         entry = self._edge_cache.get(i)
         if entry is None or not (np.array_equal(entry[0], prev_idx) and np.array_equal(entry[1], idx)):
-            entry = (prev_idx, idx, np.ones(todo.shape, dtype=bool), np.zeros(todo.shape, dtype=bool))
+            entry = (prev_idx, idx, np.zeros(todo.shape, dtype=np.int8), np.zeros(todo.shape, dtype=bool))
             self._edge_cache[i] = entry
-        _, _, ok, done = entry
+            for a, b in self._unfollowed.get(i, ()):
+                pa, pb = np.flatnonzero(prev_idx == a), np.flatnonzero(idx == b)
+                if pa.size and pb.size:
+                    entry[2][pa[0], pb[0]], entry[3][pa[0], pb[0]] = 2, True
+        _, _, grade, done = entry
         need = todo & ~done
         if need.any():
-            ok[need] = self._edges_ok(i, prev_idx, idx, need)[need]
+            grade[need] = self._edge_grade(i, prev_idx, idx, need)[need]
             done |= need
-        return ok
+        # Pairs that turn too far inside a bead are followed along the move only when the search
+        # may have to go through one: no pair it looks at keeps every rule (grade 0).
+        deep = todo & (grade == 3)
+        if deep.any() and not (grade[todo] == 0).any():
+            grade[deep] = self._edge_grade(i, prev_idx, idx, deep, deep=True)[deep]
+        return grade
 
-    def _edges_ok(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray) -> np.ndarray:
-        """Which state pairs (prev, cur) of move i the robot really goes through as the search
-        counts them. The orientation is interpolated along the move, and the joints follow that
-        path, not the shortest way between the two end poses: near the wrist singularity A4/A6 can
-        go the long way round, which would put them a turn (360 deg) away from the state. Pairs
-        that turn the torch more than MIDPOINT_ABOVE_DEG are checked at the move's midpoint;
-        between two welding moves of a bead the torch may turn at most MAX_WELD_TURN_DEG."""
+    def _edge_grade(self, i: int, prev_idx: np.ndarray, idx: np.ndarray, todo: np.ndarray, deep: bool = False
+                    ) -> np.ndarray:
+        """Whether the robot really goes through the state pairs (prev, cur) of move i as the
+        search counts them: 0 yes; 1 yes, but the torch turns more than MAX_WELD_TURN_DEG between
+        two welding moves of a bead; 2 no; 3 the torch turns too far and the pair was not followed
+        along the move (deep=False: _edge_grade_cached follows those only when needed). Pairs that
+        turn the torch more than MIDPOINT_ABOVE_DEG are followed half way along the move (_follows);
+        the search then follows the pairs it chose at every sample of the robot check
+        (_follow_path)."""
         ca, cb = self.s_cand[prev_idx], self.s_cand[idx]
         ra, rbm = self.c_flange_rot[ca], self.c_flange_rot[cb]
         cos = np.clip((np.einsum("pij,cij->pc", ra, rbm) - 1.0) / 2.0, -1.0, 1.0)
         turn = np.degrees(np.arccos(cos))
-        ok = np.ones(todo.shape, dtype=bool)
+        grade = np.zeros(todo.shape, dtype=np.int8)
         m0, m1 = self.moves[i - 1], self.moves[i]
         if m0.deposit and m1.deposit and m0.bead == m1.bead:
-            ok &= turn <= MAX_WELD_TURN_DEG
-        pa, pc = np.nonzero(todo & ok & (turn > MIDPOINT_ABOVE_DEG))
-        if not pa.size:
-            return ok
-        r_mid = rb.slerp(ra[pa], rbm[pc], np.full(pa.size, 0.5))
-        mid_work = (self.starts_work[i] + self.ends_work[i]) / 2.0
-        tcp_mid = mid_work @ self.rot_ww.T + self.off_ww
-        q_mid, reach = rb.inverse(self.m.dims, r_mid, tcp_mid - r_mid @ self.tool_off, self.branch)
-        qa, qb = self.s_q[prev_idx][pa], self.s_q[idx][pc]
+            grade[turn > MAX_WELD_TURN_DEG] = 1 if deep else 3
+        pa, pc = np.nonzero(todo & (turn > MIDPOINT_ABOVE_DEG) & (grade != 3))
+        if pa.size:
+            good = self._follows(np.full(pa.size, i), prev_idx[pa], idx[pc], np.full(pa.size, 2))
+            grade[pa[~good], pc[~good]] = 2
+        return grade
+
+    def _follows(self, move: np.ndarray, a: np.ndarray, b: np.ndarray, n: np.ndarray) -> np.ndarray:
+        """Whether the arm goes from state a[k] to state b[k] along move[k] as the search counts
+        it, followed at the n[k] - 1 points that split the move into n[k] equal parts (the
+        orientation turned the shortest way, proportional to the path, as the robot check does):
+        every point reachable and off the wrist singularity, and A1/A2/A4/A6 arriving at b's
+        values, not a whole turn (360 deg) away. The joints follow the interpolated orientation,
+        not the shortest way between the two end poses: near the wrist singularity A4/A6 can go
+        the long way round."""
+        ra, rbm = self.c_flange_rot[self.s_cand[a]], self.c_flange_rot[self.s_cand[b]]
+        pair = np.repeat(np.arange(a.size), n - 1)  # one row per interior point
+        k = np.arange(pair.size) - np.repeat(np.cumsum(n - 1) - (n - 1), n - 1) + 1
+        s = k / n[pair]
+        # rb.slerp, with the relative rotation's log taken once per pair, not once per point
+        rel = rb.rotation_log(np.transpose(ra, (0, 2, 1)) @ rbm)
+        r_s = ra[pair] @ rb.rotation_exp(rel[pair] * s[:, None])
+        mv = move[pair]
+        p_work = self.starts_work[mv] + s[:, None] * (self.ends_work[mv] - self.starts_work[mv])
+        tcp_s = p_work @ self.rot_ww.T + self.off_ww
+        q_s, reach = rb.inverse(self.m.dims, r_s, tcp_s - r_s @ self.tool_off, self.branch)
+        qa, qb = self.s_q[a], self.s_q[b]
 
         def wrap(x):
             return (x + 180.0) % 360.0 - 180.0
 
-        same = np.ones(pa.size, dtype=bool)
+        last = np.cumsum(n - 1) - 1  # each pair's last interior point
+        first = last - (n - 2)
+        same = np.ones(a.size, dtype=bool)
         for j in rb._UNWRAP:
-            through = wrap(q_mid[:, j] - qa[:, j]) + wrap(qb[:, j] - q_mid[:, j])
+            steps = wrap(np.diff(q_s[:, j], prepend=0.0))
+            steps[first] = wrap(q_s[first, j] - qa[:, j])  # from the start pose to the first point
+            through = np.add.reduceat(steps, first) + wrap(qb[:, j] - q_s[last, j])
             same &= np.abs(through - (qb[:, j] - qa[:, j])) < 1.0
-        good = reach & same & (np.abs(q_mid[:, 4]) >= self.m.wrist_singularity_deg)
-        ok[pa[~good], pc[~good]] = False
-        return ok
+        fine = reach & (np.abs(q_s[:, 4]) >= self.m.wrist_singularity_deg)
+        return same & (np.add.reduceat((~fine).astype(int), first) == 0)
+
+    def _follow_path(self, path: np.ndarray) -> int:
+        """Follow the chosen path's pairs that turn the torch more than MIDPOINT_ABOVE_DEG at every
+        point the robot check samples them at (each rb.ORI_SAMPLE_DEG of turn), not only half way.
+        Near the wrist singularity A4/A6 swing within a fraction of a move: the Stanford bunny's
+        L105 (121 deg turn, |A5| 50 and 68 deg at its ends, 4 deg inside) passed the half-way test
+        and ended a whole A6 turn away from the planned state (36 moves past A6's limit). Done on
+        the chosen pairs only, as the as-built test is (_search_built): every pair at every point
+        made Benchy's search 2.6x slower. A pair that fails is grade 2 from then on; returns how
+        many failed (the search then runs again)."""
+        i = np.arange(1, len(path))
+        a, b = path[:-1], path[1:]
+        ra, rbm = self.c_flange_rot[self.s_cand[a]], self.c_flange_rot[self.s_cand[b]]
+        turn = np.degrees(np.arccos(np.clip((np.einsum("kij,kij->k", ra, rbm) - 1.0) / 2.0, -1.0, 1.0)))
+        n = np.ceil(turn / rb.ORI_SAMPLE_DEG - 1e-9).astype(int)
+        todo = np.flatnonzero((turn > MIDPOINT_ABOVE_DEG) & (n > 2))  # n = 2: the half-way test was this one
+        todo = todo[[(int(a[t]), int(b[t])) not in self._unfollowed.get(int(i[t]), ()) for t in todo]]
+        if not todo.size:
+            return 0
+        good = self._follows(i[todo], a[todo], b[todo], n[todo])
+        for t in todo[~good]:
+            mv = int(i[t])
+            self._unfollowed.setdefault(mv, set()).add((int(a[t]), int(b[t])))
+            self._edge_cache.pop(mv, None)  # its grades are worked out again, with this pair at 2
+            self._regraded.add(mv)
+        return int((~good).sum())
 
     # --- result --------------------------------------------------------------------------------
     def _plan_for(self, path: np.ndarray) -> Plan:
@@ -681,7 +750,7 @@ class _Optimiser:
         if dq.max() > MAX_JOINT_STEP_DEG:
             k = int(np.argmax(dq))
             return weld, f"A{k + 1} jumping {dq[k]:.0f} deg from the move before"
-        if weld is None or not self._edges_ok(i, np.array([a]), np.array([b]), np.ones((1, 1), dtype=bool))[0, 0]:
+        if weld is None or self._edge_grade(i, np.array([a]), np.array([b]), np.ones((1, 1), dtype=bool), deep=True)[0, 0] == 2:
             return weld, "A4/A6 going the long way round (or through the wrist singularity) from the move before"
         return weld, None
 

@@ -83,7 +83,14 @@ Status as of 2026-10-25. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
   over all intervals of a level at once (same G-code on all 25 parts) and the six up axes in worker
   processes above 80M face-layers (vase 22.7 s -> 4.7 s). Soo.exe, vase dropped Y-up: hint 26 s after the
   drop (was 1,108 s); Apply -> done 327 s.
-- ⬜ **Arm configuration change at travel moves** (to decide): one configuration (S/T) per program today, as a
+- ✅ **Stanford bunny 1 -> 0 errors** (2026-10-25): edges graded (a joint jump is worse than a too-large weld
+  turn) and the chosen edges followed at every robot-check sample (ARCHITECTURE.md, pose optimisation).
+  The whole corpus, the anchor, Benchy and the upright vase plan with 0 errors; only the lying vase fails (39).
+- ✅ **Research: how others plan the turn about the tool axis** (2026-10-25, docs/RESEARCH_POSE_PLANNING.md):
+  Soo's graph search is the standard method (Descartes, Zhang et al. RA-L 2021, Malhan et al. T-ASE 2023);
+  north star Zhang 2021 (BSD code): orientation cone only at failing waypoints, swept-volume edges.
+- ⬜ **Arm configuration change at travel moves** (to decide; measured 2026-10-25: PTP unwinding at every
+  travel move removes the lying vase's A6 errors but needs a higher travel lift: 39 -> 44 errors as is): one configuration (S/T) per program today, as a
   LIN cannot change it. A PTP at a travel move could switch the wrist where a part needs it (the lying 45°
   cone held A4 near its limit). Changes the KRL output.
 - ⬜ **Pose search: turning far on a short hop.** Between layers the search may turn the bent torch ~165°

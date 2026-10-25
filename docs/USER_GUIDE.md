@@ -61,9 +61,11 @@ program to try a part:
    same checks, 3D view and KRL export as a file from NX. While the part is read and sliced, a
    laker locks up through the Soo Locks; once slicing is done the top bar's progress pill takes
    over for the robot planning, which can take minutes on a big part.
-   **Orientation hint:** right after loading, Soo runs Suggest orientation (below). If another up
-   axis or turn ranks first (less overhang, or it fits the work volume), a note offers it with the
-   numbers and an **Apply** button. CAD files are often saved Y-up, so a part may arrive lying down.
+   **Orientation hint:** right after slicing, before any robot planning, Soo runs Suggest
+   orientation (below). If another up axis or turn ranks first (less overhang, or it fits the work
+   volume), a note offers it with the numbers and an **Apply** button. CAD files are often saved
+   Y-up, so a part may arrive lying down. The robot planning starts once the hint is shown; Apply
+   (or any other change) stops it at once and plans the part the new way.
 2. **Drop another part while one is loaded:** the window splits in two. Drop on the left,
    **Add to plate**, to slice it together with what's there (placed beside it, every layer
    visits every part). Drop on the right, **Replace**, to start over with only the new file.
@@ -119,14 +121,14 @@ closed solids; a STEP of surfaces only is refused. An STL of several solids that
 is sliced as their union.
 
 **Example: the vase.** `vase.step` is saved Y-up, so it arrives lying on its side and the hint
-offers to stand it up (+Y up, turned 45°). Today the hint appears only after Soo has planned the
-robot for the part as it arrived: about 18 minutes for the lying vase (a known problem, see the
-roadmap). To skip that wait, set **up** to +Y in Parts & slicing as soon as the part appears. Standing, it is 76,922 moves: about 6 s to read, 11 s to
-slice, then about 5 minutes of robot planning, shown by the progress pill. Its foot flares out right
+offers to stand it up (+Y up, turned 45°) about 25 s after the drop (Soo.exe, 2026-10-25). Apply
+it: standing, it is 77,026 moves, about 10 s to slice again, then 5-7 minutes of robot planning,
+shown by the progress pill. Its foot flares out right
 at the table, so the torch leans the full 45° there; the planner finds turns of the torch that keep
 the forearm clear of the table, and the robot check passes with no errors (mock cell). Lying on its
-side, it has far more leaning loops and the planner cannot avoid every problem: Problems lists them
-by line. Standing it up is the better choice, as the hint said.
+side, it has far more leaning loops and the planner cannot avoid every problem (39 robot errors:
+the forearm meets the table at a 45° lean, and A6 runs out of turns across the leaning loops):
+Problems lists them by line. Standing it up is the better choice, as the hint said.
 
 ## Cell config and the three statuses
 

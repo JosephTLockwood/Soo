@@ -1,6 +1,6 @@
 {
  "part": "teapot",
- "read_s": 0.0,
+ "read_s": 0.1,
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
@@ -13,10 +13,10 @@
   "SLICE_OPEN_SECTION": 2
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 18.7,
+ "analysis_s": 19.2,
  "moves": 3219,
  "rounds": [
-  3,
+  15,
   0
  ],
  "errors": 0,

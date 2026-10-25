@@ -332,6 +332,19 @@ of the bare robot check) chooses it per move by dynamic programming over the who
 - **Edges are checked half way** when the torch turns more than 10 deg: the robot follows the
   interpolated orientation, and near the wrist singularity A4/A6 may go the long way round; an edge
   whose midpoint does not lead to the state's A4/A6 representation is not taken.
+- **Edges are graded** (2026-10-25): 0 fine; 1 the torch turns more than 35 deg inside a bead (the arm
+  can do it); 2 the arm would not follow it as planned (a long way round, unreachable or singular half
+  way, or a joint jump). Where no pair of a move is fine, the search goes through a grade-1 pair before
+  a grade-2 one. Before, a 325 deg A6 "jump" and a 35.5 deg weld turn cost the same, and the Stanford
+  bunny's L105 went through the jump: the arm went the short way, a whole A6 turn from the plan, and
+  36 moves later A6 passed its limit (the bunny's last error).
+- **The chosen edges are then followed at every sample the robot check uses** (each 5 deg of turn), as
+  the as-built test is lazy: a pair that fails is grade 2 from then on and the search runs again. Near
+  the singularity A4/A6 swing within a fraction of a move, where a half-way test can miss it. Testing
+  every pair at every point instead made Benchy's search 2.6x slower; the lazy form finds the same
+  path (a pair only ever leaves). It found nothing on the corpus that the grades did not already fix
+  and costs the upright vase 304 -> 441 s (more repair rounds); kept because the search should model
+  a move the way the check does (docs/RESEARCH_POSE_PLANNING.md: Zhang et al. test edges likewise).
 - **Cost**: |A5| under 30 deg, joints within 10 deg of a limit, joint motion and estimated joint
   speed over `max_speed_deg_s`, and a little for leaving the configured turn.
 - **Then the full check** (every 5 mm). Poses it fails are banned and the search runs again (up to 16
@@ -370,7 +383,11 @@ of the bare robot check) chooses it per move by dynamic programming over the who
 - **One arm configuration per program** (`Plan.branch`): KRL cannot change it inside a LIN. A part
   that needs the other wrist configuration for some beads (the lying 45 deg cone holds A4 near -150
   deg in its branch) can only get it from a PTP at a travel move: not done (docs/QUESTIONS.md).
-- **Known hard case: the vase lying on its side** (2026-10-25): 39 errors. Its first layers lean 45 deg
+- **Known hard case: the vase lying on its side** (2026-10-25): 39 errors (14 forearm vs table at Z
+  8-48 mm and 45 deg lean, about 15 from A6 winding, 9 nozzle-rim clearances; still 39 after the edge
+  grades). PTP at every travel move (an experiment, KRL unchanged) removes the winding errors but its
+  sweep hits the table and fresh metal with the 5 mm travel lift: 39 -> 44, cone_out_45 0 -> 10. The
+  literature's methods and the plan for this: docs/RESEARCH_POSE_PLANNING.md. Earlier note: Its first layers lean 45 deg
   at table level over long stretches (the forearm meets the table: 23 collisions), and 95 moves cannot be
   joined to the one before without A6 jumping a turn (winding over its many leaning loops). The full
   search does no better than the two-level one there (a 5,700-move stretch: 19 vs 14 errors), so it is

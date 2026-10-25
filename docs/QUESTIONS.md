@@ -111,6 +111,12 @@ the slicer"). Its limits are example values until these are answered:
   configuration (S/T), since a LIN cannot change it. A PTP at a travel move could switch the wrist where a
   part needs it (the lying 45° cone held A4 within 15° of its limit for whole layers). OK to add PTP
   configuration changes to the KRL, and with what approach / retract height?
+- [ ] **Allowed deviation of the torch axis** (added 2026-10-25): the published planners (docs/RESEARCH_POSE_PLANNING.md)
+  avoid collisions by tilting the tool axis a little, only where needed, within a cone. For GMAW that angle changes the
+  bead, so it must come from the weld procedure: how many degrees may the torch axis deviate from the slicer's axis?
+- [ ] **Travel height for PTP moves** (added 2026-10-25): unwinding A6 with a PTP at travel removed the lying vase's
+  winding errors in an experiment, but with the 5 mm travel lift the torch swept into the table and fresh metal. If PTP
+  travel is wanted, at what height above the part may the torch travel?
 - [ ] **Tilt near the table** (added 2026-10-25): the upright vase needed no limit (the planner finds turns
   that keep the forearm clear), but the vase lying on its side leans 45° at table level over long stretches
   and the forearm meets the table again and again (23 collisions). Should Soo cap the tilt within some height

@@ -1,23 +1,26 @@
 {
  "part": "vase",
- "read_s": 8.8,
+ "read_s": 9.3,
  "up": "+Y",
  "turn": 45.0,
  "fits": true,
- "slice_s": 16.0,
+ "slice_s": 14.5,
  "slice_flags": {
   "SLICE_BEAD_OVERHANG": 101,
   "SLICE_NOT_DEPOSITED": 3
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 369.4,
+ "analysis_s": 554.9,
  "moves": 77026,
  "rounds": [
-  20,
-  33,
-  9,
+  21,
+  36,
+  14,
+  4,
+  3,
+  3,
   1,
-  1,
+  3,
   0
  ],
  "errors": 0,

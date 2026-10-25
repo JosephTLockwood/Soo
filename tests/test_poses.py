@@ -299,3 +299,33 @@ def test_a_resumed_search_finds_the_path_a_full_pass_finds(cfg, monkeypatch):
     monkeypatch.setattr(poses, "SAME_COST_REL", -1.0)  # never "the same": every pass from its first change on
     full, _ = poses._Optimiser(toolpath, planned, cfg).run()
     assert [p.turn_deg for p in reused.moves] == [p.turn_deg for p in full.moves]
+
+
+def test_a_pair_the_arm_does_not_follow_is_left_and_the_resumed_search_matches_a_fresh_one(cfg):
+    """_follow_path: a chosen pair the arm would not follow as planned (A4/A6 a turn away along the
+    move) is excluded and the search runs again. The resumed search (which redoes only the moves
+    whose edges changed) must avoid it and find the path a search from scratch finds."""
+    from arc3d_krl import slicer
+
+    plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0))
+    plate.add("ramp.stl", (ROOT / "examples" / "parts" / "ramp_45.stl").read_bytes())
+    tp = build_toolpath_for(slicer.run(plate, cfg.deposition()).text, cfg)
+    o = poses._Optimiser(tp, plan(tp, cfg), cfg)
+    for step in (o._candidates, o._branch, o._states, o._feasibility):
+        step()
+    first = o._search()
+    rot = o.c_flange_rot[o.s_cand[first]]
+    turn = np.degrees(np.arccos(np.clip((np.einsum("kij,kij->k", rot[:-1], rot[1:]) - 1) / 2, -1, 1)))
+    i = int(np.flatnonzero(turn > poses.MIDPOINT_ABOVE_DEG)[0]) + 1
+    pair = (int(first[i - 1]), int(first[i]))
+    o._unfollowed[i] = {pair}  # as _follow_path records a failed pair
+    o._edge_cache.pop(i, None)
+    o._regraded.add(i)
+    resumed = o._search()
+    assert (int(resumed[i - 1]), int(resumed[i])) != pair
+    state = (resumed.copy(), o.total_cost, list(o.no_pose), list(o.no_edge))
+    for memo in ("_memo", "_memo_keys"):
+        if hasattr(o, memo):
+            delattr(o, memo)
+    fresh = o._search()
+    assert np.array_equal(state[0], fresh) and state[1:] == (o.total_cost, o.no_pose, o.no_edge)
