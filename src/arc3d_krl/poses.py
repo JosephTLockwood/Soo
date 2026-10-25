@@ -60,7 +60,14 @@ BANNED = 1e9  # cost of a state that fails a hard limit
 # Float rounding of one step is a few ulp (2.2e-16) of the total, far under 1e-12.
 SAME_COST_REL = 1e-12
 NO_POSE = 1e6  # node cost when no state of a move is feasible (the search must still go on)
-REPAIR_ROUNDS = 8  # each round bans the poses the full check failed on; the Benchy needs about 5
+# Each round bans the poses the full check failed on and searches again; the best round is kept, so
+# more rounds only cost time. A round after the second costs ~2 s on a 3-8k move part (the search
+# reuses the last pass, _dp). Final errors of the parts that do not converge early (21-part corpus,
+# mock cell), 8 / 16 / 24 rounds: cone_out_30 1/0/0, torus 2/1/0, bunny 2/1/1, lying cone 6/3/3; the
+# others reach 0 by round 8 (the upright vase by round 6). Past 16 only the torus gained, in its last
+# round. A "stop when the errors repeat" rule was rejected: the sphere repeats 1 error for 4 rounds,
+# then reaches 0; Spot reaches 0 only in round 8.
+REPAIR_ROUNDS = 16
 AS_BUILT_SPREAD = 2  # a chosen pose that hits the part: test every candidate this many moves either side too
 # Long programs: a coarse pass over key moves, then the full search near its answer (_search).
 COARSE_ABOVE_MOVES = 3000  # free moves; fewer: one full search, every turn of every move
