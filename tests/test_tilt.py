@@ -104,6 +104,7 @@ def test_prismatic_part_is_sliced_exactly_as_before():
     plate = slicer.Plate(a.settings, a.parts)
     assert slicer.run(plate, MOCK).text == slicer.run(plate, None).text
     assert "TX" not in slicer.run(plate, MOCK).text
+    assert slicer.run(plate, MOCK).stats["beads"] == 6  # one L-shaped loop a layer (two touching boxes)
 
 
 def test_unknown_deposition_keeps_the_vertical_torch_and_says_so():
@@ -219,15 +220,17 @@ def _signed_area(pts):
 
 def test_loops_alternate_direction_when_the_torch_tilts():
     """A torch tilted outward all round a loop turns once about the vertical per lap: laps all one
-    way wind the wrist up a turn per loop. With the torch tilting, closed loops go back and forth
-    (each keeps its start); with the vertical torch they all stay counter-clockwise."""
+    way wind the wrist up a turn per loop. Tilted closed loops go back and forth (each keeps its
+    start); loops the torch welds vertical (the cone's first layer, every loop without [deposition])
+    stay counter-clockwise: nothing winds there."""
     cone = stl_binary(tube_tris(20, 15, 40, n=96, r_out_top=20 + 40 * math.tan(math.radians(30)),
                                 r_in_top=15 + 40 * math.tan(math.radians(30))))
     _, layers, _, stats = slice_file(cone)
     assert stats["tilted_beads"]
-    loops = [b for L in layers for b in L.beads if b.closed]
-    signs = [np.sign(_signed_area(b.pts)) for b in loops]
-    assert all(a == -b for a, b in zip(signs, signs[1:]))
+    tilted = [b for L in layers for b in L.beads if b.closed and b.axes is not None]
+    signs = [np.sign(_signed_area(b.pts)) for b in tilted]
+    assert len(signs) > 4 and all(a == -b for a, b in zip(signs, signs[1:]))
+    assert all(_signed_area(b.pts) > 0 for L in layers for b in L.beads if b.closed and b.axes is None)
     _, flat, _, _ = slice_file(cone, deposition=None)
     assert all(_signed_area(b.pts) > 0 for L in flat for b in L.beads if b.closed)
 

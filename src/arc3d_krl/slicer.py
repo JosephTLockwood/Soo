@@ -508,22 +508,40 @@ def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, 
     swap = (d[:, 0] * -nrm[:, 1] + d[:, 1] * nrm[:, 0]) < 0
     pts[swap] = pts[swap][:, ::-1]
     keys[swap] = keys[swap][:, ::-1]
-    start = {k: i for i, k in enumerate(keys[:, 0].tolist())}
+    # Segments leaving each mesh edge. A manifold mesh has one per edge; where bodies of one mesh
+    # touch (an STL of several solids sharing faces or edges) an edge has several. Every body's cut
+    # is closed, so each edge has as many segments arriving as leaving, and any way of chaining
+    # them into closed loops gives the same winding number everywhere: the non-zero union the
+    # caller takes is the union of the bodies whichever segment a chain picks at such an edge.
+    start: dict[int, list[int]] = {}
+    for i, k in enumerate(keys[:, 0].tolist()):
+        start.setdefault(k, []).append(i)
     ends = keys[:, 1].tolist()
     used = np.zeros(len(keys), dtype=bool)
     loops: list[np.ndarray] = []
     broken = 0
+
+    def leaving(key: int) -> int | None:
+        nxt = start.get(key)
+        while nxt and used[nxt[-1]]:
+            nxt.pop()
+        return nxt.pop() if nxt else None
+
     for i in range(len(keys)):
         if used[i]:
             continue
         chain = [i]
         used[i] = True
-        j = start.get(ends[i])
-        while j is not None and not used[j]:
+        home = int(keys[i, 0])
+        closed = ends[i] == home
+        while not closed:
+            j = leaving(ends[chain[-1]])
+            if j is None:
+                break
             used[j] = True
             chain.append(j)
-            j = start.get(ends[j])
-        if j != i:
+            closed = ends[j] == home
+        if not closed:
             broken += 1
             continue
         # A fine mesh cuts into thousands of tiny segments: simplify here, before any polygon work.
@@ -573,7 +591,7 @@ def _simplify_keep(pts: np.ndarray, tol: float) -> np.ndarray:
 class Bead:
     pts: np.ndarray  # (k, 2) mm; closed loops repeat the first point at the end
     closed: bool
-    kind: str  # "perimeter", "wall", "infill", "ring" (inward rings closing a roof / bridge)
+    kind: str  # "perimeter", "wall", "infill", "ring" (inward rings closing a roof / bridge), "dot" (_dot)
     part: str = ""
     # Torch orientation (_orient_layer), one row per point, or None = the vertical torch:
     axes: np.ndarray | None = None  # (k, 3) tool axis in the G-code frame (orientation.py)
@@ -713,6 +731,23 @@ def _thin_beads(left: list, w: float, seam: np.ndarray) -> tuple[list[Bead], flo
     return beads, t_min
 
 
+def _dot(island: list, w: float) -> Bead | None:
+    """One short bead for an island no bead pattern fits in (narrower than the bead all round):
+    through its centre along its long axis, as long as deposits the island's volume. A bead of
+    width w deposits w x h per mm of travel and the island needs area x h, so the length is
+    area / w (a 6 mm pillar with a 6 mm bead: 4.7 mm). None for slivers under 0.25 w^2, the
+    slicer's noise threshold for uncovered area."""
+    area = _area_mm2(island)
+    if area < 0.25 * w * w:
+        return None
+    poly = shapely.Polygon(_to_mm(island[0]), [_to_mm(h) for h in island[1:]])
+    c = np.array(poly.centroid.coords[0])
+    pts = _to_mm(island[0]) - c
+    _, _, vt = np.linalg.svd(pts, full_matrices=False)  # vt[0]: the outline's long axis
+    half = vt[0] * area / w / 2
+    return Bead(np.array([c - half, c + half]), False, "dot")
+
+
 @dataclass
 class Layer:
     index: int  # 0-based
@@ -774,6 +809,14 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
             findings.append(Finding("SLICE_THIN_WALL", Severity.INFO, layer, part, t_min,
                                     "Layers {layers}: walls down to about {value:.1f} mm thick, thinner than the bead, "
                                     "are written as one bead on their centre line (the deposit is wider than the model)"))
+        if not mine:  # narrower than the bead all round (a pin, a strut): one short bead
+            dot = _dot(isl, w)
+            if dot is not None:
+                mine.append(dot)
+                findings.append(Finding("SLICE_DOT", Severity.INFO, layer, part, _area_mm2(isl),
+                                        "Layers {layers}: features down to {value:.0f} mm2, too small for any bead "
+                                        "pattern, are welded as one short bead each, as long as deposits their volume, "
+                                        "torch vertical (the deposit is wider than the model)"))
         missed = _open_area(_bool(isl, _cover(mine, w), pyclipper.CT_DIFFERENCE))
         if missed > 0.25 * w * w or (not mine and missed > 0):  # a whole feature with no bead always counts
             findings.append(Finding("SLICE_NOT_DEPOSITED", Severity.WARNING, layer, part, missed,
@@ -958,8 +1001,15 @@ def _side_directions(pts: np.ndarray, out_dir: np.ndarray, closed: bool, w: floa
     return np.where((has & (size > 1e-6))[:, None], side * perp, out_dir)
 
 
+# Every other tilted closed loop runs the other way (_orient_layer). A torch tilted outward all round
+# a loop turns once about the vertical per lap; laps all one way wind the wrist (A6) up by a turn
+# per loop, past its limits within a few loops (the 30 deg cone: A6 out after two layers). Back and
+# forth unwinds it. Loops the torch welds vertical are left as they are: nothing winds there.
+ALTERNATE_TILTED_LOOPS = True
+
+
 def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int, st: SliceSettings, dep,
-                  flags: list[BeadFlag]) -> None:
+                  flags: list[BeadFlag], laps: list[int] | None = None) -> None:
     """Tool axis per bead point for one layer (beads in welding order), and a flag for every
     bead deposited beyond the [deposition] overhang limit of its weld position.
 
@@ -973,7 +1023,7 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
     (_side_directions) by min(alpha, max_tilt_deg), smoothed along the bead over +-one bead width; an infill bead's stays
     vertical (it is measured and flagged all the same); lead/lag then turns it along the travel.
     Tilting does not remove gravity: alpha is checked against the limit of the weld position
-    the torch ends up in."""
+    the torch ends up in. laps: tilted closed loops so far (ALTERNATE_TILTED_LOOPS), counted on."""
     w, h = st.bead_width_mm, st.layer_height_mm
     max_tilt, lead = dep.max_tilt_deg, math.radians(dep.lead_lag_deg)
     below_edges = _edges(below)
@@ -1011,7 +1061,7 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
                     out_dir[idx] = so / np.maximum(np.hypot(so[:, 0], so[:, 1]), 1e-9)[:, None]
             out_dir = _side_directions(pts, out_dir, bead.closed, w)
         target = np.radians(_target_tilt(np.nan_to_num(alpha, nan=90.0), dep))
-        if bead.kind == "infill":
+        if bead.kind in ("infill", "dot"):
             # Infill rows are welded onto the layer below; only walls (perimeters, thin walls, the
             # rings that close a roof) lean out over open space. Tilting a row towards its nearest
             # edge swung the torch round within millimetres. The overhang is still measured and
@@ -1028,6 +1078,11 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
         direction = np.where(horiz[:, None] > 1e-9, smooth[:, :2] / np.maximum(horiz, 1e-12)[:, None], out_dir)
         tilt = np.maximum(np.arctan2(horiz, smooth[:, 2]), target)
         axes = np.column_stack([np.sin(tilt)[:, None] * direction, np.cos(tilt)])
+        if laps is not None and ALTERNATE_TILTED_LOOPS and bead.closed and math.degrees(float(tilt.max())) >= TILT_MIN_DEG:
+            if laps[0] % 2:  # the other way round, from the same start (a loop repeats it at the end)
+                pts, vertex, alpha, axes = pts[::-1], vertex[::-1], alpha[::-1], axes[::-1]
+                seg = np.diff(pts, axis=0)
+            laps[0] += 1
         if lead:
             tang = np.zeros((n, 3))
             tang[:-1, :2] = seg
@@ -1136,16 +1191,17 @@ def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Findin
                 b.part = part.name
             beads += mine
         layers.append(Layer(i, (i + 1) * h, beads, layer_region))
-    _order(layers, alternate=tilting)
+    _order(layers)
     # The overhang of every bead point is measured either way (the viewer's heat map); the torch
     # tilts and beads are flagged only with a usable [deposition] and tilt_torch on.
     measure = deposition if tilting else _MEASURE_ONLY
     below_cover: list = []
+    laps = [0]
     progress.phase("slice", "Tilting the torch into overhangs" if tilting else "Measuring overhangs", len(layers))
     for k, L in enumerate(layers):
         progress.advance(k)
         zone = _overhang_zone(L.region, layers[k - 1].region, w) if k else None
-        _orient_layer(L.beads, below_cover, zone, L.index, st, measure, findings if tilting else [])  # type: ignore[arg-type]
+        _orient_layer(L.beads, below_cover, zone, L.index, st, measure, findings if tilting else [], laps)  # type: ignore[arg-type]
         below_cover = _support(L.beads, w)
     tilted = [b for L in layers for b in L.beads if b.axes is not None]
     stats = {"layers": n_layers, "height_mm": height, "printed_height_mm": n_layers * h,
@@ -1248,16 +1304,11 @@ def suggest_orientation(part: Part, st: SliceSettings,
     return out
 
 
-def _order(layers: list[Layer], alternate: bool = False) -> None:
+def _order(layers: list[Layer]) -> None:
     """Nearest-neighbour bead order in each layer, starting where the last layer ended.
-    Within an island the perimeters come first (they are listed first).
-
-    alternate: every other closed loop runs clockwise (counted across layers, so the rings that
-    close a roof inside one layer alternate too). A torch tilted outward all round a loop turns
-    once about the vertical per lap; laps all one way wind the wrist (A6) up by a turn per loop,
-    past its limits within a few loops. Back and forth unwinds it."""
+    Within an island the perimeters come first (they are listed first). Closed loops run
+    counter-clockwise; tilted ones alternate later (ALTERNATE_TILTED_LOOPS)."""
     pos = np.zeros(2)
-    loops = 0
     for L in layers:
         todo = list(L.beads)
         out: list[Bead] = []
@@ -1271,12 +1322,11 @@ def _order(layers: list[Layer], alternate: bool = False) -> None:
                     d2 = float(((b.pts[-1] - pos) ** 2).sum())
                     if d2 < best_d:
                         best_i, best_d, best_rev = i, d2, True
-                if b.kind != "infill":
+                if b.kind not in ("infill", "dot"):
                     break  # perimeters keep their place ahead of what follows them
             b = todo.pop(best_i)
-            if best_rev or (alternate and b.closed and loops % 2):
-                b = replace(b, pts=b.pts[::-1])  # a closed loop keeps its start: it repeats it at the end
-            loops += b.closed
+            if best_rev:
+                b = replace(b, pts=b.pts[::-1])
             out.append(b)
             pos = b.pts[-1]
         L.beads = out
@@ -1420,7 +1470,7 @@ def diagnostics(findings: list[Finding | BeadFlag], layer_line: dict[int, int], 
         per_layer = groups.setdefault((f.code, f.part, f.message, f.severity), {})
         if f.layer not in per_layer:
             per_layer[f.layer] = f.value
-        elif f.code == "SLICE_THIN_WALL":
+        elif f.code in ("SLICE_THIN_WALL", "SLICE_DOT"):  # smallest: "down to"
             per_layer[f.layer] = min(per_layer[f.layer], f.value)
         else:  # areas: several islands of one layer add up
             per_layer[f.layer] += f.value
@@ -1436,7 +1486,7 @@ def diagnostics(findings: list[Finding | BeadFlag], layer_line: dict[int, int], 
             a, b = run[0] + 1, run[-1] + 1
             layers = f"{a}" if a == b else f"{a}-{b}" if len(run) == b - a + 1 else f"{a}-{b} ({len(run)} of them)"
             values = [per_layer[k] for k in run]
-            value = min(values) if code == "SLICE_THIN_WALL" else max(values)
+            value = min(values) if code in ("SLICE_THIN_WALL", "SLICE_DOT") else max(values)
             line = layer_line.get(run[0])
             src = SourceRef(line, text_lines[line - 1]) if line else None
             msg = message.format(layers=layers, value=value)

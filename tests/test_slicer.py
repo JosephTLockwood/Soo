@@ -176,6 +176,41 @@ def test_thin_tube_wall_is_one_centre_line_bead():
     assert np.allclose(radii, 40, atol=0.5)
 
 
+def test_bodies_that_touch_are_sliced_as_their_union():
+    """An STL of several solids sharing faces and edges (a bridge: two piers and a deck; an L of two
+    boxes): at the shared edges the cut has several segments per mesh edge. Before, those chains
+    broke and the whole section was dropped (SLICE_OPEN_SECTION, nothing welded)."""
+    tris = box_tris(-60, -10, 0, -40, 10, 60) + box_tris(40, -10, 0, 60, 10, 60) + box_tris(-60, -10, 60, 60, 10, 70)
+    mesh = slicer.load_model("bridge.stl", stl_binary(tris))
+    for z, area in ((30.0, 2 * 20 * 20), (65.0, 120 * 20)):
+        loops, broken = slicer.section(mesh.vertices, mesh.faces, z)
+        region = slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION)
+        assert broken == 0 and slicer._area_mm2(region) == pytest.approx(area, rel=1e-3)
+    lying = slicer.Plate(slicer.SliceSettings())
+    lying.add_mesh("bridge.stl", "x", mesh).update({"up": "+Y"})  # the faces the bodies share now stand upright
+    r = slicer.run(lying)
+    assert "SLICE_OPEN_SECTION" not in codes(r) and r.stats["beads"] > 0
+
+
+def test_a_pin_narrower_than_the_bead_is_one_short_bead_per_layer():
+    """A 3 x 5 mm pin with a 6 mm bead: no loop or strip fits, so each layer welds one short bead
+    through its centre along its long side, as long as deposits its volume (15 mm2 / 6 mm = 2.5 mm),
+    torch vertical. Before, the pin got no bead at all."""
+    r = sliced(stl_binary(box_tris(-1.5, -2.5, 0, 1.5, 2.5, 20)))
+    assert "SLICE_DOT" in codes(r) and "SLICE_NOT_DEPOSITED" not in codes(r)
+    assert r.stats["beads"] == 10 and r.stats["weld_length_mm"] == pytest.approx(10 * 2.5, abs=0.05)
+    pts = np.array(g1_points(r.text))
+    assert np.allclose(pts[:, 0], 0, atol=0.01) and np.allclose(np.abs(pts[:, 1]), 1.25, atol=0.01)
+    assert "TX" not in r.text  # vertical torch
+    view = analyze(r.text, load_config(MOCK_CONFIG), None, r.name, None)
+    assert view["ok"], [d for d in view["diagnostics"] if d["severity"] == "error"]
+
+
+def test_a_sliver_under_a_quarter_bead_is_still_left_out():
+    r = sliced(stl_binary(box_tris(-1, -2, 0, 1, 2, 20)))  # 8 mm2 < 0.25 x 6^2
+    assert r.stats["beads"] == 0 and "SLICE_DOT" not in codes(r)
+
+
 def test_overhang_is_flagged_at_its_layers():
     # A cone shell that flares out 45 deg: nothing below the outer edge to weld onto.
     r = sliced(stl_binary(tube_tris(30, 20, 20, r_out_top=50, r_in_top=40)))

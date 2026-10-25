@@ -154,8 +154,7 @@ def test_errors_that_follow_from_a_move_without_a_pose_say_so(tight_cfg, monkeyp
     an error, but says where it comes from, and the move itself is reported."""
     from arc3d_krl import slicer
 
-    one_way = slicer._order
-    monkeypatch.setattr(slicer, "_order", lambda layers, alternate=False: one_way(layers))
+    monkeypatch.setattr(slicer, "ALTERNATE_TILTED_LOOPS", False)
     plate = slicer.Plate(slicer.SliceSettings.for_bead(6.0, 2.0))
     plate.add("cube.stl", (ROOT / "examples" / "parts" / "hollow_cube_60.stl").read_bytes())
     cfg = tight_cfg
