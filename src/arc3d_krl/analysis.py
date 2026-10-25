@@ -13,6 +13,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from . import progress
 from .config import CellConfig
 from .diagnostics import ConversionError, Diagnostic, Severity
 from .export import NOT_IMPLEMENTED_BLOCKERS, header_info, layer_dicts, production_blockers, toolpath_stats
@@ -115,6 +116,7 @@ def _analyze(
             add([_internal("config", exc)], "config")
 
     # --- G-code (always, best effort) ------------------------------------------
+    progress.phase("plan", "Reading the program")
     try:
         toolpath = _toolpath(text, cfg)
         add(toolpath.diagnostics, "gcode")
@@ -129,6 +131,7 @@ def _analyze(
     plan_ran = cfg is not None and not failed
     if plan_ran:
         assert cfg is not None
+        progress.phase("plan", "Planning moves")
         try:
             planned = plan(toolpath, cfg)
             add(planned.diagnostics, "plan")
@@ -160,6 +163,7 @@ def _analyze(
             robot = not_checked(None, reason)
     if planned is not None and not failed:
         assert cfg is not None
+        progress.phase("plan", "Writing the KRL preview")
         try:
             info = header_info(name, hashlib.sha256(text.encode("utf-8")).hexdigest(), cfg, robot=robot)
             krl = emit_mock(toolpath, planned, cfg, default_name(Path(name).stem), info)

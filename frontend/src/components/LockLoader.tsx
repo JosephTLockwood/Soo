@@ -3,9 +3,10 @@ import { useApp } from "@/store/app";
 
 /**
  * Loading screen while a part is read and sliced: a Great Lakes freighter locking up through the
- * Soo Locks. There is no real progress to show (one request), so the boat cycles through the lock
- * while the back end works; when the request finishes, the boat that is in the lock sails on out
- * of the upper gate and only then does the screen close. The boat through means "loaded".
+ * Soo Locks. The boat cycles through the lock while the back end reads and slices; once slicing is
+ * done (the request finishes, or the back end has moved on to choosing torch poses and the robot
+ * check, which the top bar's progress pill shows), the boat in the lock sails on out of the upper
+ * gate and only then does the screen close. The boat through means "sliced".
  *
  * Shown for busy labels that start with "Slicing", after a short delay so quick re-slices don't flash.
  */
@@ -97,7 +98,10 @@ function prefersReducedMotion() {
 
 export function LockLoader() {
   const busy = useApp((s) => s.busy);
-  const slicing = !!busy && busy.startsWith("Slicing");
+  const phase = useApp((s) => s.progress?.phase);
+  // hand over to the top bar's progress pill once slicing is done (planning, torch poses, robot check)
+  const sliced = phase != null && phase !== "read" && phase !== "slice";
+  const slicing = !!busy && busy.startsWith("Slicing") && !sliced;
   const [label, setLabel] = useState<string | null>(null);
   const [visible, setVisible] = useState(false);
   const [t, setT] = useState(0);
@@ -156,7 +160,7 @@ export function LockLoader() {
         <LockScene t={t} />
         <div className="mt-4 text-center">
           <div className="truncate text-sm font-semibold text-fg">{name ? `Slicing ${name}` : "Slicing…"}</div>
-          <div className="mt-1 text-xs text-muted">Locking up to Lake Superior · the part is loaded when the laker is through</div>
+          <div className="mt-1 text-xs text-muted">Locking up to Lake Superior · the part is sliced when the laker is through</div>
         </div>
       </div>
     </div>

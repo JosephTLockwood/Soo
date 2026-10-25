@@ -242,6 +242,20 @@ export interface SessionView {
   robot_preview?: RobotPreview | null;
 }
 
+/** GET /api/progress: what the running job is doing; {active: false} when idle. */
+export type ProgressPhase = "read" | "slice" | "plan" | "poses" | "check";
+
+export interface Progress {
+  active: boolean;
+  phase?: ProgressPhase | null;
+  label?: string;
+  done?: number;
+  total?: number;
+  /** done / total, or null when the phase has no count */
+  fraction?: number | null;
+  elapsed_s?: number;
+}
+
 export interface Health {
   app: string;
   version: string;

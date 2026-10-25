@@ -33,6 +33,71 @@ export function OutputClassPill() {
   );
 }
 
+function elapsed(s: number | undefined): string {
+  const t = Math.max(0, Math.floor(s ?? 0));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}
+
+/** A ring that fills with the fraction done, or spins when the phase has no count. */
+function ProgressRing({ fraction }: { fraction: number | null }) {
+  const r = 6;
+  const c = 2 * Math.PI * r;
+  const spinning = fraction == null;
+  return (
+    <svg viewBox="0 0 16 16" className={cn("size-4 shrink-0 -rotate-90", spinning && "animate-spin")} aria-hidden>
+      <circle cx="8" cy="8" r={r} fill="none" stroke="rgb(var(--line-strong))" strokeWidth="2" />
+      <circle
+        cx="8"
+        cy="8"
+        r={r}
+        fill="none"
+        stroke="rgb(var(--accent))"
+        strokeWidth="2"
+        strokeLinecap="round"
+        strokeDasharray={c}
+        strokeDashoffset={spinning ? c * 0.7 : c * (1 - Math.min(1, Math.max(0, fraction)))}
+        style={{ transition: spinning ? undefined : "stroke-dashoffset 300ms ease-out" }}
+      />
+    </svg>
+  );
+}
+
+/**
+ * What the back end is busy with: the phase, how far it is and for how long, from GET /api/progress.
+ * The window stays usable meanwhile; the result appears when the job is done.
+ */
+export function ProgressPill() {
+  const busy = useApp((s) => s.busy);
+  const p = useApp((s) => s.progress);
+  if (!busy) return null;
+  const label = p?.label || busy.replace(/…$/, "");
+  const fraction = p?.fraction ?? null;
+  const counted = fraction != null && p?.total ? `${(p.done ?? 0).toLocaleString()} of ${p.total.toLocaleString()}` : null;
+  return (
+    <Tooltip
+      content={
+        <span className="block max-w-[280px] leading-snug">
+          {busy.replace(/…$/, "")}
+          {p?.label && <> · {p.label}{counted && ` (${counted})`}</>}
+          <span className="mt-1 block text-muted">You can keep looking around; the result appears when this is done.</span>
+        </span>
+      }
+    >
+      <div
+        role="status"
+        aria-live="polite"
+        data-testid="progress-pill"
+        className="inline-flex h-7 min-w-0 shrink select-none items-center gap-2 rounded-full border border-line-strong bg-raised px-2.5 text-xs"
+      >
+        <ProgressRing fraction={fraction} />
+        <span className="truncate text-fg">{label}</span>
+        {fraction != null && <span className="font-mono tabular-nums text-fg">{Math.floor(fraction * 100)}%</span>}
+        {p?.elapsed_s != null && <span className="font-mono tabular-nums text-muted">· {elapsed(p.elapsed_s)}</span>}
+      </div>
+    </Tooltip>
+  );
+}
+
 const MODES: { value: ThemeMode; label: string; tip: string; Icon: typeof Sun }[] = [
   { value: "system", label: "System", tip: "Follow the Windows light/dark setting", Icon: Monitor },
   { value: "light", label: "Light", tip: "Light: Blueprint", Icon: Sun },
@@ -64,8 +129,6 @@ function ThemeModeSwitch() {
 export function TopBar() {
   const program = useApp((s) => s.session?.program);
   const config = useApp((s) => s.session?.config);
-  const busy = useApp((s) => s.busy);
-
   return (
     <header className="relative flex shrink-0 items-center gap-4 border-b border-line bg-panel px-4" style={{ height: "var(--topbar-h)" }}>
       <div className="flex shrink-0 items-center gap-2.5">
@@ -95,7 +158,7 @@ export function TopBar() {
           </div>
         </Tooltip>
       </div>
-      {busy && <span className="truncate text-xs text-muted animate-pulse2">{busy}</span>}
+      <ProgressPill />
       <div className="ml-auto flex shrink-0 items-center gap-2">
         <OutputClassPill />
         <div className="mx-1 h-5 w-px bg-line" />

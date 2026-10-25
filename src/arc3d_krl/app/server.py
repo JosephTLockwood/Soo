@@ -17,7 +17,7 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from .. import __version__, packs, robots, slicer
+from .. import __version__, packs, progress, robots, slicer
 from ..diagnostics import ConversionError
 from ..export import ExportBlocked, Mode, convert_text
 from .session import Session, SessionError, resource_root
@@ -54,6 +54,10 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
             sent = request.headers.get(TOKEN_HEADER, "")
             if not hmac.compare_digest(sent.encode(), token.encode()):
                 return JSONResponse({"detail": "missing or wrong token"}, status_code=401)
+        # Requests that change or (re)build the session are a job GET /api/progress can follow.
+        if path.startswith("/api/") and (request.method != "GET" or path == "/api/session"):
+            with progress.job():
+                return await call_next(request)
         return await call_next(request)
 
     @app.exception_handler(SessionError)
@@ -77,6 +81,11 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.get("/api/session")
     def get_session():
         return session.view()
+
+    @app.get("/api/progress")
+    def get_progress():
+        """What the running job is doing (never waits for it): {active: false} when idle."""
+        return progress.snapshot()
 
     # Example programs shipped with the app (examples/, bundled into the exe): the start
     # screen's samples, so they always match the shipped mock config.
@@ -250,7 +259,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
             if not isinstance(body, dict):
                 raise SessionError(422, "body must be a JSON object")
             await run_in_threadpool(session.open_model, str(_need(body, "path")), str(body.get("mode") or "replace"))
-            return session.view()
+            return await run_in_threadpool(session.view)
         limit = slicer.MAX_MODEL_BYTES
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > limit:
@@ -267,7 +276,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         name = request.query_params.get("name") or "part.step"
         mode = request.query_params.get("mode") or "replace"
         await run_in_threadpool(session.import_model, name, data, mode)
-        return session.view()
+        return await run_in_threadpool(session.view)
 
     @app.put("/api/plate/settings")
     def plate_settings(body: dict = Body(...)):

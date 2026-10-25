@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { ApiError, type Api, type ModelMode } from "@/api/client";
-import type { Diagnostic, DialogKind, OrientationSuggestion, PartUpdate, ProgramView, SectionUpdate, SessionView, SettingsUpdate, SliceSettings } from "@/api/types";
+import type { Diagnostic, DialogKind, OrientationSuggestion, PartUpdate, ProgramView, Progress, SectionUpdate, SessionView, SettingsUpdate, SliceSettings } from "@/api/types";
 import { effectiveLayers, movesByLine } from "@/lib/geometry";
 import { buildTraceIndex, type TraceIndex } from "@/lib/trace";
 import { buildRobotIndex, type RobotIndex } from "@/lib/robot";
@@ -71,6 +71,8 @@ interface AppState {
   bootError: string | null;
   session: SessionView | null;
   busy: string | null;
+  /** the back end's progress on the busy job, polled while busy (null before the first answer) */
+  progress: Progress | null;
   tab: Tab;
   selection: Selection;
   view: ViewState;
@@ -124,6 +126,7 @@ export const useApp = create<AppState>(() => ({
   bootError: null,
   session: null,
   busy: null,
+  progress: null,
   tab: "problems",
   selection: { line: null, moveId: null, origin: null, seq: 0 },
   view: initialView,
@@ -207,12 +210,37 @@ export async function requestSession(fn: () => Promise<SessionView>): Promise<Se
   return get().session ?? s;
 }
 
+const PROGRESS_POLL_MS = 400;
+
+/** Ask the back end how far the busy job is, until it is no longer busy. Returns the stop function. */
+function pollProgress(a: Api): () => void {
+  let stopped = false;
+  let timer: ReturnType<typeof setTimeout>;
+  const tick = async () => {
+    try {
+      const p = await a.progress();
+      if (!stopped && p.active) set({ progress: p });
+    } catch {
+      /* a missed poll is fine: the next one tries again */
+    }
+    if (!stopped) timer = setTimeout(tick, PROGRESS_POLL_MS);
+  };
+  timer = setTimeout(tick, PROGRESS_POLL_MS);
+  return () => {
+    stopped = true;
+    clearTimeout(timer);
+  };
+}
+
 async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
-  set({ busy: label });
+  set({ busy: label, progress: null });
+  const a = get().api;
+  const stop = a ? pollProgress(a) : () => {};
   try {
     return await fn();
   } finally {
-    set({ busy: null });
+    stop();
+    set({ busy: null, progress: null });
   }
 }
 

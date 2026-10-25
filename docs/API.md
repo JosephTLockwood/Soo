@@ -147,6 +147,7 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 |---|---|---|---|
 | GET | /api/health | – | `{app:"arc3d-krl", version, desktop: boolean}` |
 | GET | /api/session | – | `SessionView` |
+| GET | /api/progress | – | `{active:false}` when idle, else `{active:true, phase, label, done, total, fraction, elapsed_s}`; answers while a job runs (see below) |
 | POST | /api/config/open | `{path}` | `SessionView` |
 | PUT | /api/config/sections/{name} | `{status, values, note, verified_by, verified_on}` | `SessionView` |
 | PUT | /api/config/settings | `{gcode?: {...}, krl?: {...}}` | `SessionView` |
@@ -182,6 +183,17 @@ Errors: `{detail: string, diagnostics?: Diagnostic[]}` with
 
 A program with G-code errors is **not** an HTTP error: `POST /api/program/*` returns 200
 with `ok:false` and the diagnostics, so the UI can show them against the source.
+
+### Progress (v1.5 addition)
+
+Requests that change or rebuild the session (every non-GET, and GET /api/session) are one *job*.
+The work reports where it is and `GET /api/progress` reads it from another thread, so the UI can
+poll it (every 400 ms) while its own request is still running. `phase` is one of `read` (the
+model file; no count), `slice` (layers), `plan` (reading the program back, planning, KRL
+preview), `poses` (preparing, then one search pass per repair round: `label` says which pass)
+and `check` (the robot check's steps). `fraction` is `done / total` within the phase, or null
+when the phase has no count; `elapsed_s` is since the job started. The UI shows the Soo Locks
+loader while a part is read and sliced, then this in the top bar's progress pill.
 
 ## Robot simulation (v1.1 addition)
 

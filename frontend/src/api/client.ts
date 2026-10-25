@@ -7,6 +7,7 @@ import type {
   PackImportResult,
   PackKind,
   PackList,
+  Progress,
   OrientationSuggestion,
   PartUpdate,
   RobotEntry,
@@ -154,6 +155,7 @@ export function createApi(t: Transport) {
   return {
     health: () => t.request<Health>("GET", "/api/health"),
     session: () => t.request<SessionView>("GET", "/api/session"),
+    progress: () => t.request<Progress>("GET", "/api/progress"),
     openConfig: (path: string) => t.request<SessionView>("POST", "/api/config/open", { path }),
     putSection: (name: string, update: SectionUpdate) =>
       t.request<SessionView>("PUT", `/api/config/sections/${encodeURIComponent(name)}`, update),

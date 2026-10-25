@@ -185,6 +185,7 @@ export function createMockTransport(opts: MockOptions = {}): Transport {
   const handlers: Record<string, (body: any, path: string) => unknown> = {
     "GET /api/health": () => ({ app: "arc3d-krl", version: "0.1.0-mock", desktop: !!opts.desktop }),
     "GET /api/session": () => session(),
+    "GET /api/progress": () => ({ active: false }),
     "POST /api/config/open": (b: { path: string }) => {
       if (!b?.path) throw new ApiError(422, "path is required");
       if (!/\.toml$/i.test(b.path)) throw new ApiError(404, `File not found: ${b.path}`);

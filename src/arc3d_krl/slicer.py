@@ -1060,7 +1060,9 @@ def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Findin
     reach = h * math.tan(math.radians(st.max_overhang_deg))
     tilting = deposition is not None and st.tilt_torch
     w = st.bead_width_mm
+    progress.phase("slice", "Slicing layers", n_layers)
     for i in range(n_layers):
+        progress.advance(i)
         z_cut = (i + 0.5) * h
         beads: list[Bead] = []
         layer_region: list = []
@@ -1417,6 +1419,7 @@ def run(plate: Plate, deposition=None) -> SliceResult:
     """Slice and write G-code. deposition: the config's [deposition] when it is usable (see
     slice_plate); None slices with the vertical torch, as when it is unknown."""
     layers, findings, stats = slice_plate(plate, deposition)
+    progress.phase("slice", "Writing the G-code")
     text, layer_line, bead_line = to_gcode(plate, layers, stats)
     notes = [(p.name, n) for p in plate.parts for n in p.mesh.notes]
     diags = diagnostics(findings, layer_line, text.split("\n"), notes, bead_line)

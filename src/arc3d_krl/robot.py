@@ -43,7 +43,7 @@ from typing import Any
 
 import numpy as np
 
-from . import robots
+from . import progress, robots
 from .config import CellBox, CellConfig, ProcessGeometry, RobotDims, RobotModel, Status, TorchCapsule
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame
@@ -1227,12 +1227,15 @@ class _Checker:
 
     # --- output ---------------------------------------------------------------------------
     def run(self) -> RobotCheck:
-        self._samples()
-        self._solve()
-        self._check_joints()
-        self._check_tool_geometry()
+        steps = (self._samples, self._solve, self._check_joints, self._check_tool_geometry)
+        progress.phase("check", "Robot check", len(steps) + 2)
+        for k, step in enumerate(steps):
+            progress.advance(k)
+            step()
         fk = forward(self.m.dims, self.q)
+        progress.advance(len(steps))
         self._check_collisions(fk)
+        progress.advance(len(steps) + 1)
         self._check_as_built(fk)
         if self.dropped:
             self.diags.append(
