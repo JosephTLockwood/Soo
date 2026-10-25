@@ -61,6 +61,12 @@ COARSE_ABOVE_MOVES = 3000  # free moves; fewer: one full search, every turn of e
 KEY_MM = 25.0  # inside a bead, a key move at least every this much path ...
 KEY_AXIS_DEG = 10.0  # ... or wherever the tool axis has turned this much since the last key move
 WINDOW_DEG = TURN_STEP_DEG + 0.5  # the full search looks at turns this close to the coarse answer
+# A repair round opens the window (every turn) around a move the check failed on: the key interval
+# holding it, the stretch whose shape the coarse pass decided. If it fails there again, the next
+# round opens twice as many key intervals either side (1, 2, 4, ...), so how far back the way out
+# starts need not be guessed. The upright vase's layer 2 (45 deg lean at table level) needs 3 key
+# intervals: the turn must leave the coarse answer well before the table blocks it (layers 1-3 alone:
+# full search 0 errors; windowed 2 after 8 rounds; opened by a fixed 1 / 2 / 3 intervals: 1 / 1 / 0).
 
 
 def _tool_rotations(axes: np.ndarray, turns_deg: np.ndarray, torch_axis: str) -> np.ndarray:
@@ -128,6 +134,8 @@ class _Optimiser:
         self.ref = rb.reference_joints(self.m)
         self.passes = 0  # searches run, for the progress display
         self.keys: np.ndarray | None = None  # key moves of a long program (_keys)
+        self.opened: np.ndarray | None = None  # per move: the window is open, every turn (_open)
+        self.open_reach: dict[int, int] = {}  # key interval -> key intervals opened either side of it
 
     # --- candidates ----------------------------------------------------------------------
     def _candidates(self) -> None:
@@ -364,7 +372,8 @@ class _Optimiser:
     def _window(self, node: np.ndarray, key_path: np.ndarray, full: list[np.ndarray]) -> list[np.ndarray]:
         """Per move, the states whose turn lies within WINDOW_DEG of the turn the coarse pass gives
         there (between two key moves: along the path, the short way round). A move none of whose
-        nearby states passes the hard limits keeps all its states."""
+        nearby states passes the hard limits keeps all its states, and so does a move a repair
+        round opened (_open)."""
         keys = self.keys
         n = len(self.moves)
         turn_of = self.c_turn[self.s_cand]
@@ -382,12 +391,35 @@ class _Optimiser:
         for i in range(n):
             idx = full[i]
             t = turn_of[idx]
-            if len(idx) <= 1 or np.isnan(t).all() or np.isnan(target[i]):
+            if len(idx) <= 1 or np.isnan(t).all() or np.isnan(target[i]) or (self.opened is not None and self.opened[i]):
                 out.append(idx)  # a fixed pose, or no turn to aim at: nothing to narrow
                 continue
             near = idx[np.abs((t - target[i] + 180.0) % 360.0 - 180.0) <= WINDOW_DEG]
             out.append(near if near.size and (node[near] < BANNED).any() else idx)
         return out
+
+    def _open(self, moves: set[int]) -> bool:
+        """Open the window of a long program around these moves (they failed the check): the key
+        interval holding each searches every turn from now on; one opened before opens twice as
+        far either side. Returns whether any move was newly opened."""
+        if self.keys is None or not moves:
+            return False
+        if self.opened is None:
+            self.opened = np.zeros(len(self.moves), dtype=bool)
+        before = int(self.opened.sum())
+        last = len(self.keys) - 1
+        grown = set()
+        for mv in moves:
+            k = int(np.searchsorted(self.keys, mv, "right")) - 1  # the key interval keys[k]..keys[k + 1]
+            if k not in grown:
+                reach = self.open_reach.get(k)
+                self.open_reach[k] = 0 if reach is None else max(1, 2 * reach)
+                grown.add(k)
+            r = self.open_reach[k]
+            lo = int(self.keys[max(0, k - r)]) if k >= 0 else 0
+            hi = int(self.keys[min(last, k + 1 + r)]) if k < last else len(self.moves) - 1
+            self.opened[lo:hi + 1] = True
+        return int(self.opened.sum()) > before
 
     def _dp(self, node: np.ndarray, seq: np.ndarray, allowed: list[np.ndarray], memo_name: str | None
             ) -> tuple[np.ndarray, float, list[int], list[int]]:
@@ -580,7 +612,9 @@ class _Optimiser:
             for e in errors:
                 for mv in range(e["move"], e.get("last_move", e["move"]) + 1):
                     hit.update((mv - 1, mv))
-            changed = False
+            # A long program: the turns away from the coarse answer may hold the way out, so the
+            # failed stretch searches every turn from now on.
+            changed = self._open({mv for mv in hit if 0 <= mv < len(self.moves)})
             for mv in sorted(hit):
                 if 0 <= mv < len(self.moves) and _free(self.plan.moves[mv]):
                     st = path[mv]

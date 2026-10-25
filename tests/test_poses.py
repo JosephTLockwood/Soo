@@ -271,3 +271,17 @@ def test_the_two_level_search_on_tilted_parts(cfg, monkeypatch, part):
     assert two.keys is not None and 0 < len(two.keys) < len(two.moves)
     assert len(errors(two_check)) <= len(errors(full_check))
     assert two.total_cost <= full.total_cost * 1.25 + 1.0
+
+
+def test_a_failed_stretch_of_a_long_program_searches_every_turn(cfg, monkeypatch):
+    """The upright vase's layer 2 leans the torch 45 deg at table level. The turn must leave the
+    coarse pass's answer several moves before the table blocks it (the forearm would hit it while
+    the turn swings). The full search finds that way; the two-level search's window hid it (2
+    collisions left after every repair round) until a failed stretch opens to every turn."""
+    text = (ROOT / "tests" / "data" / "vase_layers_1-3.gcode").read_text(encoding="utf-8")
+    full = analyze(text, cfg, name="vase.gcode")["robot"]
+    assert full["optimiser"]["free_moves"] < poses.COARSE_ABOVE_MOVES  # searched in full, every turn
+    assert not [i for i in full["issues"] if i["severity"] == "error"]
+    monkeypatch.setattr(poses, "COARSE_ABOVE_MOVES", 100)  # the same program as a long one
+    windowed = analyze(text, cfg, name="vase.gcode")["robot"]
+    assert not [i for i in windowed["issues"] if i["severity"] == "error"]
