@@ -1,0 +1,46 @@
+{
+ "part": "stanford-bunny",
+ "read_s": 0.6,
+ "up": "+X",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 2.1,
+ "slice_flags": {
+  "SLICE_MODEL": 1,
+  "SLICE_NO_SUPPORT": 16,
+  "SLICE_BEAD_OVERHANG": 37,
+  "SLICE_NOT_DEPOSITED": 4,
+  "SLICE_OPEN_SECTION": 1
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 88.1,
+ "moves": 6981,
+ "rounds": [
+  21,
+  18,
+  5,
+  3,
+  3,
+  3,
+  3,
+  3,
+  2,
+  2,
+  2,
+  1,
+  1,
+  1,
+  3,
+  3
+ ],
+ "errors": 1,
+ "error_kinds": {
+  "joint_limit": 1
+ },
+ "error_samples": [
+  "L166 joint limit: A6 outside [-350, 350] on 36 consecutive moves (L166\u2013L201)"
+ ],
+ "blocking": [
+  "ROBOT_JOINT_LIMIT"
+ ]
+}

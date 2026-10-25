@@ -1,0 +1,32 @@
+{
+ "part": "torus_flat",
+ "read_s": 0.0,
+ "up": "+Y",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 1.2,
+ "slice_flags": {
+  "SLICE_NO_SUPPORT": 8,
+  "SLICE_BEAD_OVERHANG": 25,
+  "SLICE_NOT_DEPOSITED": 4,
+  "SLICE_OPEN_SECTION": 3
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 41.9,
+ "moves": 5670,
+ "rounds": [
+  16,
+  7,
+  11,
+  2,
+  2,
+  2,
+  2,
+  1,
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

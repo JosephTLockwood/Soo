@@ -1,0 +1,24 @@
+{
+ "part": "armadillo",
+ "read_s": 0.7,
+ "up": "+Z",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 2.7,
+ "slice_flags": {
+  "SLICE_BEAD_OVERHANG": 56,
+  "SLICE_NO_SUPPORT": 16,
+  "SLICE_NOT_DEPOSITED": 3
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 32.8,
+ "moves": 12138,
+ "rounds": [
+  7,
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

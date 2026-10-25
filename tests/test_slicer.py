@@ -397,3 +397,50 @@ def _die(path, conn):  # module level: the reader runs in a spawned process
     import os
 
     os._exit(3)
+
+
+def _simplify_keep_reference(pts, tol):
+    """Douglas-Peucker one interval at a time (the slicer's version before 2026-10-25)."""
+    if len(pts) < 3:
+        return np.ones(len(pts), dtype=bool)
+    keep = np.zeros(len(pts), dtype=bool)
+    keep[0] = keep[-1] = True
+    stack = [(0, len(pts) - 1)]
+    while stack:
+        i, j = stack.pop()
+        if j <= i + 1:
+            continue
+        a, b = pts[i], pts[j]
+        ab = b - a
+        L = math.hypot(*ab)
+        seg = pts[i + 1:j] - a
+        dist = np.abs(ab[0] * seg[:, 1] - ab[1] * seg[:, 0]) / L if L > 1e-12 else np.hypot(seg[:, 0], seg[:, 1])
+        k = int(np.argmax(dist))
+        if dist[k] > tol:
+            m = i + 1 + k
+            keep[m] = True
+            stack += [(i, m), (m, j)]
+    return keep
+
+
+def test_simplify_keeps_the_same_points_as_one_interval_at_a_time():
+    rng = np.random.default_rng(7)
+    cases = [np.zeros((0, 2)), np.zeros((2, 2)), np.array([[0, 0], [1, 1e-3], [2, 0]]),
+             np.array([[0, 0], [1, 1], [2, 0], [3, 1], [4, 0.0]]),  # ties: the first maximum splits
+             np.array([[0, 0], [1, 0], [1, 1], [0, 1], [0, 0.0]])]  # closed: zero-length chord
+    for n in (3, 10, 200, 3000):
+        walk = np.cumsum(rng.normal(scale=0.05, size=(n, 2)), axis=0)
+        cases += [walk, np.vstack([walk, walk[:1]])]
+        t = np.linspace(0, 2 * math.pi, n)
+        circle = np.c_[50 * np.cos(t), 50 * np.sin(t)]
+        cases += [circle, np.round(circle, 1)]  # rounded: many equal distances
+    for pts in cases:
+        for tol in (0.0, slicer.SIMPLIFY_MM, 0.5, 100.0):
+            assert np.array_equal(slicer._simplify_keep(pts, tol), _simplify_keep_reference(pts, tol)), (len(pts), tol)
+    # several polylines in one call (section() simplifies all the loops of a layer at once)
+    many = [c for c in cases if len(c) >= 2]
+    sizes = np.array([len(c) for c in many])
+    ends = np.cumsum(sizes)
+    keep = slicer._simplify_keep(np.vstack(many), slicer.SIMPLIFY_MM, ends - sizes, ends - 1)
+    for c, k in zip(many, np.split(keep, ends[:-1])):
+        assert np.array_equal(k, _simplify_keep_reference(c, slicer.SIMPLIFY_MM))

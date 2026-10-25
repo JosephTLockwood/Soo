@@ -1,0 +1,19 @@
+{
+ "part": "cylinder_lying",
+ "read_s": 0.0,
+ "up": "+Y",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 0.7,
+ "slice_flags": {},
+ "max_tilt_deg": 0.0,
+ "analysis_s": 1.0,
+ "moves": 5473,
+ "rounds": [
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

@@ -1,0 +1,25 @@
+{
+ "part": "benchy",
+ "read_s": 3.3,
+ "up": "+Z",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 1.4,
+ "slice_flags": {
+  "SLICE_MODEL": 1,
+  "SLICE_BEAD_OVERHANG": 27,
+  "SLICE_NO_SUPPORT": 6,
+  "SLICE_NOT_DEPOSITED": 3,
+  "SLICE_OPEN_SECTION": 1
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 16.9,
+ "moves": 5603,
+ "rounds": [
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

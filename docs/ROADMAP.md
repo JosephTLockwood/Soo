@@ -75,11 +75,14 @@ Status as of 2026-10-25. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
   Result: the anchor, Benchy, the upright vase and 20 of the 21 corpus parts plan with 0 robot errors; the
   Stanford bunny has 1. The vase lying on its side does not (39 errors: 45° lean at table level over long
   stretches, and A6 winding across many leaning loops); Suggest orientation stands it up.
-- ⬜ **Orientation hint before the robot planning** (found 2026-10-25 in Soo.exe): importing a part runs the
-  whole analysis for the orientation it arrived in before the hint can offer a better one. The vase (saved
-  Y-up, so lying): 1,108 s until the hint, then 319 s after applying it. Fix: answer the import after slicing
-  (with the hint) and run the analysis as a second request the user can replace by applying the hint. Changes
-  the API (docs/API.md) and the store.
+- ✅ **Orientation hint before the robot planning** (2026-10-25): a dropped part is imported with
+  `analyse=later` (path drawn, robot planning pending), the hint is asked, then
+  `POST /api/program/analyse` plans the robot. Any edit (Apply, a setting, the config) stops a running
+  planning as it starts, at its next progress report or collision-test chunk (longest gap on the lying
+  vase: 7.6 s, was 29 s), and is not held up by it. Suggest orientation also got faster: Douglas-Peucker
+  over all intervals of a level at once (same G-code on all 25 parts) and the six up axes in worker
+  processes above 80M face-layers (vase 22.7 s -> 4.7 s). Soo.exe, vase dropped Y-up: hint 26 s after the
+  drop (was 1,108 s); Apply -> done 327 s.
 - ⬜ **Arm configuration change at travel moves** (to decide): one configuration (S/T) per program today, as a
   LIN cannot change it. A PTP at a travel move could switch the wrist where a part needs it (the lying 45°
   cone held A4 near its limit). Changes the KRL output.

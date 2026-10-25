@@ -28,6 +28,7 @@ import hashlib
 import io
 import math
 import multiprocessing
+from concurrent.futures import ProcessPoolExecutor
 import re
 import tempfile
 import time
@@ -518,7 +519,7 @@ def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, 
         start.setdefault(k, []).append(i)
     ends = keys[:, 1].tolist()
     used = np.zeros(len(keys), dtype=bool)
-    loops: list[np.ndarray] = []
+    chains: list[np.ndarray] = []
     broken = 0
 
     def leaving(key: int) -> int | None:
@@ -544,11 +545,16 @@ def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, 
         if not closed:
             broken += 1
             continue
-        # A fine mesh cuts into thousands of tiny segments: simplify here, before any polygon work.
-        loop = _simplify(np.vstack([pts[chain, 0], pts[chain[0], 0]]), SIMPLIFY_MM)[:-1]
-        if len(loop) >= 3:
-            loops.append(loop)
-    return loops, broken
+        chains.append(np.vstack([pts[chain, 0], pts[chain[0], 0]]))
+    # A fine mesh cuts into thousands of tiny segments: simplify here, before any polygon work
+    # (all the loops of the layer in one go).
+    if not chains:
+        return [], broken
+    sizes = np.array([len(c) for c in chains])
+    ends = np.cumsum(sizes)
+    keep = _simplify_keep(np.vstack(chains), SIMPLIFY_MM, ends - sizes, ends - 1)
+    loops = [c[k][:-1] for c, k in zip(chains, np.split(keep, ends[:-1]))]
+    return [loop for loop in loops if len(loop) >= 3], broken
 
 
 def _length(pts: np.ndarray) -> float:
@@ -560,28 +566,49 @@ def _simplify(pts: np.ndarray, tol: float) -> np.ndarray:
     return pts[_simplify_keep(pts, tol)]
 
 
-def _simplify_keep(pts: np.ndarray, tol: float) -> np.ndarray:
-    """The points _simplify keeps, as a mask."""
-    if len(pts) < 3:
-        return np.ones(len(pts), dtype=bool)
-    keep = np.zeros(len(pts), dtype=bool)
-    keep[0] = keep[-1] = True
-    stack = [(0, len(pts) - 1)]
-    while stack:
-        i, j = stack.pop()
-        if j <= i + 1:
-            continue
-        a, b = pts[i], pts[j]
-        ab = b - a
-        L = math.hypot(*ab)
-        seg = pts[i + 1:j] - a
-        dist = np.abs(ab[0] * seg[:, 1] - ab[1] * seg[:, 0]) / L if L > 1e-12 else np.hypot(seg[:, 0], seg[:, 1])
-        k = int(np.argmax(dist))
-        if dist[k] > tol:
-            m = i + 1 + k
-            keep[m] = True
-            stack += [(i, m), (m, j)]
-    return keep
+def _simplify_keep(pts: np.ndarray, tol: float, starts: np.ndarray | None = None,
+                   stops: np.ndarray | None = None) -> np.ndarray:
+    """The points _simplify keeps, as a mask. starts/stops: several polylines in one array, the
+    first and last point of each (default: one polyline, all of pts).
+
+    Douglas-Peucker splits an interval at its interior point furthest from the chord (the first
+    such point on a tie) while that is more than tol away. Intervals never affect each other, so
+    all the intervals of one level are split at once with array operations (one level per pass,
+    not one interval: a fine STEP mesh cuts into loops of thousands of points, and the vase's
+    orientation scoring spent 13 of 22 s in a loop over intervals). Every distance is computed
+    with the same float operations as the one-interval-at-a-time version, so the result is
+    identical (tests/test_slicer.py compares the two)."""
+    n = len(pts)
+    if starts is None:
+        if n < 3:
+            return np.ones(n, dtype=bool)
+        starts, stops = np.array([0]), np.array([n - 1])
+    keep = np.zeros(n, dtype=bool)
+    keep[starts] = keep[stops] = True
+    lo, hi = np.asarray(starts), np.asarray(stops)
+    while True:
+        inner = hi - lo - 1
+        has = inner > 0
+        lo, hi, inner = lo[has], hi[has], inner[has]
+        if not lo.size:
+            return keep
+        owner = np.repeat(np.arange(lo.size), inner)  # interval of each interior point
+        first = np.cumsum(inner) - inner  # where each interval's points start in the flat arrays
+        idx = lo[owner] + 1 + np.arange(int(inner.sum())) - first[owner]
+        ab = pts[hi] - pts[lo]
+        length = np.array([math.hypot(x, y) for x, y in ab.tolist()])
+        seg = pts[idx] - pts[lo][owner]
+        ab_o, len_o = ab[owner], length[owner]
+        line = len_o > 1e-12
+        dist = np.hypot(seg[:, 0], seg[:, 1])
+        dist[line] = np.abs(ab_o[line, 0] * seg[line, 1] - ab_o[line, 1] * seg[line, 0]) / len_o[line]
+        far = np.maximum.reduceat(dist, first)
+        at_max = np.flatnonzero(dist == far[owner])
+        _, head = np.unique(owner[at_max], return_index=True)  # the first point at each maximum
+        split = idx[at_max[head]]
+        go = far > tol
+        keep[split[go]] = True
+        lo, hi = np.concatenate([lo[go], split[go]]), np.concatenate([split[go], hi[go]])
 
 
 # --- beads ---------------------------------------------------------------------------------
@@ -1229,6 +1256,13 @@ def _unsupported_mm2(region, below, reach_mm: float) -> float:
 # --- orientation suggestion ---------------------------------------------------------------
 
 SUGGEST_TURNS_DEG = (0.0, 45.0, 90.0, 135.0)
+# Scoring the six up axes is one overhang_profile each, independent: above this much work (faces
+# x layers, summed over the axes) they run in six processes. Measured 2026-10-25 (21-part corpus
+# and the reference parts, mock bead): serial scoring costs 36-47 ns per face-layer on big meshes
+# (vase 285M: 10.3 s, Stanford bunny 29M: 1.2 s, armadillo 39M: 1.8 s), and starting six spawned
+# workers that import the slicer costs 2.0-2.6 s. Parallel saves about 5/6 of the serial time, so
+# it wins above 2.6 s / (5/6 x 40 ns) = 78M. Every corpus part but the vase stays serial.
+SUGGEST_PARALLEL_ABOVE = 80_000_000
 
 
 def overhang_profile(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> list[float]:
@@ -1254,6 +1288,14 @@ def overhang_profile(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> list[fl
     return out
 
 
+def _profile_or_error(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> list[float] | str:
+    """overhang_profile, or the SliceError's message (also runs in a worker process)."""
+    try:
+        return overhang_profile(v, f, st)
+    except SliceError as exc:
+        return str(exc)
+
+
 def suggest_orientation(part: Part, st: SliceSettings,
                         volume: tuple[tuple[float, ...], tuple[float, ...]] | None = None) -> list[dict[str, Any]]:
     """Every up axis x SUGGEST_TURNS_DEG for `part`, best first. Nothing is applied here.
@@ -1266,13 +1308,20 @@ def suggest_orientation(part: Part, st: SliceSettings,
     footprint). A candidate that does not fit ranks below every one that does."""
     st.validate()
     out: list[dict[str, Any]] = []
+    placed = {up: replace(part, up=up, rotate_deg=0.0).placed() for up in UP_AXES}
+    faces = part.mesh.faces
+    work = len(faces) * sum(max(1, round(float(v[:, 2].max()) / st.layer_height_mm)) for v in placed.values())
+    if work > SUGGEST_PARALLEL_ABOVE:
+        with ProcessPoolExecutor(len(UP_AXES), mp_context=multiprocessing.get_context("spawn")) as ex:
+            profiles = dict(zip(UP_AXES, ex.map(_profile_or_error, placed.values(), [faces] * len(UP_AXES),
+                                                [st] * len(UP_AXES))))
+    else:
+        profiles = {up: _profile_or_error(v, faces, st) for up, v in placed.items()}
     for up in UP_AXES:
-        v0 = replace(part, up=up, rotate_deg=0.0).placed()
-        height = float(v0[:, 2].max())
-        try:
-            prof = overhang_profile(v0, part.mesh.faces, st)
-        except SliceError as exc:
-            out.append({"up": up, "rotate_deg": 0.0, "error": str(exc), "height_mm": round(height, 3)})
+        height = float(placed[up][:, 2].max())
+        prof = profiles[up]
+        if isinstance(prof, str):
+            out.append({"up": up, "rotate_deg": 0.0, "error": prof, "height_mm": round(height, 3)})
             continue
         total, worst = float(sum(prof)), float(max(prof))
         flagged = [i + 1 for i, a in enumerate(prof) if a > 0]

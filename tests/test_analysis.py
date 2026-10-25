@@ -10,7 +10,7 @@ from conftest import ARCS, ERRORS, HEADER, MOCK_CONFIG, SQUARE, TEMPLATE_CONFIG
 
 # Keys of ProgramView and its parts in docs/API.md.
 PROGRAM_KEYS = {
-    "name", "path", "sha256", "text", "line_count", "ok", "stage_failed", "diagnostics", "moves", "events",
+    "name", "path", "sha256", "text", "line_count", "ok", "stage_failed", "analysis", "diagnostics", "moves", "events",
     "layers", "stats", "bounds", "scene", "krl", "checks", "production_blockers", "robot",
 }  # fmt: skip
 MOVE_KEYS = {"id", "line", "kind", "deposit", "bead", "layer", "start", "end", "feed_mm_min", "vel_m_s", "tool_axis", "turn_deg"}

@@ -1,0 +1,33 @@
+{
+ "part": "cone_out_30",
+ "read_s": 0.0,
+ "up": "+Z",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 3.9,
+ "slice_flags": {
+  "SLICE_BEAD_OVERHANG": 101,
+  "SLICE_NOT_DEPOSITED": 1
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 106.9,
+ "moves": 7816,
+ "rounds": [
+  17,
+  5,
+  4,
+  3,
+  2,
+  1,
+  1,
+  7,
+  2,
+  5,
+  1,
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

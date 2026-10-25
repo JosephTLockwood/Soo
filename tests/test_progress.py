@@ -1,6 +1,7 @@
 """Progress of the long job (progress.py) and GET /api/progress."""
 
 import threading
+import time
 
 from fastapi.testclient import TestClient
 
@@ -8,6 +9,7 @@ from arc3d_krl import progress
 from arc3d_krl.app.server import create_app
 from arc3d_krl.app.session import Session
 
+from conftest import SQUARE
 from test_slicer import BOX, H, TOKEN
 
 
@@ -70,3 +72,164 @@ def test_progress_answers_while_a_job_runs():
     finally:
         release.set()
         t.join()
+
+
+def test_a_job_per_request_and_the_last_started_is_shown():
+    """Two requests at once (the robot planning, then a re-slice) each report to their own job;
+    the snapshot shows the one started last, with its own elapsed time."""
+    first_in, second_done, release = threading.Event(), threading.Event(), threading.Event()
+
+    def first():
+        with progress.job():
+            progress.phase("poses", "Choosing torch poses", 10)
+            first_in.set()
+            release.wait(5)
+
+    t = threading.Thread(target=first)
+    t.start()
+    try:
+        first_in.wait(5)
+        with progress.job():
+            progress.phase("slice", "Slicing layers", 4)
+            s = progress.snapshot()
+            assert s["phase"] == "slice" and s["total"] == 4
+            second_done.set()
+        assert progress.snapshot()["phase"] == "poses"  # the first is still running
+    finally:
+        release.set()
+        t.join()
+    assert progress.snapshot() == {"active": False}
+
+
+def test_cancel_when_stops_the_work_at_its_next_report():
+    stop = False
+    reached = []
+    with progress.cancel_when(lambda: stop):
+        progress.phase("poses", "Choosing torch poses", 3)
+        reached.append(1)
+        stop = True
+        try:
+            progress.advance(1)
+            reached.append(2)
+        except progress.Cancelled:
+            pass
+    assert reached == [1]
+    assert not issubclass(progress.Cancelled, Exception)  # analyze() turns every Exception into a diagnostic
+    progress.advance(2)  # outside: no check
+
+
+def _drop(client, query=""):
+    return client.post(f"/api/model/import?name=part.stl&mode=replace{query}", content=BOX,
+                       headers={**H, "content-type": "application/octet-stream"})
+
+
+def test_import_with_analyse_later_answers_before_the_robot_planning(monkeypatch):
+    from arc3d_krl import analysis
+
+    calls = []
+    real = analysis.optimise_and_check
+    monkeypatch.setattr(analysis, "optimise_and_check", lambda *a: (calls.append(1), real(*a))[1])
+    client = TestClient(create_app(Session(settings_path=None), TOKEN))
+    r = _drop(client, "&analyse=later")
+    assert r.status_code == 200, r.text
+    p = r.json()["program"]
+    assert p["analysis"] == "pending" and not p["ok"] and p["krl"] is None and not calls
+    assert p["moves"] and p["robot"]["status"] == "not_checked"
+    assert p["robot"]["reason"] == analysis.PENDING_REASON and analysis.PENDING_REASON in p["production_blockers"]
+    assert p["checks"]["reachability"].startswith("NOT CHECKED")
+    assert any(d["stage"] == "slice" for d in p["diagnostics"]) == any(
+        d["stage"] == "slice" for d in _drop(client).json()["program"]["diagnostics"])
+    calls.clear()
+    _drop(client, "&analyse=later")
+    done = client.post("/api/program/analyse", headers=H).json()["program"]
+    assert done["analysis"] == "done" and done["ok"] and done["krl"] and calls == [1]
+    assert done["sha256"] == p["sha256"]
+    # the full view is cached: asking again (or for the pending one) does not plan again
+    assert client.post("/api/program/analyse", headers=H).json()["program"]["analysis"] == "done"
+    assert client.get("/api/session", headers=H).json()["program"]["analysis"] == "done" and calls == [1]
+    assert _drop(client, "&analyse=sometime").status_code == 422
+
+
+def test_import_without_the_flag_and_gcode_analyse_at_once():
+    client = TestClient(create_app(Session(settings_path=None), TOKEN))
+    assert _drop(client).json()["program"]["analysis"] == "done"
+    s = client.post("/api/program/text", json={"name": "sq.gcode", "text": SQUARE.read_text(encoding="utf-8")}, headers=H).json()
+    assert s["program"]["analysis"] == "done" and s["program"]["ok"]
+
+
+def test_a_reslice_stops_the_running_robot_planning(monkeypatch):
+    """Apply on the orientation hint while the old orientation is being planned: the re-slice is
+    not held up, the planning stops at its next progress report, and its request answers with
+    the pending view of the new program."""
+    from arc3d_krl import analysis
+
+    session = Session(settings_path=None)
+    client = TestClient(create_app(session, TOKEN))
+    pid = _drop(client, "&analyse=later").json()["plate"]["parts"][0]["id"]
+    planning, real = threading.Event(), analysis.optimise_and_check
+    blocked = []
+
+    def slow(*a):
+        if not blocked:  # the first planning only: report forever, as a long search does
+            blocked.append(1)
+            planning.set()
+            for k in range(1000):
+                progress.advance(k)
+                time.sleep(0.01)
+            raise AssertionError("not cancelled")
+        return real(*a)
+
+    monkeypatch.setattr(analysis, "optimise_and_check", slow)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=client.post("/api/program/analyse", headers=H)))
+    t.start()
+    assert planning.wait(10)
+    t0 = time.monotonic()
+    s = client.put(f"/api/plate/parts/{pid}", json={"up": "-Z"}, headers=H).json()
+    t.join(10)
+    assert not t.is_alive() and time.monotonic() - t0 < 5
+    assert s["program"]["analysis"] == "done" and s["plate"]["parts"][0]["up"] == "-Z"
+    cancelled = out["r"].json()
+    assert out["r"].status_code == 200
+    assert cancelled["plate"]["parts"][0]["up"] == "-Z"  # the new program, not the old one
+    assert cancelled["program"]["sha256"] == s["program"]["sha256"]
+    assert client.get("/api/progress", headers=H).json() == {"active": False}
+
+
+def test_a_failed_edit_lets_the_robot_planning_run_again(monkeypatch):
+    """An edit stops the planning as it starts; when it fails (nothing changed), the planning
+    starts again and its request answers with the full analysis."""
+    from arc3d_krl import analysis
+
+    client = TestClient(create_app(Session(settings_path=None), TOKEN))
+    pid = _drop(client, "&analyse=later").json()["plate"]["parts"][0]["id"]
+    planning, real = threading.Event(), analysis.optimise_and_check
+    blocked = []
+
+    def slow(*a):
+        if not blocked:
+            blocked.append(1)
+            planning.set()
+            for k in range(1000):
+                progress.advance(k)
+                time.sleep(0.01)
+            raise AssertionError("not cancelled")
+        return real(*a)
+
+    monkeypatch.setattr(analysis, "optimise_and_check", slow)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=client.post("/api/program/analyse", headers=H)))
+    t.start()
+    assert planning.wait(10)
+    from arc3d_krl.app.session import SessionError
+
+    def failing_reslice(self, plate):  # a slice that fails after a while
+        time.sleep(0.3)
+        raise SessionError(422, "could not slice")
+
+    monkeypatch.setattr(Session, "_reslice", failing_reslice)
+    assert client.put(f"/api/plate/parts/{pid}", json={"up": "-Z"}, headers=H).status_code == 422
+    t.join(20)
+    assert not t.is_alive()
+    done = out["r"].json()["program"]
+    assert done["analysis"] == "done" and done["ok"]

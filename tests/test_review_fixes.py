@@ -149,7 +149,7 @@ def test_analyze_survives_a_broken_view(monkeypatch, mock_cfg):
     v = analyze(SQUARE.read_text(encoding="utf-8"), mock_cfg, None, "square.gcode", None)
     assert v["ok"] is False and v["krl"] is None and _codes(v) == ["INTERNAL"]
     assert set(v) == {
-        "name", "path", "sha256", "text", "line_count", "ok", "stage_failed", "diagnostics", "moves", "events",
+        "name", "path", "sha256", "text", "line_count", "ok", "stage_failed", "analysis", "diagnostics", "moves", "events",
         "layers", "stats", "bounds", "scene", "krl", "checks", "production_blockers", "robot",
     }  # fmt: skip
 

@@ -1,0 +1,23 @@
+{
+ "part": "leaning_tube_30",
+ "read_s": 0.0,
+ "up": "+Z",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 2.6,
+ "slice_flags": {
+  "SLICE_BEAD_OVERHANG": 59,
+  "SLICE_NOT_DEPOSITED": 1
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 28.5,
+ "moves": 5574,
+ "rounds": [
+  14,
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

@@ -87,3 +87,12 @@ def test_suggest_orientation_api():
     s = client.put(f"/api/plate/parts/{pid}", json={"up": "-Z"}, headers=H).json()
     assert not any(d["code"] == "SLICE_OVERHANG" for d in s["program"]["diagnostics"])
     assert client.post("/api/plate/parts/nope/suggest-orientation", headers=H).status_code == 404
+
+
+def test_suggest_orientation_in_worker_processes_ranks_the_same(monkeypatch):
+    """Big meshes score the six up axes in six processes: same candidates, same order."""
+    part = part_of(T_PART)
+    volume = ((-300.0, -300.0, 0.0), (300.0, 300.0, 400.0))
+    serial = slicer.suggest_orientation(part, slicer.SliceSettings(), volume)
+    monkeypatch.setattr(slicer, "SUGGEST_PARALLEL_ABOVE", 0)
+    assert slicer.suggest_orientation(part, slicer.SliceSettings(), volume) == serial

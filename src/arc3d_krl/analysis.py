@@ -53,13 +53,20 @@ def analyze(
     config_error: list[Diagnostic] | None = None,
     name: str = "untitled.gcode",
     path: str | None = None,
+    robot_planning: bool = True,
 ) -> dict[str, Any]:
     """ProgramView for `text`. cfg=None (with config_error) when the config failed to load.
 
+    robot_planning=False stops after reading and planning the moves: the pose search and the
+    robot check (most of the time on a long program) are left out, and so is the KRL preview,
+    whose poses come from that search. The view says "analysis": "pending" and is never ok.
+    The app shows it while it asks about the part's orientation (docs/API.md, Progress).
+
     Never raises: an unexpected exception becomes an INTERNAL error diagnostic of
-    the stage it happened in (that stage counts as failed and krl is null)."""
+    the stage it happened in (that stage counts as failed and krl is null). A progress.Cancelled
+    (a BaseException) does pass through."""
     try:
-        return _analyze(text, cfg, config_error, name, path)
+        return _analyze(text, cfg, config_error, name, path, robot_planning)
     except Exception as exc:  # last resort: the view itself could not be built
         return failed_view(text, name, path, _internal("analysis", exc).message)
 
@@ -70,7 +77,7 @@ def failed_view(text: str, name: str, path: str | None, message: str) -> dict[st
     not_run = "NOT RUN (internal error)"
     return {
         "name": name, "path": path, "sha256": sha, "text": text, "line_count": len(split_lines(text)),
-        "ok": False, "stage_failed": "plan",
+        "ok": False, "stage_failed": "plan", "analysis": "done",
         "diagnostics": [{"severity": "error", "code": "INTERNAL", "message": message, "line": None, "text": None,
                          "stage": "plan"}],
         "moves": [], "events": [], "layers": [],
@@ -85,8 +92,13 @@ def failed_view(text: str, name: str, path: str | None, message: str) -> dict[st
     }  # fmt: skip
 
 
+# Why the robot check has not run while the planning waits (robot.not_checked's reason).
+PENDING_REASON = "the robot planning has not run yet"
+
+
 def _analyze(
-    text: str, cfg: CellConfig | None, config_error: list[Diagnostic] | None, name: str, path: str | None
+    text: str, cfg: CellConfig | None, config_error: list[Diagnostic] | None, name: str, path: str | None,
+    robot_planning: bool = True,
 ) -> dict[str, Any]:
     diagnostics: list[dict] = []
     failed: set[str] = set()
@@ -142,7 +154,10 @@ def _analyze(
             add([_internal("plan", exc)], "plan")
             plan_codes = {"INTERNAL"}
     robot: RobotCheck | None = None
-    if planned is not None:
+    pending = planned is not None and not robot_planning
+    if pending:
+        robot = not_checked(cfg, PENDING_REASON)
+    elif planned is not None:
         assert cfg is not None
         try:
             planned, robot = optimise_and_check(toolpath, planned, cfg)
@@ -161,7 +176,7 @@ def _analyze(
         except Exception as exc:
             add([_internal("robot", exc)], "robot")
             robot = not_checked(None, reason)
-    if planned is not None and not failed:
+    if planned is not None and not failed and not pending:
         assert cfg is not None
         progress.phase("plan", "Writing the KRL preview")
         try:
@@ -202,6 +217,8 @@ def _analyze(
         "line_count": len(split_lines(text)),
         "ok": stage_failed is None and krl is not None,
         "stage_failed": stage_failed,
+        # "pending": robot_planning=False; the robot check, the KRL preview and export wait for it
+        "analysis": "pending" if pending else "done",
         "diagnostics": diagnostics,
         "moves": _moves(toolpath, planned),
         "events": _events(toolpath),
@@ -223,7 +240,7 @@ def _analyze(
             "weld_io": "MOCK (no I/O switched)",
         },
         "robot": robot.view,
-        "production_blockers": production_blockers(cfg)
+        "production_blockers": ([PENDING_REASON] if pending else []) + production_blockers(cfg)
         if cfg is not None
         else ["config could not be loaded", *NOT_IMPLEMENTED_BLOCKERS],
     }

@@ -1,0 +1,30 @@
+{
+ "part": "sphere_100",
+ "read_s": 0.0,
+ "up": "-Y",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 1.2,
+ "slice_flags": {
+  "SLICE_NO_SUPPORT": 3,
+  "SLICE_BEAD_OVERHANG": 24,
+  "SLICE_NOT_DEPOSITED": 3,
+  "SLICE_OPEN_SECTION": 2
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 54.7,
+ "moves": 6459,
+ "rounds": [
+  44,
+  2,
+  1,
+  1,
+  1,
+  1,
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

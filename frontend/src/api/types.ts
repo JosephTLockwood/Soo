@@ -119,6 +119,9 @@ export interface ProgramView {
   line_count: number;
   ok: boolean;
   stage_failed: null | Stage;
+  /** "pending": read and planned, but the robot planning (pose search, robot check) and the KRL
+   * preview have not run yet; POST /api/program/analyse runs them. Absent from older back ends. */
+  analysis?: "done" | "pending";
   diagnostics: Diagnostic[];
   moves: Move[];
   events: ProcessEvent[];

@@ -164,6 +164,8 @@ export function createApi(t: Transport) {
     configToml: () => t.request<{ text: string }>("GET", "/api/config/toml"),
     openProgram: (path: string) => t.request<SessionView>("POST", "/api/program/open", { path }),
     programText: (name: string, text: string) => t.request<SessionView>("POST", "/api/program/text", { name, text }),
+    /** the robot planning of a program imported with analyse "later" (the session, fully analysed) */
+    analyse: () => t.request<SessionView>("POST", "/api/program/analyse"),
     exportKrl: (req: ExportRequest) => t.request<ExportResult>("POST", "/api/export", req),
     dialog: (kind: DialogKind) => t.request<{ path: string | null }>("POST", "/api/dialog", { kind }),
     reveal: (path: string) => t.request<Record<string, never>>("POST", "/api/reveal", { path }),
@@ -185,11 +187,13 @@ export function createApi(t: Transport) {
     removePack: (kind: PackKind, id: string) =>
       t.request<Record<string, never>>("DELETE", `/api/packs/${kind}/${encodeURIComponent(id)}`),
     applyCellPack: (id: string) => t.request<SessionView>("POST", "/api/cell/apply-pack", { id }),
-    /** desktop: a STEP/STL path from the "open_gcode" dialog */
-    importModelPath: (path: string, mode: ModelMode) => t.request<SessionView>("POST", "/api/model/import", { path, mode }),
-    /** drag and drop / browser: the file's bytes */
+    /** desktop: a STEP/STL path from the "open_gcode" dialog. Answers once the part is sliced
+     * (analyse "later"): the program is pending until analyse(). */
+    importModelPath: (path: string, mode: ModelMode) =>
+      t.request<SessionView>("POST", "/api/model/import", { path, mode, analyse: "later" }),
+    /** drag and drop / browser: the file's bytes (also analyse "later") */
     importModelBytes: (name: string, bytes: ArrayBuffer, mode: ModelMode) =>
-      t.request<SessionView>("POST", `/api/model/import?name=${encodeURIComponent(name)}&mode=${mode}`, new RawBody(bytes)),
+      t.request<SessionView>("POST", `/api/model/import?name=${encodeURIComponent(name)}&mode=${mode}&analyse=later`, new RawBody(bytes)),
     putSliceSettings: (update: Partial<SliceSettings>) => t.request<SessionView>("PUT", "/api/plate/settings", update),
     putPart: (id: string, update: PartUpdate) => t.request<SessionView>("PUT", `/api/plate/parts/${encodeURIComponent(id)}`, update),
     suggestOrientation: (id: string) =>

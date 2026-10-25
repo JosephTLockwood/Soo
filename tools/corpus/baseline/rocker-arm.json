@@ -1,0 +1,24 @@
+{
+ "part": "rocker-arm",
+ "read_s": 0.1,
+ "up": "+Y",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 1.2,
+ "slice_flags": {
+  "SLICE_NO_SUPPORT": 6,
+  "SLICE_BEAD_OVERHANG": 27,
+  "SLICE_NOT_DEPOSITED": 6
+ },
+ "max_tilt_deg": 45.0,
+ "analysis_s": 23.7,
+ "moves": 5407,
+ "rounds": [
+  8,
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

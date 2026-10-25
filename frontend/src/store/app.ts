@@ -181,13 +181,17 @@ export function applySession(s: SessionView) {
   const prev = get().session;
   const changed = programKey(prev?.program) !== programKey(s.program);
   const reframe = !prev?.program || prev.program.name !== s.program?.name;
+  // A pending program (robot planning not run yet) is not ok, but has not failed: Problems opens
+  // when its analysis is done and has errors.
+  const pending = s.program?.analysis === "pending";
+  const analysed = !pending && (changed || prev?.program?.analysis === "pending");
   set({
     session: s,
+    ...(analysed && s.program && !s.program.ok ? { tab: "problems" as Tab } : {}),
     ...(changed
       ? {
           selection: { line: null, moveId: null, origin: null, seq: get().selection.seq + 1 },
           view: { ...get().view, layerMax: null, layerOnly: false },
-          tab: s.program && !s.program.ok ? "problems" : get().tab,
           ...(reframe ? { camera: { preset: "iso" as CameraPreset, seq: get().camera.seq + 1 } } : {}),
         }
       : {}),
@@ -234,15 +238,31 @@ function pollProgress(a: Api): () => void {
   };
 }
 
+// Busy jobs can overlap: Apply on the orientation hint re-slices while the robot planning it
+// cancels is still on its way back. The newest running one is shown; busy clears with the last.
+let busyJobs: { id: number; label: string }[] = [];
+let busySeq = 0;
+let stopPolling: (() => void) | null = null;
+
 async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  const id = ++busySeq;
+  busyJobs.push({ id, label });
   set({ busy: label, progress: null });
-  const a = get().api;
-  const stop = a ? pollProgress(a) : () => {};
+  if (!stopPolling) {
+    const a = get().api;
+    stopPolling = a ? pollProgress(a) : () => {};
+  }
   try {
     return await fn();
   } finally {
-    stop();
-    set({ busy: null, progress: null });
+    busyJobs = busyJobs.filter((j) => j.id !== id);
+    const newest = busyJobs[busyJobs.length - 1];
+    if (newest) set({ busy: newest.label });
+    else {
+      stopPolling?.();
+      stopPolling = null;
+      set({ busy: null, progress: null });
+    }
   }
 }
 
@@ -356,15 +376,16 @@ const mm2 = (v: number | undefined) => `${Math.round(v ?? 0).toLocaleString()} m
 /**
  * After a part is loaded: if Suggest orientation ranks another up axis / turn first (it keeps the
  * current one on a tie, and ranks orientations that fit the work volume first), offer it. CAD
- * often saves parts Y-up, so a part can arrive lying on its side. Runs quietly: no busy state,
- * and a failure only means no hint.
+ * often saves parts Y-up, so a part can arrive lying on its side. The robot planning waits for
+ * this (it is minutes on a big part, for an orientation the user may be about to change); a
+ * failure only means no hint.
  */
 async function offerOrientation(s: SessionView) {
   const part = s.plate?.parts[s.plate.parts.length - 1];
   if (!part) return;
   let result: OrientationSuggestion;
   try {
-    result = await api().suggestOrientation(part.id);
+    result = await withBusy("Scoring orientations…", () => api().suggestOrientation(part.id));
   } catch {
     return;
   }
@@ -395,10 +416,30 @@ export async function loadModelFile(file: File, mode: ModelMode) {
       const bytes = await file.arrayBuffer();
       return requestSession(() => api().importModelBytes(file.name, bytes, mode));
     });
-    slicedToast(s, file.name);
-    void offerOrientation(s);
+    await afterImport(s, file.name);
   } catch (e) {
     reportError(e, `Could not slice ${file.name}`);
+  }
+}
+
+/** A part was imported (sliced, robot planning pending): the hint first, then the planning. */
+async function afterImport(s: SessionView, name: string) {
+  slicedToast(s, name);
+  await offerOrientation(s);
+  await analyseProgram();
+}
+
+/**
+ * The robot planning of a program the import left pending. Apply on the hint (or any other edit)
+ * re-slices meanwhile: the back end then stops this planning and answers with the new program's
+ * pending view, which the edit's own response replaces with its full one.
+ */
+export async function analyseProgram() {
+  if (get().session?.program?.analysis !== "pending") return;
+  try {
+    await withBusy("Planning the robot…", () => requestSession(() => api().analyse()));
+  } catch (e) {
+    reportError(e, "Could not plan the robot");
   }
 }
 
@@ -457,8 +498,7 @@ export async function addPart() {
 async function openModelPath(path: string, mode: ModelMode) {
   const name = fileName(path);
   const s = await withBusy(`Slicing ${name}…`, () => requestSession(() => api().importModelPath(path, mode)));
-  slicedToast(s, name);
-  void offerOrientation(s);
+  await afterImport(s, name);
 }
 
 export async function loadProgramText(name: string, text: string) {

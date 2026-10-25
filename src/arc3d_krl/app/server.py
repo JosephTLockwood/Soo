@@ -245,12 +245,29 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         session.set_program(str(body.get("name") or "untitled.gcode"), text)
         return session.view()
 
+    @app.post("/api/program/analyse")
+    def program_analyse():
+        """The session with the program fully analysed (robot planning and check included): what
+        the app asks for after importing a part with analyse=later. If the program or config is
+        replaced meanwhile, this stops and answers with the pending view of what replaced it."""
+        return session.view()
+
+    def _analyse_now(value: Any) -> bool:
+        if value in (None, "now"):
+            return True
+        if value == "later":
+            return False
+        raise SessionError(422, "analyse must be 'now' or 'later'")
+
     # --- parts from CAD: STEP / STL sliced into G-code (slicer.py) ------------------------
     @app.post("/api/model/import")
     async def model_import(request: Request):
-        """JSON {path, mode} (desktop: a path from the "open_gcode" dialog), or the raw model
-        bytes as application/octet-stream with ?name=<file name>&mode=add|replace (drag and drop).
-        mode "add" puts the part on the plate next to the others; "replace" starts a new plate."""
+        """JSON {path, mode, analyse} (desktop: a path from the "open_gcode" dialog), or the raw model
+        bytes as application/octet-stream with ?name=<file name>&mode=add|replace&analyse=now|later
+        (drag and drop). mode "add" puts the part on the plate next to the others; "replace" starts
+        a new plate. analyse "later" answers once the part is sliced, with the program's pending
+        view (no robot planning yet): the app asks about the orientation first, then sends
+        POST /api/program/analyse."""
         if request.headers.get("content-type", "").split(";")[0].strip() == "application/json":
             try:
                 body = await request.json()
@@ -258,8 +275,10 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
                 raise SessionError(422, "body is not valid JSON") from None
             if not isinstance(body, dict):
                 raise SessionError(422, "body must be a JSON object")
+            now = _analyse_now(body.get("analyse"))
             await run_in_threadpool(session.open_model, str(_need(body, "path")), str(body.get("mode") or "replace"))
-            return await run_in_threadpool(session.view)
+            return await run_in_threadpool(session.view, now)
+        now = _analyse_now(request.query_params.get("analyse"))
         limit = slicer.MAX_MODEL_BYTES
         declared = request.headers.get("content-length")
         if declared and declared.isdigit() and int(declared) > limit:
@@ -276,7 +295,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         name = request.query_params.get("name") or "part.step"
         mode = request.query_params.get("mode") or "replace"
         await run_in_threadpool(session.import_model, name, data, mode)
-        return await run_in_threadpool(session.view)
+        return await run_in_threadpool(session.view, now)
 
     @app.put("/api/plate/settings")
     def plate_settings(body: dict = Body(...)):

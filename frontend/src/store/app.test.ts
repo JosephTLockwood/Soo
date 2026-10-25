@@ -123,3 +123,75 @@ describe("orientation hint after a part is loaded", () => {
     expect(hint).toBeUndefined();
   });
 });
+
+describe("robot planning after the orientation hint", () => {
+  const program = (sha: string, analysis: "pending" | "done", ok = analysis === "done") =>
+    ({ name: "vase.gcode", sha256: sha, analysis, ok, diagnostics: [] }) as unknown;
+  const view = (tag: string, sha: string, analysis: "pending" | "done", ok?: boolean) =>
+    ({
+      ...session(tag),
+      program: program(sha, analysis, ok),
+      plate: { parts: [{ id: "p1", name: "vase.step" }], stats: null },
+    }) as unknown as SessionView;
+  const lying = [
+    { up: "+Y", rotate_deg: 45, rank: 1, unsupported_mm2: 3578, layers: 249, height_mm: 498, current: false },
+    { up: "+Z", rotate_deg: 0, rank: 2, unsupported_mm2: 61000, layers: 138, height_mm: 276, current: true },
+  ];
+  const file = { name: "vase.step", size: 10, arrayBuffer: async () => new ArrayBuffer(10) } as unknown as File;
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+
+  it("asks about the orientation first, then plans the robot", async () => {
+    const order: string[] = [];
+    const busy: (string | null)[] = [];
+    const unsub = useApp.subscribe((s) => busy[busy.length - 1] !== s.busy && busy.push(s.busy));
+    const api = {
+      progress: async () => ({ active: false }),
+      importModelBytes: async () => (order.push("import"), view("sliced", "a", "pending")),
+      suggestOrientation: async () => (order.push("suggest"), { part_id: "p1", candidates: lying, volume_checked: true, max_overhang_deg: 30 }),
+      analyse: async () => (order.push("analyse"), view("planned", "a", "done")),
+    } as unknown as Api;
+    useApp.setState({ api, toasts: [], session: null });
+    await loadModelFile(file, "replace");
+    unsub();
+    expect(order).toEqual(["import", "suggest", "analyse"]);
+    expect(busy).toEqual([null, "Slicing vase.step…", null, "Scoring orientations…", null, "Planning the robot…", null]);
+    expect(useApp.getState().session?.program?.analysis).toBe("done");
+    expect(useApp.getState().toasts.some((t) => t.action?.label === "Apply")).toBe(true);
+  });
+
+  it("Apply during the planning: busy until the re-slice is done, and its view wins", async () => {
+    const planning = deferred<SessionView>();
+    const reslice = deferred<SessionView>();
+    const api = {
+      progress: async () => ({ active: false }),
+      importModelBytes: async () => view("sliced", "a", "pending"),
+      suggestOrientation: async () => ({ part_id: "p1", candidates: lying, volume_checked: true, max_overhang_deg: 30 }),
+      analyse: () => planning.promise,
+      putPart: () => reslice.promise,
+    } as unknown as Api;
+    useApp.setState({ api, toasts: [], session: null });
+    const loading = loadModelFile(file, "replace");
+    for (let i = 0; i < 5 && useApp.getState().busy !== "Planning the robot…"; i++) await tick();
+    expect(useApp.getState().busy).toBe("Planning the robot…");
+    useApp.getState().toasts.find((t) => t.action)?.action?.run();
+    await tick();
+    expect(useApp.getState().busy).toBe("Slicing…");
+    // the back end stops the old planning and answers with the new program's pending view
+    planning.resolve(view("cancelled", "b", "pending"));
+    await loading;
+    expect(useApp.getState().busy).toBe("Slicing…"); // still re-slicing and planning the new one
+    expect(useApp.getState().session?.program?.analysis).toBe("pending");
+    reslice.resolve(view("standing", "b", "done"));
+    await tick();
+    expect(useApp.getState().busy).toBeNull();
+    expect(useApp.getState().session?.config.path).toBe("standing");
+  });
+
+  it("a pending program does not open Problems; its finished analysis with errors does", async () => {
+    useApp.setState({ session: null, tab: "gcode" });
+    await requestSession(async () => view("sliced", "c", "pending"));
+    expect(useApp.getState().tab).toBe("gcode");
+    await requestSession(async () => view("planned", "c", "done", false));
+    expect(useApp.getState().tab).toBe("problems");
+  });
+});

@@ -95,6 +95,7 @@ interface ProgramView {
   line_count: number;
   ok: boolean;             // true = no errors in any stage, mock export possible
   stage_failed: null | "config" | "gcode" | "plan";
+  analysis: "done" | "pending";  // pending: read and planned, robot planning not run yet (see Progress)
   diagnostics: Diagnostic[];
   moves: Move[];           // best effort: on G-code errors, the moves parsed before/around them
   events: ProcessEvent[];
@@ -155,7 +156,8 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 | GET | /api/config/toml | – | `{text}` |
 | POST | /api/program/open | `{path}` | `SessionView` |
 | POST | /api/program/text | `{name, text}` | `SessionView` |
-| POST | /api/model/import | JSON `{path, mode?}` **or** the raw STEP/STL bytes with `?name=&mode=` | `SessionView`; see "Parts from CAD" |
+| POST | /api/program/analyse | – | `SessionView` with the program fully analysed; see "Progress" |
+| POST | /api/model/import | JSON `{path, mode?, analyse?}` **or** the raw STEP/STL bytes with `?name=&mode=&analyse=` | `SessionView`; see "Parts from CAD" |
 | PUT | /api/plate/settings | `Partial<SliceSettings>` | `SessionView` (re-sliced) |
 | PUT | /api/plate/parts/{id} | `{up?, rotate_deg?, x_mm?, y_mm?}` | `SessionView` (re-sliced) |
 | POST | /api/plate/parts/{id}/suggest-orientation | – | `OrientationSuggestion` (nothing applied) |
@@ -194,6 +196,33 @@ preview), `poses` (preparing, then one search pass per repair round: `label` say
 and `check` (the robot check's steps). `fraction` is `done / total` within the phase, or null
 when the phase has no count; `elapsed_s` is since the job started. The UI shows the Soo Locks
 loader while a part is read and sliced, then this in the top bar's progress pill.
+
+Jobs can overlap (below). Each request reports to its own job and `GET /api/progress` shows the
+one started last.
+
+**Robot planning after the orientation hint (2026-10-25).** The robot planning (pose search and
+robot check) is most of the time on a big part: the vase, 77,000 moves, takes minutes. A part
+saved lying down should not be planned that way before the user is asked about its orientation.
+So the app imports with `analyse: "later"`:
+
+1. `POST /api/model/import` with `analyse=later` answers once the part is read and sliced. The
+   program is read and planned (path, layers, stats, slicer and G-code diagnostics), but its
+   `analysis` is `"pending"`: `robot.status` is `"not_checked"` with the reason "the robot
+   planning has not run yet", the robot checks say NOT CHECKED, `krl` is null, `ok` is false and
+   `production_blockers` starts with that reason. `analyse` is `"now"` (the default, the whole
+   analysis as before) or `"later"`; anything else is a 422.
+2. The app asks `POST /api/plate/parts/{id}/suggest-orientation` and shows the hint.
+3. The app sends `POST /api/program/analyse`, which runs the rest and answers the session with
+   `analysis: "done"` (the result is cached: `GET /api/session` returns it too).
+
+Any request that replaces the program or the config (Apply on the hint, another slice setting,
+a config edit, another file) while an analysis runs stops that analysis at its next progress
+report (every 256 moves of a search pass, every step of the robot check) and is not held up by it.
+The stopped request answers 200 with the session as it is then: the new program, `analysis:
+"pending"`; the request that made the change answers with the new program analysed. Analyses
+never run two at a time; a request that needs the same analysis another one is running waits
+for it and gets the cached result. G-code (`/api/program/*`) and every other request analyse at
+once, as before.
 
 ## Robot simulation (v1.1 addition)
 
@@ -355,7 +384,8 @@ A STEP / STP / STL part can be opened instead of G-code. The back end slices it
 (`name` = `<part stem>.gcode`, `path` = null); everything else (checks, KRL, export) is the same.
 
 - `POST /api/model/import`: `mode` `"replace"` (default) starts a new plate with the part;
-  `"add"` puts it beside the parts already there. JSON `{path}` is the desktop path (from the
+  `"add"` puts it beside the parts already there. `analyse` `"later"` answers once the part is
+  sliced, with the robot planning pending (see "Progress"); the default `"now"` analyses it all. JSON `{path}` is the desktop path (from the
   `open_gcode` dialog, which also lists part files); otherwise the body is the file's bytes
   (`application/octet-stream`, at most 200 MB). 422 with a reason for a file that can't be read
   or sliced; the session is unchanged. STEP files are read by cascadio/OpenCASCADE in a child
@@ -390,7 +420,8 @@ interface PlateView { settings: SliceSettings; bead: PlateBead; parts: PlatePart
   overhang: { lines: number[]; alpha_deg: (number | null)[]; limit_deg: (number | null)[] } }
 // POST /api/plate/parts/{id}/suggest-orientation: every up axis x turns 0/45/90/135 (and the current
 // turn), best first: unsupported area summed over all layers (what SLICE_OVERHANG flags), worst layer,
-// height. Turns only decide `fits` ([limits] work volume; null without [limits]).
+// height. Turns only decide `fits` ([limits] work volume; null without [limits]). A big mesh scores
+// its six up axes in six worker processes (slicer.SUGGEST_PARALLEL_ABOVE); same answer.
 interface OrientationCandidate { up: UpAxis; rotate_deg; rank; unsupported_mm2; worst_layer_mm2;
   overhang_layers; first_overhang_layer: number | null; height_mm; layers; footprint_mm: [x, y];
   fits: boolean | null; current: boolean; error?: string }   // error: e.g. too many layers that way up

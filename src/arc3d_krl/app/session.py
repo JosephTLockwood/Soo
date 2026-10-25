@@ -7,7 +7,9 @@ rejected and the session keeps its last valid config.
 
 from __future__ import annotations
 
+import contextlib
 import copy
+import functools
 import datetime as dt
 import hashlib
 import json
@@ -18,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .. import packs, robots, slicer
+from .. import packs, progress, robots, slicer
 from ..analysis import analyze, failed_view
 from ..robot import preview as robot_preview
 from ..config import PRODUCTION_SECTIONS, CellConfig, Status, parse_config, read_config_text, write_config_text
@@ -54,6 +56,25 @@ _META_KEYS = ("status", "note", "verified_by", "verified_on")
 _MAX_TEXT = 500
 MAX_CONFIG_BYTES = 5_000_000
 MAX_GCODE_BYTES = 200 * 1024 * 1024  # the front end refuses larger files too
+_NO_LOCK = contextlib.nullcontext()
+
+
+def _edit(method):
+    """A session change that may replace the program or the config: a running analysis stops as
+    the change starts (not once a re-slice is done: it would compete with it for the whole time),
+    and waits for it. If the change failed and left everything as it was, the analysis starts
+    again."""
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self.lock:
+            self._edits += 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            with self.lock:
+                self._edits -= 1
+                self._edit_done.notify_all()
+    return wrapper
 
 
 def _clean_text(field: str, value: Any, max_len: int = _MAX_TEXT) -> str:
@@ -108,7 +129,16 @@ class Session:
         self.library = packs.Library(library_dir) if library_dir else None
         robots.use_custom_library(self.library)
         self.program: Program | None = None
+        # The program's view, keyed on (config sha256, program sha256): the full analysis, or the
+        # pending one (robot planning not run) until the full one is there.
         self._program_cache: tuple[tuple[str, str], dict] | None = None
+        # The analysis runs outside self.lock (minutes on a long program), one at a time. It stops
+        # when what it analyses is replaced: the program, the config, or the epoch (bumped by every
+        # change that drops the cached view without replacing either, e.g. a pack's mesh URLs).
+        self._analysis_lock = threading.Lock()
+        self._epoch = 0
+        self._edits = 0  # changes running (_edit)
+        self._edit_done = threading.Condition(self.lock)
         # Parts dropped in as STEP/STL: the program is then G-code the slicer made from them.
         self.plate: slicer.Plate | None = None
         self.slice_result: slicer.SliceResult | None = None
@@ -179,6 +209,7 @@ class Session:
         """The config's [deposition] for the slicer, or None while it is unknown."""
         return self.cfg.deposition() if self.cfg.section("deposition").usable else None
 
+    @_edit
     def open_config(self, path: str | Path) -> None:
         p = Path(path)
         if not p.is_file():
@@ -206,6 +237,7 @@ class Session:
         self._set_config_text(text, self.config_path)
         self.config_dirty = True
 
+    @_edit
     def update_section(self, name: str, body: dict[str, Any]) -> None:
         if name not in SECTION_INFO:
             raise SessionError(404, f"unknown config section '{name}'")
@@ -253,6 +285,7 @@ class Session:
                 )
             self._apply_changes({name: table})
 
+    @_edit
     def update_settings(self, body: dict[str, Any]) -> None:
         with self.lock:
             changes: dict[str, dict[str, Any]] = {}
@@ -337,11 +370,12 @@ class Session:
         self.set_program(p.name, _decode(data, p.name), str(p))
         self.remember(last_gcode_dir=str(p.parent))
 
+    @_edit
     def set_program(self, name: str, text: str, path: str | None = None) -> None:
         name = _clean_text("file name", name or "untitled.gcode", 255)
         with self.lock:
             self.program = Program(name, path, text)
-            self._program_cache = None
+            self._drop_view()
             self.plate = None  # G-code from a file replaces whatever was sliced
             self.slice_result = None
 
@@ -397,8 +431,9 @@ class Session:
         self.plate = plate
         self.slice_result = result
         self.program = Program(result.name, None, result.text)
-        self._program_cache = None
+        self._drop_view()
 
+    @_edit
     def import_model(self, name: str, data: bytes, mode: str = "replace") -> None:
         """Add a STEP/STL part to the plate (mode "add") or start a new plate with it."""
         name = _clean_text("file name", name or "part.step", 255)
@@ -435,6 +470,7 @@ class Session:
             raise SessionError(409, "no parts are loaded: drop a STEP or STL file first")
         return self.plate
 
+    @_edit
     def update_slice_settings(self, changes: dict[str, Any]) -> None:
         """Bead width and layer height are the config's Bead size while [process] has one: a
         change here writes it there (same status and note), so the robot check models the bead
@@ -462,6 +498,7 @@ class Session:
                     raise
             self.remember(slice_settings=settings.to_dict())
 
+    @_edit
     def update_part(self, part_id: str, changes: dict[str, Any]) -> None:
         with self.lock:
             old = self._plate()
@@ -491,6 +528,7 @@ class Session:
         return {"part_id": part_id, "candidates": candidates, "volume_checked": volume is not None,
                 "max_overhang_deg": settings.max_overhang_deg}
 
+    @_edit
     def remove_part(self, part_id: str) -> None:
         with self.lock:
             old = self._plate()
@@ -503,7 +541,7 @@ class Session:
                 self._reslice(plate)
             else:
                 self.plate = self.slice_result = self.program = None
-                self._program_cache = None
+                self._drop_view()
 
     def slicer_record(self) -> dict[str, Any] | None:
         """For the export: the parts and settings the program was sliced from, and what the
@@ -528,28 +566,100 @@ class Session:
                 "stats": self.slice_result.stats, "up_axes": list(slicer.UP_AXES),
                 "overhang": self.slice_result.overhang}
 
-    def program_view(self) -> dict[str, Any] | None:
-        with self.lock:
-            if self.program is None:
-                return None
-            key = (self.cfg.sha256, hashlib.sha256(self.program.text.encode("utf-8")).hexdigest())
-            if self._program_cache and self._program_cache[0] == key:
-                return self._program_cache[1]
-            try:
-                view = analyze(self.program.text, self.cfg, None, self.program.name, self.program.path)
-            except Exception as exc:  # analyze() must not raise; never let one file break the session
-                view = failed_view(self.program.text, self.program.name, self.program.path,
-                                   f"internal error while analysing: {type(exc).__name__}: {exc}")
-            if self.slice_result is not None:  # what the slicer found comes first: it explains the rest
-                view["diagnostics"] = [{**d.to_dict(), "stage": "slice"} for d in self.slice_result.diagnostics] +                     view["diagnostics"]
-            self._program_cache = (key, view)
-            return view
+    def _drop_view(self) -> None:
+        """The cached program view no longer holds (an analysis running for it stops)."""
+        self._program_cache = None
+        self._epoch += 1
 
-    def view(self) -> dict[str, Any]:
-        with self.lock:
-            # robot_preview: the robot at HOME in its cell, so the 3D view shows it before a program loads
-            return {"config": self.config_view(), "program": self.program_view(), "plate": self.plate_view(),
-                    "robot_preview": robot_preview(self.cfg)}
+    def _state(self) -> tuple[Program | None, CellConfig, int]:
+        return self.program, self.cfg, self._epoch
+
+    def _is_current(self, state: tuple[Program | None, CellConfig, int]) -> bool:
+        program, cfg, epoch = state
+        return self.program is program and self.cfg is cfg and self._epoch == epoch
+
+    def _cached_view(self, key: tuple[str, str], robot_planning: bool) -> dict[str, Any] | None:
+        if self._program_cache and self._program_cache[0] == key:
+            view = self._program_cache[1]
+            if view["analysis"] == "done" or not robot_planning:
+                return view
+        return None
+
+    def _analyse(self, program: Program, cfg: CellConfig, slice_diags: list[Diagnostic] | None,
+                 robot_planning: bool) -> dict[str, Any]:
+        try:
+            view = analyze(program.text, cfg, None, program.name, program.path, robot_planning)
+        except Exception as exc:  # analyze() must not raise; never let one file break the session
+            view = failed_view(program.text, program.name, program.path,
+                               f"internal error while analysing: {type(exc).__name__}: {exc}")
+        if slice_diags is not None:  # what the slicer found comes first: it explains the rest
+            view["diagnostics"] = [{**d.to_dict(), "stage": "slice"} for d in slice_diags] + view["diagnostics"]
+        return view
+
+    def _program_view(self, robot_planning: bool) -> tuple[dict[str, Any] | None, tuple]:
+        """The program's view and the state it is for. Runs the analysis outside self.lock, so
+        the session takes edits meanwhile. An edit (_edit) stops it at its next progress report
+        or checkpoint; once the edit is done, the view returned is the pending one of what
+        replaced the program (the request that made the edit analyses that), or, if the edit
+        changed nothing, the analysis runs again."""
+        while True:
+            with self.lock:
+                state = self._state()
+                program, cfg, _ = state
+                if program is None:
+                    return None, state
+                key = (cfg.sha256, hashlib.sha256(program.text.encode("utf-8")).hexdigest())
+                cached = self._cached_view(key, robot_planning)
+                if cached is not None:
+                    return cached, state
+                slice_diags = self.slice_result.diagnostics if self.slice_result is not None else None
+            # The pending view (seconds) waits for no running analysis: the request answers at once
+            # even while a full analysis is still on its way to its next progress report.
+            with self._analysis_lock if robot_planning else _NO_LOCK:
+                with self.lock:
+                    if not self._is_current(state):
+                        continue
+                    cached = self._cached_view(key, robot_planning)  # done while this one waited
+                    if cached is not None:
+                        return cached, state
+                try:
+                    with progress.cancel_when(lambda: self._edits > 0 or not self._is_current(state)):
+                        view = self._analyse(program, cfg, slice_diags, robot_planning)
+                except progress.Cancelled:
+                    stopped = True
+                else:
+                    stopped = False
+            if stopped:
+                with self.lock:
+                    while self._edits:
+                        self._edit_done.wait()
+                    if not self._is_current(state):
+                        robot_planning = False  # replaced: answer with what replaced it, pending
+                continue  # (unchanged: the change failed, analyse again)
+            with self.lock:
+                if not self._is_current(state):
+                    robot_planning = False
+                    continue
+                if robot_planning or self._cached_view(key, True) is None:
+                    self._program_cache = (key, view)
+                return view, state
+
+    def program_view(self, robot_planning: bool = True) -> dict[str, Any] | None:
+        return self._program_view(robot_planning)[0]
+
+    def view(self, robot_planning: bool = True) -> dict[str, Any]:
+        """The whole session. robot_planning=False: the program's pending view unless the full
+        one is there already (docs/API.md, Progress). If the program or config is replaced while
+        it is analysed, the answer is the pending view of what replaced it."""
+        while True:
+            program, state = self._program_view(robot_planning)
+            with self.lock:
+                if not self._is_current(state):  # replaced meanwhile: its own request analyses it
+                    robot_planning = False
+                    continue
+                # robot_preview: the robot at HOME in its cell, so the 3D view shows it before a program loads
+                return {"config": self.config_view(), "program": program, "plate": self.plate_view(),
+                        "robot_preview": robot_preview(self.cfg)}
 
     # --- packs (docs/PACKS.md) -----------------------------------------------------
     def _library(self) -> packs.Library:
@@ -562,6 +672,7 @@ class Session:
         listed = {k: [p.summary() for p in lib.entries(k).values()] if lib else [] for k in packs.KINDS}
         return {"library": str(lib.root) if lib else None, "packs": listed, "problems": lib.problems if lib else []}
 
+    @_edit
     def import_pack(self, data: bytes, file_name: str | None = None, replace: bool = False) -> dict[str, Any]:
         """Validate and store a pack. A cell pack is NOT applied: the result carries the diff
         against the current [cell] boxes; POST /api/cell/apply-pack applies it."""
@@ -595,7 +706,7 @@ class Session:
                 raise SessionError(422, "pack rejected", extra={"status": "invalid", "reasons": exc.reasons}) from exc
             except OSError as exc:
                 raise SessionError(500, f"could not store the pack in {lib.root}: {exc}") from exc
-            self._program_cache = None  # mesh URLs may have changed
+            self._drop_view()  # mesh URLs may have changed
             out: dict[str, Any] = {"status": outcome, "kind": pack.kind, "id": pack.id, "pack": installed.summary()}
             if pack.kind == "cell":
                 cell = self.cfg.section("cell")
@@ -603,6 +714,7 @@ class Session:
                 out["current"] = {"status": cell.status.value, "pack_id": cell.values.get("pack_id")}
             return out
 
+    @_edit
     def remove_pack(self, kind: str, pack_id: str) -> None:
         lib = self._library()
         if kind not in packs.KINDS:
@@ -620,7 +732,7 @@ class Session:
                 lib.remove(kind, pack_id)
             except OSError as exc:
                 raise SessionError(500, f"could not remove the pack from {lib.root} (is a file of it open?): {exc}") from exc
-            self._program_cache = None
+            self._drop_view()
 
     def apply_cell_pack(self, pack_id: str) -> None:
         """[cell] boxes from an imported cell pack: status mock, a note naming the pack."""

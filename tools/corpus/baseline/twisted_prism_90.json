@@ -1,0 +1,21 @@
+{
+ "part": "twisted_prism_90",
+ "read_s": 0.0,
+ "up": "+Z",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 0.4,
+ "slice_flags": {
+  "SLICE_NOT_DEPOSITED": 2
+ },
+ "max_tilt_deg": 0.0,
+ "analysis_s": 1.1,
+ "moves": 2780,
+ "rounds": [
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

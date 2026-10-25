@@ -1,0 +1,22 @@
+{
+ "part": "bridge",
+ "read_s": 0.0,
+ "up": "+Y",
+ "turn": 0.0,
+ "fits": true,
+ "slice_s": 0.1,
+ "slice_flags": {
+  "SLICE_MODEL": 1,
+  "SLICE_NOT_DEPOSITED": 1
+ },
+ "max_tilt_deg": 0.0,
+ "analysis_s": 0.2,
+ "moves": 565,
+ "rounds": [
+  0
+ ],
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
+}

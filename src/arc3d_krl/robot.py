@@ -681,6 +681,7 @@ def cell_hits(boxes: list[CellBox], model: RobotModel, segments, valid: np.ndarr
         for link, a, b, r, usable in segments:
             if link == "base" and under_base:
                 continue
+            progress.checkpoint()
             limit = r + margin
             # Prefilter: the segment's bounding box, grown by the limit, must overlap the box
             # (the distance between the two boxes is a lower bound of the true distance).
@@ -762,6 +763,7 @@ class AsBuilt:
             step = max(AS_BUILT_STEP_MM, r / AS_BUILT_STEP_PER_RADIUS)
             limit = r + proc.clearance_mm + step / 2.0
             for c0 in range(0, todo_all.size, AS_BUILT_CHUNK):
+                progress.checkpoint()
                 todo = todo_all[c0 : c0 + AS_BUILT_CHUNK]
                 thr = self.top_before[move_of[todo]] + limit
                 p, k, _ = band_points(a[todo], b[todo], thr, step)
