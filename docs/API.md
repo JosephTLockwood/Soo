@@ -346,7 +346,7 @@ A STEP / STP / STL part can be opened instead of G-code. The back end slices it
   `"add"` puts it beside the parts already there. JSON `{path}` is the desktop path (from the
   `open_gcode` dialog, which also lists part files); otherwise the body is the file's bytes
   (`application/octet-stream`, at most 200 MB). 422 with a reason for a file that can't be read
-  or sliced; the session is unchanged. STEP files are read by gmsh/OpenCASCADE in a child
+  or sliced; the session is unchanged. STEP files are read by cascadio/OpenCASCADE in a child
   process with a 180 s limit. `POST /api/program/open` with a model path opens it as `replace`.
 - Loading G-code (`/api/program/*`) clears the plate.
 - `SessionView.plate` is null unless the program was sliced:

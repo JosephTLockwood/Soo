@@ -7,11 +7,12 @@ name = "arc3d-krl"
 version = "0.2.0"
 description = "Offline NX G-code to KUKA KRL converter for the ARC3D WAAM cell"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26", "pyclipper>=1.3"]
+dependencies = ["numpy>=1.26", "pyclipper>=1.3", "trimesh>=4.5", "scipy>=1.13", "networkx>=3.2", "shapely>=2.0"]  # shapely 2: vectorised distance queries (slicer tilt)
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
-app = ["fastapi>=0.115", "uvicorn>=0.30", "pywebview>=5", "gmsh>=4.13"]  # gmsh: STEP import
+app = ["fastapi>=0.115", "uvicorn>=0.30", "pywebview>=5", "cascadio>=0.1.1", "tomlkit>=0.12"]  # cascadio: STEP import; tomlkit: config edits keep comments
+tools = ["gmsh>=4.13"]  # tools/make_pack.py, tools/import_cell_cad.py (dev only)
 
 [project.scripts]
 arc3d-krl = "arc3d_krl.cli:main"

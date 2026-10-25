@@ -226,24 +226,15 @@ def test_up_axis_and_turn():
         p.update({"up": "Z"})
 
 
-# --- STEP (needs gmsh) -------------------------------------------------------------------
+# --- STEP (fixtures in tests/data, written once with gmsh) ---------------------------------
+
+DATA = Path(__file__).parent / "data"
 
 
 @pytest.fixture(scope="module")
-def step_block(tmp_path_factory):
-    gmsh = pytest.importorskip("gmsh")
-    path = tmp_path_factory.mktemp("step") / "block.step"
-    gmsh.initialize(readConfigFiles=False, interruptible=False)
-    try:
-        gmsh.option.setNumber("General.Terminal", 0)
-        box = gmsh.model.occ.addBox(0, 0, 0, 50, 30, 8)
-        hole = gmsh.model.occ.addCylinder(25, 15, -1, 0, 0, 10, 6)
-        gmsh.model.occ.cut([(3, box)], [(3, hole)])
-        gmsh.model.occ.synchronize()
-        gmsh.write(str(path))
-    finally:
-        gmsh.finalize()
-    return path.read_bytes()
+def step_block():
+    """A 50 x 30 x 8 block with a 6 mm hole through it."""
+    return (DATA / "block.step").read_bytes()
 
 
 def test_step_is_read_in_mm_and_sliced(step_block):
@@ -338,28 +329,14 @@ def test_export_keeps_the_generated_gcode_and_slicer_record(client, tmp_path):
 
 
 @pytest.fixture(scope="module")
-def step_curvy(tmp_path_factory):
-    """Many curved faces: the kind of part a multi-threaded mesher triangulates differently each run."""
-    gmsh = pytest.importorskip("gmsh")
-    path = tmp_path_factory.mktemp("step") / "curvy.step"
-    gmsh.initialize(readConfigFiles=False, interruptible=False)
-    try:
-        gmsh.option.setNumber("General.Terminal", 0)
-        occ = gmsh.model.occ
-        base = occ.addBox(0, 0, 0, 80, 60, 12)
-        holes = [(3, occ.addCylinder(15 + 25 * i, 15 + 30 * j, -1, 0, 0, 14, 5 + i)) for i in range(3) for j in range(2)]
-        part, _ = occ.cut([(3, base)], holes)
-        bumps = [(3, occ.addSphere(15 + 25 * i, 30, 12, 7)) for i in range(3)] + [(3, occ.addTorus(40, 30, 20, 25, 3))]
-        occ.fuse(part, bumps)
-        occ.synchronize()
-        gmsh.write(str(path))
-    finally:
-        gmsh.finalize()
-    return path.read_bytes()
+def step_curvy():
+    """Many curved faces (holes, spheres, a torus): the kind of part a multi-threaded mesher
+    triangulates differently each run."""
+    return (DATA / "curvy.step").read_bytes()
 
 
 def test_step_slices_the_same_every_time(step_curvy):
-    """gmsh meshes with one thread: the same STEP gives the same mesh and the same G-code."""
+    """OpenCASCADE meshes with one thread: the same STEP gives the same mesh and the same G-code."""
     texts = []
     for _ in range(3):
         plate = slicer.Plate(slicer.SliceSettings())
@@ -367,3 +344,21 @@ def test_step_slices_the_same_every_time(step_curvy):
         texts.append(slicer.run(plate).text)
     shas = {hashlib.sha256(t.encode()).hexdigest() for t in texts}
     assert len(shas) == 1
+
+
+def test_a_step_reader_that_dies_is_an_error_at_once(monkeypatch):
+    """A crash in OpenCASCADE (the reader process dies without an answer) is reported straight
+    away, not after the STEP time limit."""
+    import time
+
+    monkeypatch.setattr(slicer, "_step_worker", _die)
+    t = time.monotonic()
+    with pytest.raises(slicer.SliceError, match="stopped without an answer"):
+        slicer._mesh_step(b"ISO-10303-21;\n")
+    assert time.monotonic() - t < 30
+
+
+def _die(path, conn):  # module level: the reader runs in a spawned process
+    import os
+
+    os._exit(3)

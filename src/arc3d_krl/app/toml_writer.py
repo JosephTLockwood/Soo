@@ -1,64 +1,86 @@
-"""Minimal TOML writer for the cell config.
+"""TOML writing for the cell config (tomlkit).
 
-Covers exactly what the config uses: top-level tables whose values are strings,
-bools, numbers, dates, arrays of scalars and inline tables, nested arbitrarily. Anything
-else is a TypeError rather than a silently mangled file. Comments in the
-original file are not preserved; a header comment is written instead.
+Edits made in the app go into the config's own text (update): comments, key order and layout
+of everything not changed stay as the user wrote them. dumps() writes a whole config from
+data, with a header comment. Values are strings, bools, numbers, dates, arrays and inline
+tables, nested arbitrarily (tables inside a section stay inline, as in the hand-written
+configs). Anything else, or a non-finite number, is a TypeError rather than a mangled file.
 """
 
 from __future__ import annotations
 
 import datetime as dt
-import json
 import math
-import re
 from typing import Any
 
-_BARE_KEY = re.compile(r"^[A-Za-z0-9_-]+$")
+import tomlkit
 
 HEADER = (
-    "# ARC3D cell config, written by the ARC3D app.\n"
-    "# status: unknown | mock | verified   (verified also needs verified_by + verified_on)\n"
-    "# Only values measured or confirmed on the real cell may be marked verified.\n"
+    "ARC3D cell config, written by the ARC3D app.",
+    "status: unknown | mock | verified   (verified also needs verified_by + verified_on)",
+    "Only values measured or confirmed on the real cell may be marked verified.",
 )
 
 
-def _key(k: str) -> str:
-    return k if _BARE_KEY.match(k) else json.dumps(k)
-
-
-def _scalar(v: Any) -> str:
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, int):
-        return str(v)
+def _item(v: Any) -> Any:
+    if isinstance(v, (bool, int, str, dt.date, dt.datetime)):
+        return v
     if isinstance(v, float):
         if not math.isfinite(v):
             raise TypeError(f"non-finite number {v!r} cannot be written to the config")
-        return repr(v)
-    if isinstance(v, str):
-        # JSON string escapes are valid TOML basic-string escapes.
-        return json.dumps(v, ensure_ascii=False)
-    if isinstance(v, (dt.date, dt.datetime)):
-        return v.isoformat()
+        return v
+    if isinstance(v, dict):
+        t = tomlkit.inline_table()
+        for k, x in v.items():
+            t[k] = _item(x)
+        return t
+    if isinstance(v, (list, tuple)):
+        a = tomlkit.array()
+        for x in v:
+            a.append(_item(x))
+        return a
     raise TypeError(f"unsupported config value {v!r} ({type(v).__name__})")
 
 
-def _value(v: Any) -> str:
-    """Inline TOML for a value; inline tables and arrays may nest (e.g. [cell] boxes)."""
-    if isinstance(v, dict):
-        return "{ " + ", ".join(f"{_key(k)} = {_value(x)}" for k, x in v.items()) + " }" if v else "{}"
-    if isinstance(v, (list, tuple)):
-        return "[" + ", ".join(_value(x) for x in v) + "]"
-    return _scalar(v)
+def _table(name: str, table: Any) -> tomlkit.items.Table:
+    if not isinstance(table, dict):
+        raise TypeError(f"top-level key '{name}' must be a table")
+    t = tomlkit.table()
+    for k, v in table.items():
+        t[k] = _item(v)
+    return t
 
 
 def dumps(data: dict[str, Any]) -> str:
-    out = [HEADER]
+    doc = tomlkit.document()
+    for line in HEADER:
+        doc.add(tomlkit.comment(line))
     for name, table in data.items():
-        if not isinstance(table, dict):
-            raise TypeError(f"top-level key '{name}' must be a table")
-        out.append(f"\n[{_key(name)}]\n")
+        doc.add(tomlkit.nl())
+        doc[name] = _table(name, table)
+    return tomlkit.dumps(doc)
+
+
+def update(text: str, changes: dict[str, dict[str, Any]], merge: bool = False) -> str:
+    """`text` with each section in `changes` set to its new values. merge=False: the section
+    becomes exactly the given table (keys not in it are removed); merge=True: the given keys
+    are set and the others kept. Unchanged values keep their formatting and comments."""
+    doc = tomlkit.parse(text)
+    for name, table in changes.items():
+        if name not in doc:
+            doc.add(tomlkit.nl())
+            doc[name] = _table(name, table)
+            continue
+        current = doc[name]
+        if not isinstance(current, tomlkit.items.Table) or not isinstance(table, dict):
+            doc[name] = _table(name, table)
+            continue
+        old = current.unwrap()
+        if not merge:
+            for k in [k for k in old if k not in table]:
+                del current[k]
         for k, v in table.items():
-            out.append(f"{_key(k)} = {_value(v)}\n")
-    return "".join(out)
+            if k in old and old[k] == v and type(old[k]) is type(v):
+                continue
+            current[k] = _item(v)
+    return tomlkit.dumps(doc)

@@ -128,10 +128,11 @@ def test_save_and_reopen(client, tmp_path):
     assert s["config"]["path"] == str(target) and s["config"]["dirty"] is False
     # Unedited: the original text (with its comments) is saved as-is.
     assert target.read_text(encoding="utf-8") == MOCK_CONFIG.read_text(encoding="utf-8")
-    # Edited: re-serialised by the app.
+    # Edited: the change goes into the file's own text, its comments kept.
     client.put("/api/config/settings", json={"gcode": {"assume_mm_if_no_units": True}}, headers=H)
     s = client.post("/api/config/save", json={}, headers=H).json()
-    assert target.read_text(encoding="utf-8").startswith("# ARC3D cell config")
+    saved = target.read_text(encoding="utf-8")
+    assert saved.startswith("# ARC3D MOCK cell config") and "assume_mm_if_no_units = true" in saved
     assert s["config"]["dirty"] is False and s["config"]["gcode"]["assume_mm_if_no_units"] is True
     s2 = client.post("/api/config/open", json={"path": str(target)}, headers=H).json()
     assert s2["config"]["sha256"] == s["config"]["sha256"]
@@ -141,6 +142,27 @@ def test_save_and_reopen(client, tmp_path):
 def test_toml_writer_roundtrip():
     data = tomllib.loads(MOCK_CONFIG.read_text(encoding="utf-8"))
     assert tomllib.loads(toml_writer.dumps(data)) == data
+
+
+def test_toml_writer_update_keeps_comments_and_untouched_values():
+    text = MOCK_CONFIG.read_text(encoding="utf-8")
+    out = toml_writer.update(text, {"speeds": {**tomllib.loads(text)["speeds"], "travel_m_s": 0.25}})
+    assert "# ARC3D MOCK cell config: EXAMPLE VALUES ONLY." in out
+    assert "# false = a file without G20/G21 is an error (recommended)" in out
+    assert tomllib.loads(out)["speeds"]["travel_m_s"] == 0.25
+    # Only the changed line differs.
+    changed = [(a, b) for a, b in zip(text.splitlines(), out.splitlines()) if a != b]
+    assert len(changed) == 1 and changed[0][1].startswith("travel_m_s = 0.25")
+
+
+def test_toml_writer_update_replaces_or_merges_a_section():
+    text = '[krl]\n# keep me\nmax_motions_per_module = 5000\n\n[weld]\nstatus = "mock"\ninterface = "mock"\nnote = "x"\n'
+    out = toml_writer.update(text, {"weld": {"status": "mock", "interface": "mock"}})
+    assert "note" not in tomllib.loads(out)["weld"] and "# keep me" in out
+    out = toml_writer.update(text, {"krl": {"max_motions_per_module": 8}}, merge=True)
+    assert tomllib.loads(out)["krl"] == {"max_motions_per_module": 8}
+    out = toml_writer.update(text, {"cell": {"status": "mock", "boxes": [{"name": "T", "min": [0, 0, 0], "max": [1, 1, 1]}]}})
+    assert tomllib.loads(out)["cell"]["boxes"][0]["name"] == "T" and "[cell.boxes]" not in out
 
 
 def test_toml_writer_rejects_unsupported():

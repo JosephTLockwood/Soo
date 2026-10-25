@@ -3,7 +3,7 @@
 Soo's input is G-code. This module makes that G-code itself from a part model, so a STEP or
 STL can be dropped into the app without a separate CAM / slicer program:
 
-    model (STEP via gmsh/OpenCASCADE, or STL) -> triangle mesh -> placed on the table
+    model (STEP via cascadio/OpenCASCADE, or STL via trimesh) -> triangle mesh -> placed on the table
     -> planar sections at mid-bead height -> beads (perimeter loops, zig-zag infill)
     -> G-code in the dialect of tools/make_test_parts.py (G21 G90 G17, G0/G1, M100/M101)
 
@@ -18,26 +18,29 @@ are settings with example defaults (the [process] bead of the config). Problems 
 slicer can see (overhangs, features thinner than a bead, open meshes) are diagnostics that
 point at the layer's line in the generated G-code; nothing is dropped silently.
 
-STEP files are untrusted data. They are read by gmsh in a separate process with a time
+STEP files are untrusted data. They are read by OpenCASCADE in a separate process with a time
 limit, so a file that crashes or hangs OpenCASCADE cannot take the app with it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import io
 import math
 import multiprocessing
 import re
-import struct
 import tempfile
-from collections import deque
+import time
 from dataclasses import asdict, dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 import pyclipper
+import shapely
+import trimesh
 
+from . import progress
 from .diagnostics import Diagnostic, Severity, SourceRef
 
 MODEL_SUFFIXES = (".step", ".stp", ".stl")
@@ -48,6 +51,8 @@ MAX_PARTS = 20
 MAX_NESTING_BODIES = 200  # pieces tested for being a void inside another (one ray per piece, every face)
 MAX_RINGS = 500  # inward rings per island when closing a roof
 STEP_TIMEOUT_S = 180.0
+STEP_CHORD_MM = 0.1  # how far the STEP's triangles may stray from its curved faces
+_STEP_SOLID = re.compile(rb"MANIFOLD_SOLID_BREP|BREP_WITH_VOIDS|FACETED_BREP")
 UP_AXES = ("+Z", "-Z", "+Y", "-Y", "+X", "-X")
 
 SCALE = 1000.0  # pyclipper works in integers: 1 unit = 1 um
@@ -167,147 +172,66 @@ def load_model(name: str, data: bytes) -> Mesh:
         raise SliceError(f"{name} is {len(data) / 1e6:.0f} MB; the limit is {MAX_MODEL_BYTES / 1e6:.0f} MB")
     if not data:
         raise SliceError(f"{name} is empty")
+    progress.phase("read", f"Reading {Path(name).name}")
     if suffix == ".stl":
-        v, f = _read_stl(data)
-        v, f = _weld(v, f)
+        try:
+            tm = trimesh.load_mesh(io.BytesIO(data), file_type="stl", process=False)
+        except Exception as exc:  # trimesh raises many kinds on junk
+            raise SliceError(f"not a valid STL: {exc}") from None
+        if not isinstance(tm, trimesh.Trimesh) or len(tm.faces) == 0:
+            raise SliceError("not a valid STL: no triangles in it")
         notes = ["STL files have no unit: read as mm"]
     else:
         if not data.lstrip()[:13].upper().startswith(b"ISO-10303-21"):
             raise SliceError(f"{name} is not a STEP file (it does not start with ISO-10303-21)")
+        if not _STEP_SOLID.search(data):
+            raise SliceError("the STEP has no solid bodies (only surfaces or curves); Soo slices closed solids")
         v, f = _mesh_step(data)
+        tm = trimesh.Trimesh(v, f, process=False)
         notes = []
-    if len(f) == 0:
-        raise SliceError(f"{name}: no triangles; the model has no closed solid to slice")
-    if len(f) > MAX_TRIANGLES:
-        raise SliceError(f"{name}: {len(f):,} triangles; the limit is {MAX_TRIANGLES:,}")
-    if not np.isfinite(v).all():
+    if len(tm.faces) > MAX_TRIANGLES:
+        raise SliceError(f"{name}: {len(tm.faces):,} triangles; the limit is {MAX_TRIANGLES:,}")
+    if not np.isfinite(tm.vertices).all():
         raise SliceError(f"{name}: the model has coordinates that are not numbers")
-    size = v.max(axis=0) - v.min(axis=0)
+    # Weld corners closer than 0.1 um (STL stores every triangle's corners separately; a STEP's
+    # faces are meshed apart) and drop triangles that collapse to a line or point.
+    tm.merge_vertices(digits_vertex=4)
+    tm.update_faces(tm.nondegenerate_faces())
+    tm.remove_unreferenced_vertices()
+    if len(tm.faces) == 0:
+        raise SliceError(f"{name}: no triangles; the model has no closed solid to slice")
+    size = tm.extents
     if (size > 5000).any():
         raise SliceError(f"{name} is {size[0]:.0f} x {size[1]:.0f} x {size[2]:.0f} mm; nothing over 5 m fits the cell"
                          " (an STL in inch or m would need scaling first)")
-    f, bodies, more = _orient(v, f)
-    return Mesh(v, f, bodies, tuple(notes + more))
+    f, bodies, more = _orient(tm)
+    return Mesh(np.asarray(tm.vertices, dtype=np.float64), f, bodies, tuple(notes + more))
 
 
-def _read_stl(data: bytes) -> tuple[np.ndarray, np.ndarray]:
-    if len(data) >= 84:
-        (n,) = struct.unpack_from("<I", data, 80)
-        if 84 + 50 * n == len(data):
-            rec = np.frombuffer(data, dtype=np.dtype([("n", "<f4", 3), ("v", "<f4", (3, 3)), ("a", "<u2")]),
-                                count=n, offset=84)
-            v = rec["v"].reshape(-1, 3).astype(np.float64)
-            return v, np.arange(len(v), dtype=np.int64).reshape(-1, 3)
-    try:
-        text = data.decode("ascii")
-    except UnicodeDecodeError:
-        raise SliceError("not a valid STL: binary size does not match its triangle count, and it is not ASCII") from None
-    nums = re.findall(r"^\s*vertex\s+(\S+)\s+(\S+)\s+(\S+)", text, re.MULTILINE)
-    if not nums or len(nums) % 3:
-        raise SliceError("not a valid STL: no 'vertex' lines, or not three per facet")
-    try:
-        v = np.array(nums, dtype=np.float64)
-    except ValueError:
-        raise SliceError("not a valid STL: a vertex coordinate is not a number") from None
-    return v, np.arange(len(v), dtype=np.int64).reshape(-1, 3)
-
-
-def _weld(v: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Merge coincident vertices (STL stores each triangle's corners separately)."""
-    key = np.round(v / 1e-4).astype(np.int64)
-    order = np.lexsort((key[:, 2], key[:, 1], key[:, 0]))
-    ks = key[order]
-    new = np.r_[True, (ks[1:] != ks[:-1]).any(axis=1)]
-    inv = np.empty(len(v), dtype=np.int64)
-    inv[order] = np.cumsum(new) - 1
-    first = order[new]
-    f = inv[f]
-    keep = (f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 2] != f[:, 0])
-    return v[first], f[keep]
-
-
-def _orient(v: np.ndarray, f: np.ndarray) -> tuple[np.ndarray, int, list[str]]:
+def _orient(tm: trimesh.Trimesh) -> tuple[np.ndarray, int, list[str]]:
     """Make every connected piece consistently and outwardly oriented. Returns the faces,
     the number of pieces and notes on anything not watertight."""
-    m = len(f)
     notes: list[str] = []
-    a = f.reshape(-1)
-    b = f[:, [1, 2, 0]].reshape(-1)
-    n = len(v)
-    key = np.minimum(a, b) * n + np.maximum(a, b)
-    face = np.repeat(np.arange(m), 3)
-    forward = a < b
-    order = np.argsort(key, kind="stable")
-    ks = key[order]
-    starts = np.flatnonzero(np.r_[True, ks[1:] != ks[:-1]])
-    counts = np.diff(np.r_[starts, len(ks)])
+    _, counts = np.unique(tm.edges_sorted, axis=0, return_counts=True)
     if (counts == 1).any():
         notes.append(f"the mesh is not closed: {int((counts == 1).sum())} edges have only one face; sections there"
                      " may be incomplete")
     if (counts > 2).any():
         notes.append(f"the mesh is not manifold: {int((counts > 2).sum())} edges are shared by more than two faces")
-    pairs = starts[counts == 2]
-    e1, e2 = order[pairs], order[pairs + 1]
-    f1, f2 = face[e1], face[e2]
-    same = forward[e1] == forward[e2]  # neighbours walk the shared edge the same way: one is flipped
-    if not same.any():  # already consistent (nearly every STL): vectorised, no search needed
-        comp, bodies = _components(m, f1, f2)
-        return _outward(v, f, np.zeros(m, dtype=bool), comp, bodies), bodies, notes
-    adj: list[list[tuple[int, bool]]] = [[] for _ in range(m)]
-    for x, y, s in zip(f1.tolist(), f2.tolist(), same.tolist()):
-        adj[x].append((y, s))
-        adj[y].append((x, s))
-    flip = np.zeros(m, dtype=bool)
-    comp = np.full(m, -1, dtype=np.int64)
-    conflicts = 0
-    bodies = 0
-    for seed in range(m):
-        if comp[seed] >= 0:
-            continue
-        comp[seed] = bodies
-        q = deque([seed])
-        while q:
-            x = q.popleft()
-            for y, s in adj[x]:
-                want = flip[x] ^ s
-                if comp[y] < 0:
-                    comp[y] = bodies
-                    flip[y] = want
-                    q.append(y)
-                elif flip[y] != want:
-                    conflicts += 1
-        bodies += 1
-    if conflicts:
+    trimesh.repair.fix_winding(tm)  # neighbours agree, piece by piece
+    if not tm.is_winding_consistent:
         notes.append("the mesh is not orientable (inside and outside are mixed); sections may be wrong")
-    return _outward(v, f, flip, comp, bodies), bodies, notes
+    comp = trimesh.graph.connected_component_labels(tm.face_adjacency, node_count=len(tm.faces))
+    bodies = int(comp.max()) + 1
+    v = np.asarray(tm.vertices, dtype=np.float64)
+    return _outward(v, np.asarray(tm.faces, dtype=np.int64), comp, bodies), bodies, notes
 
 
-def _components(m: int, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, int]:
-    """Connected pieces of m faces joined by the pairs (a[i], b[i]): union-find with numpy
-    (hook the larger root onto the smaller, then compress paths), labels 0..pieces-1."""
-    root = np.arange(m)
-    while True:
-        ra, rb = root[a], root[b]
-        lo, hi = np.minimum(ra, rb), np.maximum(ra, rb)
-        todo = lo != hi
-        if not todo.any():
-            break
-        np.minimum.at(root, hi[todo], lo[todo])
-        while True:
-            nxt = root[root]
-            if (nxt == root).all():
-                break
-            root = nxt
-    labels, comp = np.unique(root, return_inverse=True)
-    return comp.reshape(-1), len(labels)
-
-
-def _outward(v: np.ndarray, f: np.ndarray, flip: np.ndarray, comp: np.ndarray, bodies: int) -> np.ndarray:
-    """Apply `flip`, then make every piece face away from the material: a piece inside an odd
-    number of other pieces is the wall of a void (a hollow part's cavity) and must enclose
-    negative volume; any other piece positive. A piece the wrong way round is turned."""
+def _outward(v: np.ndarray, f: np.ndarray, comp: np.ndarray, bodies: int) -> np.ndarray:
+    """Make every piece face away from the material: a piece inside an odd number of other
+    pieces is the wall of a void (a hollow part's cavity) and must enclose negative volume;
+    any other piece positive. A piece the wrong way round is turned."""
     f = f.copy()
-    f[flip] = f[flip][:, ::-1]
     p0, p1, p2 = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
     vol = np.einsum("ij,ij->i", p0, np.cross(p1, p2)) / 6.0
     comp_vol = np.bincount(comp, weights=vol, minlength=bodies)
@@ -344,38 +268,21 @@ def _enclosed(v: np.ndarray, f: np.ndarray, comp: np.ndarray, bodies: int) -> np
 
 def _step_worker(path: str, conn) -> None:  # runs in a child process
     try:
-        import gmsh
+        import cascadio
 
-        gmsh.initialize(readConfigFiles=False, interruptible=False)
-        try:
-            gmsh.option.setNumber("General.Terminal", 0)
-            gmsh.option.setString("Geometry.OCCTargetUnit", "MM")
-            gmsh.model.occ.importShapes(path)
-            gmsh.model.occ.synchronize()
-            solids = len(gmsh.model.getEntities(3))
-            if solids == 0:
-                conn.send(("error", "the STEP has no solid bodies (only surfaces or curves); Soo slices closed solids"))
-                return
-            # Coarse but faithful: a bead is millimetres wide, so ~0.1 mm chord error is plenty.
-            # One thread: with more, the surfaces mesh in a different order each run and the same
-            # STEP slices to slightly different G-code. Single-threaded it repeats exactly (the
-            # LSSU anchor 2.7 -> 6.7 s, the 6.8 MB torch model 37 s, well inside STEP_TIMEOUT_S).
-            for k, val in (("Mesh.MeshSizeFromCurvature", 12), ("Mesh.MeshSizeMin", 0.5), ("Mesh.MeshSizeMax", 10),
-                           ("Mesh.MeshSizeExtendFromBoundary", 0), ("Mesh.MeshSizeFromPoints", 0),
-                           ("Mesh.Algorithm", 6), ("General.NumThreads", 1), ("Mesh.MaxNumThreads1D", 1),
-                           ("Mesh.MaxNumThreads2D", 1)):
-                gmsh.option.setNumber(k, val)
-            gmsh.model.mesh.generate(2)
-            tags, coords, _ = gmsh.model.mesh.getNodes()
-            _, tri = gmsh.model.mesh.getElementsByType(2)
-        finally:
-            gmsh.finalize()
-        index = np.zeros(int(tags.max()) + 1, dtype=np.int64)
-        index[tags.astype(np.int64)] = np.arange(len(tags))
-        conn.send(("ok", np.asarray(coords, dtype=np.float64).reshape(-1, 3),
-                   index[np.asarray(tri, dtype=np.int64)].reshape(-1, 3)))
+        # OpenCASCADE's own tessellation, written as GLB (metres; the tolerances are in mm).
+        # Coarse but faithful: a bead is millimetres wide, so 0.1 mm chord error is plenty. One
+        # thread, so the same STEP gives the same mesh and G-code every time (the 7 MB vase: 3.5 s).
+        glb = str(Path(path).with_suffix(".glb"))
+        status = cascadio.step_to_glb(path, glb, tol_linear=STEP_CHORD_MM, tol_angular=0.5,
+                                      use_parallel=False)
+        if status != 0 or not Path(glb).is_file():
+            conn.send(("error", "OpenCASCADE could not read the STEP (the file may be damaged)"))
+            return
+        tm = trimesh.load(glb, force="mesh", process=False)
+        conn.send(("ok", np.asarray(tm.vertices, dtype=np.float64) * 1000.0, np.asarray(tm.faces, dtype=np.int64)))
     except ImportError:
-        conn.send(("error", "STEP import needs gmsh (pip install gmsh); STL files work without it"))
+        conn.send(("error", "STEP import needs cascadio (pip install cascadio); STL files work without it"))
     except Exception as exc:  # report, never crash the parent
         conn.send(("error", f"OpenCASCADE could not read the STEP: {type(exc).__name__}: {exc}"))
     finally:
@@ -392,8 +299,14 @@ def _mesh_step(data: bytes) -> tuple[np.ndarray, np.ndarray]:
         proc.start()
         child.close()
         try:
-            if not parent.poll(STEP_TIMEOUT_S):
-                raise SliceError(f"reading the STEP took longer than {STEP_TIMEOUT_S:.0f} s; stopped")
+            # Wait for the answer, but notice at once when the reader dies without one (a crash in
+            # OpenCASCADE): that is an error now, not after STEP_TIMEOUT_S.
+            deadline = time.monotonic() + STEP_TIMEOUT_S
+            while not parent.poll(0.25):
+                if not proc.is_alive() and not parent.poll(0.25):
+                    raise SliceError("the STEP reader stopped without an answer (the file may be damaged)")
+                if time.monotonic() > deadline:
+                    raise SliceError(f"reading the STEP took longer than {STEP_TIMEOUT_S:.0f} s; stopped")
             try:
                 msg = parent.recv()
             except EOFError:
@@ -895,41 +808,43 @@ def weld_position(tilt_deg: float, travel_slope_deg: float = 0.0) -> str:
     return "horizontal" if tilt_deg <= OVERHEAD_ABOVE_DEG else "overhead"
 
 
-def _edges(paths) -> tuple[np.ndarray, np.ndarray]:
-    """Boundary segments (a, b) in mm of closed integer paths."""
+@dataclass
+class _Boundary:
+    """Closed integer paths in mm, indexed for distance queries: the segments a-b in an STRtree
+    and each ring as a prepared polygon (inside = inside an odd number of rings, as clipper's
+    output nests holes in outers)."""
+
+    a: np.ndarray
+    b: np.ndarray
+    tree: shapely.STRtree
+    rings: list
+
+
+def _edges(paths) -> _Boundary | None:
     if not paths:
-        return np.zeros((0, 2)), np.zeros((0, 2))
-    a = np.vstack([_to_mm(p) for p in paths])
-    b = np.vstack([np.roll(_to_mm(p), -1, axis=0) for p in paths])
-    return a, b
+        return None
+    mm = [_to_mm(p) for p in paths]
+    a = np.vstack(mm)
+    b = np.vstack([np.roll(p, -1, axis=0) for p in mm])
+    rings = [shapely.Polygon(p) for p in mm if len(p) >= 3]
+    shapely.prepare(rings)
+    return _Boundary(a, b, shapely.STRtree(shapely.linestrings(np.stack([a, b], axis=1))), rings)
 
 
-def _signed_distance(pts: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Signed distance (mm, + outside) from points (P,2) to the region bounded by segments a-b
-    (clipper output: even-odd inside test), and the nearest boundary point of each."""
+def _signed_distance(pts: np.ndarray, edges: _Boundary | None) -> tuple[np.ndarray, np.ndarray]:
+    """Signed distance (mm, + outside) from points (P,2) to the region bounded by `edges`, and
+    the nearest boundary point of each."""
     n = len(pts)
-    if not len(a):
+    if edges is None or not n:
         return np.full(n, np.inf), np.zeros((n, 2))
-    dist = np.empty(n)
-    near = np.empty((n, 2))
+    (_, k) = edges.tree.query_nearest(shapely.points(pts), all_matches=False)
+    a, ab = edges.a[k], edges.b[k] - edges.a[k]
+    t = np.clip(((pts - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-18), 0.0, 1.0)
+    near = a + t[:, None] * ab
+    dist = np.hypot(*(pts - near).T)
     inside = np.zeros(n, dtype=bool)
-    ab = b - a
-    ab2 = np.maximum((ab * ab).sum(axis=1), 1e-18)
-    chunk = max(1, 2_000_000 // len(a))
-    for c0 in range(0, n, chunk):
-        p = pts[c0:c0 + chunk, None, :]
-        t = np.clip(((p - a) * ab).sum(axis=2) / ab2, 0.0, 1.0)
-        q = a + t[..., None] * ab
-        d2 = ((p - q) ** 2).sum(axis=2)
-        k = np.argmin(d2, axis=1)
-        rows = np.arange(len(k))
-        dist[c0:c0 + chunk] = np.sqrt(d2[rows, k])
-        near[c0:c0 + chunk] = q[rows, k]
-        y = p[..., 1]
-        crosses = (a[:, 1] > y) != (b[:, 1] > y)
-        dy = np.where(ab[:, 1] == 0, 1e-18, ab[:, 1])
-        x_at = a[:, 0] + (y - a[:, 1]) * ab[:, 0] / dy
-        inside[c0:c0 + chunk] = (crosses & (p[..., 0] < x_at)).sum(axis=1) % 2 == 1
+    for ring in edges.rings:
+        inside ^= shapely.contains_xy(ring, pts[:, 0], pts[:, 1])
     return np.where(inside, -dist, dist), near
 
 

@@ -197,9 +197,10 @@ class Session:
             self.notices = []
             self.remember(last_config=str(p))
 
-    def _apply_data(self, data: dict[str, Any]) -> None:
+    def _apply_changes(self, changes: dict[str, dict[str, Any]], merge: bool = False) -> None:
+        """Write section changes into the config's own text (its comments and layout kept)."""
         try:
-            text = toml_writer.dumps(data)
+            text = toml_writer.update(self.cfg.raw_text, changes, merge)
         except TypeError as exc:
             raise SessionError(422, str(exc)) from exc
         self._set_config_text(text, self.config_path)
@@ -250,13 +251,11 @@ class Session:
                     f"[{name}] is verified: changing its values needs a new verification "
                     "(send reverify with who/when) or set it back to mock first",
                 )
-            data = copy.deepcopy(self.cfg.data)
-            data[name] = table
-            self._apply_data(data)
+            self._apply_changes({name: table})
 
     def update_settings(self, body: dict[str, Any]) -> None:
         with self.lock:
-            data = copy.deepcopy(self.cfg.data)
+            changes: dict[str, dict[str, Any]] = {}
             for group, defaults in (("gcode", GCODE_DEFAULTS), ("krl", KRL_DEFAULTS)):
                 incoming = body.get(group) or {}
                 if not isinstance(incoming, dict):
@@ -265,8 +264,8 @@ class Session:
                 if unknown:
                     raise SessionError(422, f"unknown [{group}] setting(s): {', '.join(unknown)}")
                 if incoming:
-                    data.setdefault(group, {}).update(incoming)
-            self._apply_data(data)
+                    changes[group] = incoming
+            self._apply_changes(changes, merge=True)
 
     def save_config(self, path: str | None) -> None:
         with self.lock:
