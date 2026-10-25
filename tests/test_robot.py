@@ -212,7 +212,7 @@ def test_not_checked_after_gcode_errors():
 
 
 def test_unreachable_blocks_export(tmp_path):
-    big_volume = ("work_volume_max = [609.6, 914.4, 400.0]", "work_volume_max = [5000.0, 5000.0, 4000.0]")
+    big_volume = ("work_volume_max = [609.6, 914.4, 600.0]", "work_volume_max = [5000.0, 5000.0, 4000.0]")
     cfg = parse_config(mock_with_robot().raw_text.replace(*big_volume))
     far = "G21\nG90\nG0 X10 Y10 Z5\nG1 X4000 Y4000 Z300 F600\n"
     v = analyze(far, cfg, None, "far.gcode", None)
@@ -412,7 +412,9 @@ def test_mock_config_has_the_nominal_cad_robot(mock_cfg):
     assert fk.points[0, 4] == pytest.approx([1087, 0, 1445])
     assert fk.rotation[0][:, 0] == pytest.approx([1, 0, 0])
     assert [b.name for b in mock_cfg.cell_boxes()] == ["Weld table (top + legs)", "Pedestal", "Reamer (Robacta)", "Pallet / floor"]
-    assert mock_cfg.process().bead_width_mm == 6.0 and mock_cfg.process().clearance_mm == 2.0
+    assert mock_cfg.process().bead_width_mm == 6.0 and mock_cfg.process().clearance_mm == 1.0
+    # the forearm as measured capsules (tube about A4, A3 housing), not the one 275 mm capsule
+    assert [c.name for c in m.forearm_capsules] == ["tube", "A3 housing"]
 
 
 def test_cad_home_is_not_used_as_the_wrist_reference(mock_cfg):

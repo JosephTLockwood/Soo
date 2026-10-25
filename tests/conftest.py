@@ -91,8 +91,8 @@ def square_text():
 # The shipped mock puts G-code 0,0 at the table centre. Geometry tests written for the
 # earlier corner origin use this variant so their positions keep their meaning.
 WORK_CENTRE = "frame = { x = 304.8, y = 457.2, z = 0.0, a = 0.0, b = 0.0, c = 0.0 }"
-LIMITS_CENTRE = ("work_volume_min = [-304.8, -457.2, 0.0]", "work_volume_max = [304.8, 457.2, 400.0]")
-LIMITS_CORNER = ("work_volume_min = [0.0, 0.0, 0.0]", "work_volume_max = [609.6, 914.4, 400.0]")
+LIMITS_CENTRE = ("work_volume_min = [-304.8, -457.2, 0.0]", "work_volume_max = [304.8, 457.2, 600.0]")
+LIMITS_CORNER = ("work_volume_min = [0.0, 0.0, 0.0]", "work_volume_max = [609.6, 914.4, 600.0]")
 
 
 def corner_origin(text: str) -> str:

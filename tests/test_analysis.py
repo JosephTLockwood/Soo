@@ -54,7 +54,7 @@ def test_square(mock_cfg):
     assert v["bounds"] == {"min": [10.0, 10.0, 1.0], "max": [50.0, 50.0, 5.0]}
     # Mock base 874.8/-863.6/419.1 with identity rotations and work frame.
     assert v["scene"] == {
-        "work_volume": {"min": [-304.8, -457.2, 0.0], "max": [304.8, 457.2, 400.0]},
+        "work_volume": {"min": [-304.8, -457.2, 0.0], "max": [304.8, 457.2, 600.0]},
         "robot_base_in_work": [-1179.6, 406.4, -419.1],
         "torch_axis_in_work": [0.0, 0.0, -1.0],
     }

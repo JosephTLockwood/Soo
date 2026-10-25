@@ -90,9 +90,9 @@ travel_max_m_s = 0.250   # upper limit for G1 non-weld moves
 
 [limits]
 status = "mock"
-note = "Allowed volume, G-code (work frame) mm, origin at the table centre. XY = CAD nominal table top 609.6 x 914.4; Z max is an example."
+note = "Allowed volume, G-code (work frame) mm, origin at the table centre. XY = CAD nominal table top 609.6 x 914.4. Z max 600 measured 2026-10-25 from the cell CAD: nothing stands over the table (open-top guarding about 1.45 m above it), and Soo's robot check reaches all of a 5 x 5 grid over the table top with a vertical torch up to 600 mm, not at 700 (far corners). CAD-nominal robot position: re-measure once the BASE is calibrated."
 work_volume_min = [-304.8, -457.2, 0.0]
-work_volume_max = [304.8, 457.2, 400.0]
+work_volume_max = [304.8, 457.2, 600.0]
 
 [weld]
 status = "mock"
@@ -127,6 +127,16 @@ wrist_warning_deg = 5.0        # |A5| below this is a warning
 # neck, nozzle from the CAD); without them it would be checked as its centre line flange -> TCP.
 link_radius_mm = { base = 236.0, upper_arm = 221.0, forearm = 275.0, wrist = 56.0 }
 collision_margin_mm = 10.0
+# The forearm as two capsules instead of the one 275 mm capsule above (which is about twice the
+# forearm tube over most of its length): capsules holding every vertex of the robot CAD's forearm
+# solids (KR_6_R1840-2_arc_HW_V01.step Body2 = A3 housing, Body10 = tube, meshed densely as
+# tools/import_cell_cad.py does, at every A4), radius rounded up to 1 mm; docs/cell_cad_findings.md.
+# Forearm frame, mm: origin the A3 axis centre, +X along the forearm to the wrist, +Z towards the
+# A4 axis (a3 = 210 above A3), +Y along the A3 axis.
+forearm_capsules = [
+  { name = "tube", a = [160.0, 0.0, 210.0], b = [837.0, 0.0, 210.0], radius = 148.0 },
+  { name = "A3 housing", a = [30.0, -254.0, 100.0], b = [30.0, 254.0, 100.0], radius = 213.0 },
+]
 
 [cell]
 status = "mock"
@@ -145,7 +155,10 @@ status = "mock"
 note = "EXAMPLE VALUES, not qualified weld parameters: bead cross-section for the as-built collision check."
 bead_width_mm = 6.0
 bead_height_mm = 2.0
-clearance_mm = 2.0    # travel moves and the torch must stay this far from deposited beads
+# Travel moves and the torch must stay this far from deposited beads (the check adds a 1 mm sampling
+# allowance). Example: welding next to the last bead, the nozzle rim normally passes within a few mm
+# of it. Set it from the real nozzle and stick-out.
+clearance_mm = 1.0
 
 [deposition]
 status = "mock"

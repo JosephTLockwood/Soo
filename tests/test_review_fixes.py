@@ -96,7 +96,7 @@ def test_line_guard_accepts_every_generated_module(tmp_path):
         ("x = 874.8", "x = nan"),  # base frame
         ("x = 107.0", "x = inf"),  # tool frame
         ("a = 0.0\nb = 90.0", "a = nan\nb = 90.0"),  # orientation
-        ("work_volume_max = [304.8, 457.2, 400.0]", "work_volume_max = [304.8, inf, 400.0]"),
+        ("work_volume_max = [304.8, 457.2, 600.0]", "work_volume_max = [304.8, inf, 600.0]"),
         ("arc_chord_tolerance_mm = 0.05", "arc_chord_tolerance_mm = nan"),
         ('[home]\nstatus = "unknown"', '[home]\nstatus = "mock"\naxes = { a1 = nan }'),
         (

@@ -56,7 +56,9 @@ ROBOT_CHECK_GAPS = [
 def robot_check_gaps(cfg: CellConfig) -> list[str]:
     gaps = list(ROBOT_CHECK_GAPS)
     if cfg.section("robot").usable:
-        missing = [k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in cfg.robot().link_radius_mm]
+        rm = cfg.robot()
+        missing = [k for k in ("base", "upper_arm", "forearm", "wrist", "torch")
+                   if k not in rm.link_radius_mm and not (k == "forearm" and rm.forearm_capsules)]
         if cfg.torch_capsules():
             missing = [k for k in missing if k != "torch"]
             gaps.append(

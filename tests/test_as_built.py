@@ -47,9 +47,9 @@ def test_travel_dragged_across_a_bead(mock_cfg, tmp_path):
     assert e.value.stage == "robot"
 
 
-@pytest.mark.parametrize("z, ok", [(1.5, False), (3.4, False), (3.6, True), (6, True)])
+@pytest.mark.parametrize("z, ok", [(1.5, False), (2.4, False), (2.6, True), (6, True)])
 def test_clearance_above_the_bead_top(mock_cfg, z, ok):
-    # clearance 2 mm + 0.5 mm sampling allowance above the top at Z1
+    # clearance 1 mm + 0.5 mm sampling allowance above the top at Z1
     body = BEAD + f"G0 Z10\nG0 X125 Y80\nG1 Z{z} F600\nG1 Y120\nG0 Z10\n"
     assert (not _issues(_run(mock_cfg, body))) is ok
 
@@ -106,8 +106,8 @@ def test_not_checked_summary_when_robot_not_checked(mock_cfg):
         ("bead_width_mm = 6.0", "bead_width_mm = 1.0"),  # narrower than tall
         ("bead_height_mm = 2.0", "bead_height_mm = nan"),
         ("bead_height_mm = 2.0", "bead_height_mm = 0"),
-        ("clearance_mm = 2.0 ", "clearance_mm = -1 "),
-        ("clearance_mm = 2.0 ", "clearence_mm = 2.0 "),
+        ("\nclearance_mm = 1.0\n", "\nclearance_mm = -1\n"),
+        ("\nclearance_mm = 1.0\n", "\nclearence_mm = 1.0\n"),
     ],
 )
 def test_process_validation(mock_cfg, change):
@@ -149,7 +149,7 @@ def test_as_built_issues_name_the_bead_and_layer(centreline_cfg):
 
 
 def test_other_issue_kinds_have_no_bead_fields(mock_cfg):
-    far = parse_config(mock_cfg.raw_text.replace("work_volume_max = [304.8, 457.2, 400.0]", "work_volume_max = [5000.0, 5000.0, 4000.0]"))
+    far = parse_config(mock_cfg.raw_text.replace("work_volume_max = [304.8, 457.2, 600.0]", "work_volume_max = [5000.0, 5000.0, 4000.0]"))
     v = analyze("G21\nG90\nG0 X10 Y10 Z5\nG1 X4000 Y4000 Z300 F600\n", far, None, "far.gcode", None)
     assert v["robot"]["issues"] and all("bead" not in i and "layer" not in i for i in v["robot"]["issues"])
 

@@ -122,6 +122,43 @@ def test_cell_robot_meshes_line_up_at_home_and_follow_the_joints():
     assert bent[:, 2].min() < 1445.0 - 75.0 and bent[:, 0].max() < 1007.0 + 40.0
 
 
+def test_forearm_capsules_hold_the_forearm_mesh(mock_cfg):
+    """[robot] forearm_capsules hold every vertex of the cell robot's links 3 and 4, posed by the
+    library chain, in any pose: the robot check's forearm is never smaller than the robot."""
+    from arc3d_krl.robot import forward, forearm_segments
+
+    e, m = robots.entry(CELL), mock_cfg.robot()
+    rng = np.random.default_rng(7)
+    lo, hi = np.array(m.joint_limits_deg).T
+    for q in [imp.HOME] + list(rng.uniform(lo, hi, (12, 6))):
+        posed = _posed(e, q)
+        pts = np.concatenate([posed["link_3"], posed["link_4"]])
+        out = np.full(len(pts), np.inf)
+        for _, a, b, r, _ in forearm_segments(forward(m.dims, np.asarray(q, dtype=float)), m):
+            ab = b[0] - a[0]
+            t = np.clip((pts - a[0]) @ ab / (ab @ ab), 0.0, 1.0)
+            out = np.minimum(out, np.linalg.norm(pts - (a[0] + t[:, None] * ab), axis=1) - r)
+        assert out.max() <= 0.0, (q, out.max())
+
+
+@pytest.mark.parametrize(
+    "caps, message",
+    [
+        ("[]", "list of 1 to 4"),
+        ('[{ name = "n", a = [0.0, 0.0, 0.0], b = [1.0, 0.0, 0.0] }]', "needs exactly name"),
+        ('[{ name = "n", a = [0.0, 0.0, 0.0], b = [1.0, 0.0, 0.0], radius = 600.0 }]', "radius must be a number"),
+        ('[{ name = "n", a = [0.0, 0.0, 0.0], b = [9000.0, 0.0, 0.0], radius = 5.0 }]', "within 3000 mm"),
+    ],
+)
+def test_forearm_capsules_are_validated(mock_cfg, caps, message):
+    import re
+
+    text = re.sub(r"\nforearm_capsules = \[.*?\n\]\n", f"\nforearm_capsules = {caps}\n", mock_cfg.raw_text, flags=re.S)
+    with pytest.raises(ConversionError) as err:
+        parse_config(text)
+    assert any(message in d.message for d in err.value.diagnostics), [d.message for d in err.value.diagnostics]
+
+
 def test_importer_keeps_the_cell_meshes_while_the_dims_match():
     prev = robots.catalog()
     assert imp.cell_robot_entry(prev) == robots.entry(CELL)

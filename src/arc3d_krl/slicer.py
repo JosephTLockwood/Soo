@@ -1179,12 +1179,14 @@ def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Findin
                 b.part = part.name
             beads += mine
         layers.append(Layer(i, (i + 1) * h, beads, layer_region))
-    _order(layers)
+    _order(layers, alternate=tilting)
     # The overhang of every bead point is measured either way (the viewer's heat map); the torch
     # tilts and beads are flagged only with a usable [deposition] and tilt_torch on.
     measure = deposition if tilting else _MEASURE_ONLY
     below_cover: list = []
+    progress.phase("slice", "Tilting the torch into overhangs" if tilting else "Measuring overhangs", len(layers))
     for k, L in enumerate(layers):
+        progress.advance(k)
         zone = _overhang_zone(L.region, layers[k - 1].region, w) if k else None
         _orient_layer(L.beads, below_cover, zone, L.index, st, measure, findings if tilting else [])  # type: ignore[arg-type]
         below_cover = _support(L.beads, w)
@@ -1289,10 +1291,16 @@ def suggest_orientation(part: Part, st: SliceSettings,
     return out
 
 
-def _order(layers: list[Layer]) -> None:
+def _order(layers: list[Layer], alternate: bool = False) -> None:
     """Nearest-neighbour bead order in each layer, starting where the last layer ended.
-    Within an island the perimeters come first (they are listed first)."""
+    Within an island the perimeters come first (they are listed first).
+
+    alternate: every other closed loop runs clockwise (counted across layers, so the rings that
+    close a roof inside one layer alternate too). A torch tilted outward all round a loop turns
+    once about the vertical per lap; laps all one way wind the wrist (A6) up by a turn per loop,
+    past its limits within a few loops. Back and forth unwinds it."""
     pos = np.zeros(2)
+    loops = 0
     for L in layers:
         todo = list(L.beads)
         out: list[Bead] = []
@@ -1309,8 +1317,9 @@ def _order(layers: list[Layer]) -> None:
                 if b.kind != "infill":
                     break  # perimeters keep their place ahead of what follows them
             b = todo.pop(best_i)
-            if best_rev:
-                b = replace(b, pts=b.pts[::-1])
+            if best_rev or (alternate and b.closed and loops % 2):
+                b = replace(b, pts=b.pts[::-1])  # a closed loop keeps its start: it repeats it at the end
+            loops += b.closed
             out.append(b)
             pos = b.pts[-1]
         L.beads = out

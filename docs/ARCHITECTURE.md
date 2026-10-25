@@ -168,6 +168,9 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   the last 40 mm excluded) against `[cell]` boxes, with `collision_margin_mm`. The base is
   never checked against a box that holds ROBROOT (the pedestal). Link radii come from
   `[robot] link_radius_mm`; links without one are checked as centre lines plus the margin.
+  `[robot] forearm_capsules` (optional, forearm frame: origin A3 centre, X to the wrist, Z to the
+  A4 axis) replace the single forearm capsule; the mock cell uses two that hold the CAD's forearm
+  solids (tube about A4, 148 mm; A3 housing about A3, 213 mm) instead of one 275 mm capsule.
 - **As-built check** (`[process]` bead_width_mm, bead_height_mm, clearance_mm): at each
   sample, every bead segment deposited earlier in the program is an obstacle, a rounded slab
   bead_width wide and bead_height tall with its top on the programmed path (work Z = build

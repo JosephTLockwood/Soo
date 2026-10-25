@@ -644,6 +644,17 @@ def torch_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel, e
     return out
 
 
+def forearm_segments(fk: FkResult, model: RobotModel):
+    """The forearm in ROBROOT: [robot] forearm_capsules posed by the forearm frame (A3 centre,
+    fk.forearm), or one capsule A3 -> wrist centre of radius link_radius_mm.forearm."""
+    pts = fk.points
+    everywhere = np.ones(len(pts), dtype=bool)
+    if not model.forearm_capsules:
+        return [("forearm", pts[:, 2], pts[:, 3], model.link_radius_mm.get("forearm", 0.0), everywhere)]
+    return [(f"forearm ({c.name})", pts[:, 2] + fk.forearm @ np.array(c.a), pts[:, 2] + fk.forearm @ np.array(c.b),
+             c.radius, everywhere) for c in model.forearm_capsules]
+
+
 def robot_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel):
     """Every link the [cell] check tests, ROBROOT: base, upper arm, forearm, wrist and the torch
     (without its last TORCH_TIP_EXCLUDED_MM)."""
@@ -652,9 +663,9 @@ def robot_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel):
     radius = model.link_radius_mm
     segments = [
         (link, pts[:, i], pts[:, j], radius.get(link, 0.0), everywhere)
-        for link, i, j in (("base", 0, 1), ("upper_arm", 1, 2), ("forearm", 2, 3), ("wrist", 3, 4))
+        for link, i, j in (("base", 0, 1), ("upper_arm", 1, 2), ("wrist", 3, 4))
     ]
-    return segments + torch_segments(fk, tcp, capsules, model, TORCH_TIP_EXCLUDED_MM)
+    return segments + forearm_segments(fk, model) + torch_segments(fk, tcp, capsules, model, TORCH_TIP_EXCLUDED_MM)
 
 
 def cell_hits(boxes: list[CellBox], model: RobotModel, segments, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -727,9 +738,8 @@ class AsBuilt:
         radius = model.link_radius_mm
         segments = [(n, a @ rot.T + off, b @ rot.T + off, r, ok)
                     for n, a, b, r, ok in torch_segments(fk, tcp, capsules, model, AS_BUILT_TORCH_TIP_MM)]
-        return segments + [
-            ("wrist", pts[:, 3], pts[:, 4], radius.get("wrist", 0.0), everywhere),
-            ("forearm", pts[:, 2], pts[:, 3], radius.get("forearm", 0.0), everywhere),
+        return segments + [("wrist", pts[:, 3], pts[:, 4], radius.get("wrist", 0.0), everywhere)] + [
+            (n, a @ rot.T + off, b @ rot.T + off, r, ok) for n, a, b, r, ok in forearm_segments(fk, model)
         ]
 
     def link_hits(self, segments, move_of: np.ndarray, valid: np.ndarray, stop=None):
@@ -1084,7 +1094,8 @@ class _Checker:
             return
         radius = self.m.link_radius_mm
         missing = [
-            k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in radius and not (k == "torch" and self.capsules)
+            k for k in ("base", "upper_arm", "forearm", "wrist", "torch") if k not in radius
+            and not (k == "torch" and self.capsules) and not (k == "forearm" and self.m.forearm_capsules)
         ]
         if missing:
             words = [k.replace("_", " ") for k in missing]  # "base, upper arm, forearm, wrist and torch"

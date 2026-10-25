@@ -41,7 +41,7 @@ def test_preview_is_the_robot_at_home_in_the_work_frame():
     assert p["model"]["mesh_base_url"] == f"/robot-assets/{m.catalog_id}/"
     assert p["model"]["torch_mesh_url"] == robots.torch_mesh_url(cfg.torch_model())
     assert [b["name"] for b in p["cell"]] == [b.name for b in cfg.cell_boxes()]
-    assert p["work_volume"] == {"min": [-304.8, -457.2, 0.0], "max": [304.8, 457.2, 400.0]}
+    assert p["work_volume"] == {"min": [-304.8, -457.2, 0.0], "max": [304.8, 457.2, 600.0]}
 
 
 @pytest.mark.parametrize("section", ["robot", "base", "work_frame"])

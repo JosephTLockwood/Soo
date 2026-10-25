@@ -171,7 +171,7 @@ TOOL_FRAME = "frame = { x = 107.0, y = 0.0, z = 306.6, a = 0.0, b = -45.0, c = 0
     [
         # a 100 mm bead: the travel TCP query alone took 93 s
         [("bead_width_mm = 6.0", "bead_width_mm = 100.0"), ("bead_height_mm = 2.0", "bead_height_mm = 100.0"),
-         ("clearance_mm = 2.0 ", "clearance_mm = 50.0 ")],
+         ("\nclearance_mm = 1.0\n", "\nclearance_mm = 50.0\n")],
         # the torch rotated into the part: 23 s at the old 20 s budget
         [(TOOL_FRAME, TOOL_FRAME.replace("a = 0.0, b = -45.0, c = 0.0", "a = 90.0, b = 45.0, c = 30.0"))],
     ],

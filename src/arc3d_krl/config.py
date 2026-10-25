@@ -75,6 +75,12 @@ FLANGE_CONVENTIONS = ("kuka", "x_out")
 MAX_TORCH_CAPSULES = 8
 TORCH_CAPSULE_MAX_RADIUS_MM = 300.0
 TORCH_CAPSULE_MAX_REACH_MM = 2000.0  # every capsule end within this distance of the flange
+# [robot] forearm_capsules: the forearm (links 3 + 4) as capsules in the FOREARM frame (mm): origin
+# the A3 axis centre, +X along the forearm towards the wrist, +Z towards the A4 axis offset (a3),
+# +Y along the A3 axis. Instead of one capsule A3 -> wrist centre of radius link_radius_mm.forearm.
+MAX_FOREARM_CAPSULES = 4
+FOREARM_CAPSULE_MAX_RADIUS_MM = 500.0
+FOREARM_CAPSULE_MAX_REACH_MM = 3000.0
 
 
 @dataclass(frozen=True)
@@ -139,6 +145,8 @@ class RobotModel:
     link_radius_mm: dict[str, float]  # links not given are checked as centre lines (radius 0)
     collision_margin_mm: float
     catalog_id: str | None = None  # robot library entry the values were taken from (robots/catalog.json)
+    # Forearm capsules in the forearm frame (see FOREARM_CAPSULE_*), or None: one capsule A3 -> wrist
+    forearm_capsules: tuple["TorchCapsule", ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -270,6 +278,10 @@ class CellConfig:
             link_radius_mm={k: float(r) for k, r in v.get("link_radius_mm", {}).items()},
             collision_margin_mm=float(v.get("collision_margin_mm", DEFAULT_COLLISION_MARGIN_MM)),
             catalog_id=v.get("catalog_id"),
+            forearm_capsules=tuple(
+                TorchCapsule(c["name"], tuple(map(float, c["a"])), tuple(map(float, c["b"])), float(c["radius"]))  # type: ignore[arg-type]
+                for c in v["forearm_capsules"]
+            ) if "forearm_capsules" in v else None,
         )
 
     def process(self) -> ProcessGeometry:
@@ -365,6 +377,7 @@ _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
         "link_radius_mm",
         "collision_margin_mm",
         "catalog_id",
+        "forearm_capsules",
     ),
     "cell": ("pack_id",),
     "process": ("clearance_mm",),
@@ -664,26 +677,32 @@ def _validate_torch(v: dict[str, Any], bad) -> None:
         bad("torch_model must be text (a torch library id)", "CFG_TORCH")
     if "torch_capsules" not in v:
         return
-    caps = v["torch_capsules"]
-    if not (isinstance(caps, list) and 1 <= len(caps) <= MAX_TORCH_CAPSULES):
-        bad(f"torch_capsules must be a list of 1 to {MAX_TORCH_CAPSULES} {{name, a, b, radius}} tables", "CFG_TORCH")
+    _validate_capsules(v["torch_capsules"], "torch_capsules", MAX_TORCH_CAPSULES, TORCH_CAPSULE_MAX_REACH_MM,
+                       TORCH_CAPSULE_MAX_RADIUS_MM, "flange frame", bad, "CFG_TORCH")
+
+
+def _validate_capsules(caps, key: str, most: int, reach: float, max_radius: float, frame: str, bad,
+                       code: str | None = None) -> None:
+    extra = (code,) if code else ()
+    if not (isinstance(caps, list) and 1 <= len(caps) <= most):
+        bad(f"{key} must be a list of 1 to {most} {{name, a, b, radius}} tables", *extra)
         return
     names = set()
     for i, c in enumerate(caps):
-        what = f"torch_capsules[{i}]"
+        what = f"{key}[{i}]"
         if not isinstance(c, dict) or set(c) != {"name", "a", "b", "radius"}:
-            bad(f"{what} needs exactly name (text), a [x,y,z], b [x,y,z], radius (mm)", "CFG_TORCH")
+            bad(f"{what} needs exactly name (text), a [x,y,z], b [x,y,z], radius (mm)", *extra)
             continue
         if not isinstance(c["name"], str) or not c["name"].strip() or c["name"] in names:
-            bad(f"{what} name must be non-empty text, unique", "CFG_TORCH")
+            bad(f"{what} name must be non-empty text, unique", *extra)
         else:
             names.add(c["name"])
         if not all(isinstance(x, list) and len(x) == 3 and all(_is_num(q) for q in x) for x in (c["a"], c["b"])):
-            bad(f"{what} a and b must be [x,y,z] finite numbers (flange frame, mm)", "CFG_TORCH")
-        elif any(math.hypot(*x) > TORCH_CAPSULE_MAX_REACH_MM for x in (c["a"], c["b"])):
-            bad(f"{what} ends must lie within {TORCH_CAPSULE_MAX_REACH_MM:g} mm of the flange", "CFG_TORCH")
-        if not (_is_num(c["radius"]) and 0 <= c["radius"] <= TORCH_CAPSULE_MAX_RADIUS_MM):
-            bad(f"{what} radius must be a number from 0 to {TORCH_CAPSULE_MAX_RADIUS_MM:g} mm", "CFG_TORCH")
+            bad(f"{what} a and b must be [x,y,z] finite numbers ({frame}, mm)", *extra)
+        elif any(math.hypot(*x) > reach for x in (c["a"], c["b"])):
+            bad(f"{what} ends must lie within {reach:g} mm of the {frame} origin", *extra)
+        if not (_is_num(c["radius"]) and 0 <= c["radius"] <= max_radius):
+            bad(f"{what} radius must be a number from 0 to {max_radius:g} mm", *extra)
 
 
 def _validate_robot(v: dict[str, Any], bad, numbers) -> None:
@@ -737,3 +756,6 @@ def _validate_robot(v: dict[str, Any], bad, numbers) -> None:
     margin = v.get("collision_margin_mm", DEFAULT_COLLISION_MARGIN_MM)
     if not (_is_num(margin) and 0 <= margin <= 500):
         bad("collision_margin_mm must be a number from 0 to 500")
+    if "forearm_capsules" in v:
+        _validate_capsules(v["forearm_capsules"], "forearm_capsules", MAX_FOREARM_CAPSULES,
+                           FOREARM_CAPSULE_MAX_REACH_MM, FOREARM_CAPSULE_MAX_RADIUS_MM, "forearm frame", bad)
