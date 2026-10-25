@@ -1,6 +1,6 @@
 # Soo roadmap: what's left
 
-Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
+Status as of 2026-10-24. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
 
 ## 1. Software I can finish now
 
@@ -16,7 +16,7 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ✅ GitHub Actions: all tests + `Soo.exe` build + smoke test on every push (download the exe from the run's artifacts)
 - ✅ **Parts from CAD:** drag a STEP / STL onto the window (or Open…); Soo slices it into planar
   layers (perimeters, zig-zag infill, thin walls as one bead) and the G-code goes through the normal
-  pipeline. Add to plate / Replace when parts are loaded. STEP import is bundled in Soo.exe (gmsh).
+  pipeline. Add to plate / Replace when parts are loaded. STEP import is bundled in Soo.exe (cascadio).
 - ✅ Custom robots, torches and cell as packs (docs/PACKS.md)
 - ✅ One bead size: the config's Bead size drives the slicer (layer height = bead height) and the as-built check; step-over is a % of the width
 - ⬜ Slicer: show the part model itself (translucent) in the 3D view, and drag parts to place them
@@ -24,8 +24,13 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ⬜ Smoother beads: optional path approximation inside a bead, so the robot doesn't stop at every corner
   (needs a KUKA check of trigger timing and of `$ORI_TYPE #VAR` in approximation, ARCHITECTURE.md items 16-17)
 - ⬜ Simulator hand-off: package the export so it drops straight into iiQWorks.Sim (needs the import format from 5.)
-- ✅ STEP slicing repeats exactly: gmsh meshes with one thread (the same STEP gives the same G-code sha256;
-  tested; the LSSU anchor takes 6.7 s instead of 2.7 s)
+- ✅ STEP slicing repeats exactly: OpenCASCADE meshes with one thread (the same STEP gives the same G-code
+  sha256; tested)
+- ✅ Libraries instead of custom code (2026-10-24): trimesh + cascadio replace gmsh and the hand-written
+  STL reader / mesh repair; Shapely does the tilt's distance queries; scipy the batched rotations;
+  tomlkit writes config edits into the file's own text, so its comments survive. The 7 MB vase STEP:
+  57 s -> 20 s from drop to G-code
+- ⬜ Decide on py-opw-kinematics (MIT, Rust) for the inverse kinematics
 
 ## 2. Support-free printing with a tilted torch (2026-10-23)
 
@@ -41,15 +46,26 @@ Status as of 2026-10-23. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocke
 - ✅ **KRL** with A/B/C per point and an explicit `$ORI_TYPE=#VAR`; golden file and KRL checker cover it
 - ✅ **Viewer**: torch-axis ticks, overhang heat map, joint readout along the path
 - What the test parts show with the **mock** limits (max tilt 45°, horizontal limit 50°, nozzle 13 mm radius
-  ending 17 mm above the wire tip):
+  ending 17 mm above the wire tip), as of 2026-10-24:
 
   | Part | Slicer | Robot check |
   |---|---|---|
   | Ramp 30° / 45° | tilted, within limits | passes |
   | Ramp 60° | every bead flagged: beyond the horizontal limit even at 45° tilt | passes (the arm can do it; gravity is the problem) |
-  | Hollow cube 60 mm | walls vertical; roof rings flagged (70–90°) | fails on the roof: a 45° nozzle's rim meets the ring just welded, and the forearm nears the table; at L449 no pair of turns joins two moves, and the 149-move A6 run after it says it follows from there |
-  | Benchy | 91 beads tilted, 30 flagged (hull flare, bow, cabin roof) | 81 moves with no passing pose: 80 the nozzle rim on the cabin roof rings, 1 (L6423) where no pair of turns joins; the 612-move A6 run later says it follows from L6423 |
+  | Hollow tube; hollow cones 30° out / 30° in | cones tilted 31° all round | passes |
+  | Hollow cone 40° out | tilted 41° all round | at the table centre the forearm tube meets the table on 2 moves (the side nearest the robot, torch leaning back towards it); 200 mm towards -Y it passes |
+  | Hollow cube 60 mm | walls vertical; roof rings flagged (70–90°) | passes (roof beads still flagged by the slicer) |
+  | Benchy | 91 beads tilted, 30 flagged (hull flare, bow, cabin roof) | passes: 0 errors, about 47 s |
   | LSSU anchor | unchanged (no overhang) | unchanged, passes |
+
+  What changed on 2026-10-24: (1) closed loops alternate direction when the torch tilts (laps all one way
+  wound A6 up a turn per loop: every round part with a tilted torch failed within a few layers); (2) the
+  forearm is two capsules that hold the CAD's forearm solids, not one 275 mm capsule about twice the tube;
+  (3) mock `clearance_mm` 2 -> 1 (a nozzle passing a few mm from the last bead is normal welding);
+  (4) the pose search gets 8 repair rounds instead of 3 (the Benchy needs about 5).
+- ⬜ **Pose search: turning far on a short hop.** Between layers the search may turn the bent torch ~165°
+  about the wire during a 20 mm travel hop, which swings the forearm; a midpoint cell test alone made other
+  parts worse. Needs a rule that keeps hops near the part from turning far, or tests along the whole hop.
 
 - ⬜ **Cone around the requested axis** (the optional part of the pose search): let the arm use a few degrees
   less tilt where the full tilt collides. Needs an allowed axis deviation from the weld procedure first, and the

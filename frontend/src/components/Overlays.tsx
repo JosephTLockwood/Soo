@@ -69,6 +69,19 @@ export function Toasts() {
           <div className="min-w-0 flex-1">
             <div className="text-sm font-medium text-fg">{t.title}</div>
             {t.detail && <div className="mt-0.5 break-words text-xs text-muted">{t.detail}</div>}
+            {t.action && (
+              <Button
+                variant="primary"
+                size="sm"
+                className="mt-2"
+                onClick={() => {
+                  dismissToast(t.id);
+                  t.action?.run();
+                }}
+              >
+                {t.action.label}
+              </Button>
+            )}
           </div>
           <button aria-label="Dismiss" onClick={() => dismissToast(t.id)} className="-mr-1 -mt-0.5 self-start rounded p-1 text-faint hover:bg-hover hover:text-fg">
             <X className="size-3.5" />

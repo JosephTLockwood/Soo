@@ -16,6 +16,8 @@ export interface Toast {
   kind: "error" | "info" | "success";
   title: string;
   detail?: string;
+  /** a button on the toast (it closes the toast) */
+  action?: { label: string; run: () => void };
 }
 
 export interface PathPrompt {
@@ -150,10 +152,10 @@ function api(): Api {
 }
 
 let toastSeq = 0;
-export function toast(kind: Toast["kind"], title: string, detail?: string) {
+export function toast(kind: Toast["kind"], title: string, detail?: string, action?: Toast["action"]) {
   const id = ++toastSeq;
-  set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, title, detail }] }));
-  setTimeout(() => dismissToast(id), kind === "error" ? 9000 : 4500);
+  set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, title, detail, action }] }));
+  setTimeout(() => dismissToast(id), action ? 15000 : kind === "error" ? 9000 : 4500);
 }
 export function dismissToast(id: number) {
   set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
@@ -349,6 +351,39 @@ function slicedToast(s: SessionView, name: string) {
   );
 }
 
+const mm2 = (v: number | undefined) => `${Math.round(v ?? 0).toLocaleString()} mm²`;
+
+/**
+ * After a part is loaded: if Suggest orientation ranks another up axis / turn first (it keeps the
+ * current one on a tie, and ranks orientations that fit the work volume first), offer it. CAD
+ * often saves parts Y-up, so a part can arrive lying on its side. Runs quietly: no busy state,
+ * and a failure only means no hint.
+ */
+async function offerOrientation(s: SessionView) {
+  const part = s.plate?.parts[s.plate.parts.length - 1];
+  if (!part) return;
+  let result: OrientationSuggestion;
+  try {
+    result = await api().suggestOrientation(part.id);
+  } catch {
+    return;
+  }
+  const best = result.candidates[0];
+  const now = result.candidates.find((c) => c.current);
+  if (!best || best.current || best.error || !now || now.error) return;
+  const turn = best.rotate_deg ? `, turned ${best.rotate_deg}°` : "";
+  const why =
+    (best.unsupported_mm2 ?? 0) < (now.unsupported_mm2 ?? 0)
+      ? `${mm2(best.unsupported_mm2)} overhanging instead of ${mm2(now.unsupported_mm2)}`
+      : now.fits === false && best.fits
+        ? "it fits the work volume this way"
+        : `${best.layers} layers instead of ${now.layers}`;
+  toast("info", `Stand ${part.name} ${best.up} up${turn}?`, `Suggest orientation ranks it first: ${why}. CAD files are often saved Y-up.`, {
+    label: "Apply",
+    run: () => void putPart(part.id, { up: best.up, rotate_deg: best.rotate_deg }),
+  });
+}
+
 export async function loadModelFile(file: File, mode: ModelMode) {
   if (file.size > MAX_MODEL_BYTES) {
     toast("error", "File too large", `${file.name} is ${(file.size / 1e6).toFixed(0)} MB; the limit is 200 MB`);
@@ -361,6 +396,7 @@ export async function loadModelFile(file: File, mode: ModelMode) {
       return requestSession(() => api().importModelBytes(file.name, bytes, mode));
     });
     slicedToast(s, file.name);
+    void offerOrientation(s);
   } catch (e) {
     reportError(e, `Could not slice ${file.name}`);
   }
@@ -422,6 +458,7 @@ async function openModelPath(path: string, mode: ModelMode) {
   const name = fileName(path);
   const s = await withBusy(`Slicing ${name}…`, () => requestSession(() => api().importModelPath(path, mode)));
   slicedToast(s, name);
+  void offerOrientation(s);
 }
 
 export async function loadProgramText(name: string, text: string) {
