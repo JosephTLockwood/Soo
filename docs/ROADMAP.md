@@ -26,8 +26,8 @@ An independent review of every subsystem, then:
      one starts moving with whatever tool and base were last active.
   2. The program never puts the arm into the posture the check assumed at its first point (the first
      motion is a LIN from wherever the arm is). Needs the planned approach from HOME (section 4).
-  3. Export of a program with regrips should need a verified `[robot]`: its joint targets come from
-     the model.
+  3. (Not open: a regrip's joint targets come from `[robot]`, and production export already needs
+     `[robot]` and `[speeds]` verified. Mock output carries them labelled, behind its HALT.)
   4. Links can pass a thin obstacle between samples of a move that mostly turns the torch.
   5. Slicer: walls between about 1 and 2.3 bead widths are over-filled by up to 80 % with no finding;
      lead/lag is applied to the wrong move (hidden while it is 0); seams land on corners and infill
