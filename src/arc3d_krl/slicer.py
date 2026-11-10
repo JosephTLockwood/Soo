@@ -1023,9 +1023,16 @@ def _side_directions(pts: np.ndarray, out_dir: np.ndarray, closed: bool, w: floa
     tang = _smooth(tang, s, w, closed)
     size = np.hypot(tang[:, 0], tang[:, 1])
     perp = np.column_stack([-tang[:, 1], tang[:, 0]]) / np.maximum(size, 1e-12)[:, None]
-    side = 1.0 if (perp * out_dir).sum() >= 0 else -1.0
+    # Which side of the path: the side the nearest-edge directions point to near each point (their
+    # part across the path, averaged over +-w, so one jagged edge point does not flip it). Not one
+    # side for the whole bead: the single bead of a thin wall that leans (a leaning tube) overhangs
+    # on its left along one half and on its right along the other, and one side for all of it
+    # leaned the torch into the wall on half the loop.
     has = np.abs(out_dir).sum(axis=1) > 0
-    return np.where((has & (size > 1e-6))[:, None], side * perp, out_dir)
+    across = _smooth((perp * out_dir).sum(axis=1)[:, None], s, w, closed)[:, 0]
+    whole = 1.0 if (perp * out_dir).sum() >= 0 else -1.0
+    side = np.where(np.abs(across) > 1e-9, np.sign(across), whole)
+    return np.where((has & (size > 1e-6))[:, None], side[:, None] * perp, out_dir)
 
 
 # Every other tilted closed loop runs the other way (_orient_layer). A torch tilted outward all round

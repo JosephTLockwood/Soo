@@ -286,3 +286,24 @@ def test_vertical_first_tilt_only_past_the_flat_limit(flat_limit, tilts):
         assert stats["tilted_beads"] and max_tilt > flat_limit
     else:
         assert max_tilt < slicer.TILT_MIN_DEG + 1e-9 and not stats["tilted_beads"]
+
+
+@pytest.mark.parametrize("lean", [30.0, 40.0])
+def test_a_thin_wall_that_leans_tilts_the_torch_over_the_overhang_all_round(lean):
+    """A 5 mm tube leaning towards +X, welded as one bead through the wall: every layer sits further
+    towards +X, so the bead overhangs on the outside of the tube on its +X half and on the inside on
+    its -X half, on its left along one and on its right along the other. Every tilted point leans
+    towards +X. Before, one side was chosen for the whole bead and half the loop leaned the torch
+    into the wall (about as many points with TX < 0 as with TX > 0)."""
+    shear = math.tan(math.radians(lean))
+    tris = [tuple(p + np.array([shear * p[2], 0.0, 0.0]) for p in t) for t in tube_tris(30, 25, 40, n=96)]
+    plate, layers, findings, stats = slice_file(stl_binary(tris))
+    towards = away = 0
+    for layer in layers:
+        for bead in layer.beads:
+            if bead.axes is None:
+                continue
+            tilted = bead.axes[:, 2] < 0.999
+            towards += int((bead.axes[tilted, 0] > 0).sum())
+            away += int((bead.axes[tilted, 0] <= 0).sum())
+    assert towards > 100 and away == 0, (towards, away)
