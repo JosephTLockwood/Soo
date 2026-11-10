@@ -217,6 +217,7 @@ class _PathContext:
     """Facts about the whole program that the per-module path writer needs."""
 
     def __init__(self, toolpath: Toolpath, plan: Plan):
+        self.plan = plan
         self.planned: dict[int, PlannedMove] = {id(p.move): p for p in plan.moves}
         self.regrip_percent: float | None = None  # set by render()
         self.spline_beads: set[int] = set()  # beads written as a spline block (emit_mock)
@@ -272,7 +273,7 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
     if len(parts) == 1:
         w = _Writer(name)
         _begin(w, name, header([]))
-        _init(w, cfg, with_flag=True, varying=toolpath.has_orientation)
+        _init(w, cfg, ctx, with_flag=True, varying=toolpath.has_orientation)
         w.add(_section("PATH"))
         _path(w, toolpath.items, ctx)
         _end(w, with_flag=True)
@@ -294,7 +295,7 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
             ]
         ),
     )
-    _init(main, cfg, with_flag=False, varying=toolpath.has_orientation)
+    _init(main, cfg, ctx, with_flag=False, varying=toolpath.has_orientation)
     main.add(_section("PARTS"))
     for part, items in zip(names, groups):
         main.add(f"{part}( ) ; {_part_summary(items)}")
@@ -367,7 +368,7 @@ def _begin(w: _Writer, name: str, header: list[str]) -> None:
         w.add(line)
 
 
-def _init(w: _Writer, cfg: CellConfig, with_flag: bool, varying: bool = False) -> None:
+def _init(w: _Writer, cfg: CellConfig, ctx: _PathContext, with_flag: bool, varying: bool = False) -> None:
     w.add(_section("INIT"))
     w.add("BAS(#INITMOV,0)")
     w.add("; MOCK output: stop here so nobody runs this on the real cell by accident.")
@@ -387,6 +388,30 @@ def _init(w: _Writer, cfg: CellConfig, with_flag: bool, varying: bool = False) -
     w.add("; BCO run at the current pose (no motion). The path from here to the first")
     w.add("; point is NOT planned: in production this must be a verified approach.")
     w.add("PTP $AXIS_ACT")
+    _first_posture(w, ctx)
+
+
+def _first_posture(w: _Writer, ctx: _PathContext) -> None:
+    """A joint move to the first point, with the joints the robot check found there. A LIN from an
+    unknown pose keeps whatever arm configuration and wrist turns the arm happens to have; the
+    check followed the path from one particular posture. The first LIN after this goes to the same
+    point (a move of nothing, or of the model's error)."""
+    q = ctx.plan.start_joints
+    first = ctx.plan.moves[0].move.source.line if ctx.plan.moves else None
+    if q is None or first is None:
+        w.add("; The arm's posture at the first point is NOT set (no robot check, or the point is out of")
+        w.add("; reach): the first LIN keeps the configuration the arm has.")
+        return
+    if ctx.regrip_percent is None:
+        w.add("; The arm's posture at the first point is NOT set: [speeds] regrip_axis_percent (the speed")
+        w.add("; of joint moves) is not given. The first LIN keeps the configuration the arm has.")
+        return
+    joints = ",".join(f"A{k + 1} {v:.3f}" for k, v in enumerate(q))
+    w.add(f"; L{first} first point: a joint move there, so the arm is in the posture the robot check followed")
+    w.add(f";   the path from. Joint values from the {ctx.robot_tag} [robot] model: check A1..A6 against the")
+    w.add(";   simulator before running. The way from the current pose to this posture is NOT checked.")
+    w.add(f"BAS(#VEL_PTP,{ctx.regrip_percent:.0f}) ; % of the axis speeds <- [speeds] regrip_axis_percent ({ctx.speeds_tag})")
+    w.traced(f"PTP {{{joints}}} ; L{first} first point posture", first, "START_PTP")
 
 
 def _xyz(f: Frame) -> tuple[str, str, str]:

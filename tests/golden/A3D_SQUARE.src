@@ -32,6 +32,11 @@ ARC3D_MOCK_ARC=FALSE
 ; BCO run at the current pose (no motion). The path from here to the first
 ; point is NOT planned: in production this must be a verified approach.
 PTP $AXIS_ACT
+; L3 first point: a joint move there, so the arm is in the posture the robot check followed
+;   the path from. Joint values from the MOCK [robot] model: check A1..A6 against the
+;   simulator before running. The way from the current pose to this posture is NOT checked.
+BAS(#VEL_PTP,10) ; % of the axis speeds <- [speeds] regrip_axis_percent (MOCK)
+PTP {A1 21.784,A2 -78.648,A3 123.855,A4 -83.000,A5 15.330,A6 98.524} ; L3 first point posture
 ;--- PATH ---------------------------------------------------------
 $VEL.CP=0.050000 ; m/s <- travel (config)
 LIN {X 314.800,Y 467.200,Z 5.000,A 0.000,B 90.000,C 0.000} ; L3 G0 X10 Y10 Z5 | rapid

@@ -41,7 +41,7 @@ def simulate(modules: list[dict]) -> dict:
         assert any("MOCK / PREVIEW" in ln for ln in src) and any("NOT ROBOT-READY" in ln for ln in src), m["name"]
         assert not any(re.search(r"\$OUT|\$IN\[|ARC_ON|ArcOn|\$LOAD\s*=", ln.split(";")[0]) for ln in src), m["name"]
 
-    out = {"lins": [], "dwells": [], "halt_before_motion": False, "calls": [], "regrips": []}
+    out = {"lins": [], "dwells": [], "halt_before_motion": False, "calls": [], "regrips": [], "start_joints": None}
     state = {"flag": False, "vel": None, "base": None, "tool": None, "seen_lin": False}
 
     def run(name: str, depth: int) -> None:
@@ -93,6 +93,15 @@ def simulate(modules: list[dict]) -> dict:
             if re.fullmatch(r"BAS\(#VEL_PTP,\d{1,3}\)", code):
                 assert 1 <= int(code[13:-1]) <= 100, f"{name}:{i}: axis speed percent"
                 state["ptp_percent"] = int(code[13:-1])
+                continue
+            if code.startswith("PTP {A1 ") and re.match(r"\s*L\d+ first point posture", comment):
+                # the posture at the first point: once, in the main module, before any LIN, after the HALT
+                assert depth == 0 and not out["lins"] and out["start_joints"] is None, f"{name}:{i}: first-point posture out of place"
+                assert out["halt_before_motion"], f"{name}:{i}: joint move before the HALT"
+                assert state.get("ptp_percent") is not None, f"{name}:{i}: joint move without an axis speed set"
+                joints = tuple(float(x) for x in re.findall(r"A\d (-?\d+\.\d+)", code))
+                assert len(joints) == 6, f"{name}:{i}"
+                out["start_joints"] = {"joints": joints, "gcode_line": int(re.match(r"\s*L(\d+)", comment).group(1))}
                 continue
             if code.startswith("PTP {A1 ") or (code.startswith("LIN ") and re.match(r"\s*L\d+ regrip (lift|lower)", comment)):
                 # a regrip between beads: never with the arc on or about to switch
@@ -193,6 +202,12 @@ def assert_matches_program(sim: dict, toolpath, planned, trace: list[dict] | Non
         assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(lin["pose"][:3], want[:3])), (k, lin["pose"], want)
         assert all(abs(((a - b) + 180) % 360 - 180) <= 0.0005 + 1e-9 for a, b in zip(lin["pose"][3:], want[3:])), k
         assert abs(lin["vel"] - p.vel_m_s) <= 5e-7, (k, lin["vel"], p.vel_m_s)
+    # the first point's posture: the plan's joints, named for the first move's G-code line
+    # (a plan made without the robot check has none to compare)
+    if sim["start_joints"] is not None:
+        assert sim["start_joints"]["gcode_line"] == moves[0].source.line
+    if sim["start_joints"] is not None and planned.start_joints is not None:
+        assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(sim["start_joints"]["joints"], planned.start_joints))
     # every regrip of the plan, after its move, with the plan's joints and poses
     want = [(k + 1, p.regrip) for k, p in enumerate(planned.moves) if p.regrip is not None]
     assert len(sim["regrips"]) == len(want), (len(sim["regrips"]), len(want))

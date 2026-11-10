@@ -146,3 +146,6 @@ from memory of the KSS 8.x manuals, not checked against them or run:
   from the ArcTech Basic 3.8 manual or a program taught on the controller.
 - [ ] `BAS(#VEL_PTP,n)` then `PTP {A1 ..,A6 ..}`: the axis values come from Soo's `[robot]` model. Jog each
   axis and compare signs and zero positions (ARCHITECTURE items 12-13) before any regrip runs.
+- [ ] The same statement is the program's first motion (the posture at the first point, right after
+  `PTP $AXIS_ACT`). Would you rather the program started with `PTP HOME` and a planned approach? That
+  needs the HOME axis values and a retract height (section 2).

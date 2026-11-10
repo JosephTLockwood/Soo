@@ -110,8 +110,9 @@ class Speeds:
     weld_max_m_s: float
     travel_m_s: float
     travel_max_m_s: float
-    # % of the axis speeds for the joint move of a regrip (the arm changing posture between beads).
-    # None: not given, and a program that needs a regrip cannot be exported.
+    # % of the axis speeds for joint moves: a regrip (the arm changing posture between beads) and
+    # the move to the first point's posture. None: not given; a program that needs a regrip cannot
+    # be exported, and the first point's posture is not set.
     regrip_axis_percent: float | None = None
 
 

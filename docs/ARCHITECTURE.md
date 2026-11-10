@@ -227,7 +227,15 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 ## KRL choices (v1)
 
 - All path motion is `LIN` with full `{X,Y,Z,A,B,C}` in BASE. No Cartesian `PTP`, so no
-  S/T bits are needed or invented. The only PTP is `PTP $AXIS_ACT` for the BCO run.
+  S/T bits are needed or invented. The PTPs are `PTP $AXIS_ACT` for the BCO run and joint moves
+  with explicit axis values (below, and regrips).
+- **The first point's posture (2026-11-10).** After the BCO line the program does
+  `BAS(#VEL_PTP,n)` / `PTP {A1 ..,A6 ..}` to the joints the robot check found at the first point
+  (`Plan.start_joints`), then the first `LIN` to the same point. A LIN from an unknown pose keeps
+  whatever configuration and wrist turns the arm has; the check followed the path from one
+  posture, and this makes the robot start in it. The way from the current pose to that posture is
+  still not planned or checked (export blocker). Without `[speeds] regrip_axis_percent`, or without
+  a robot check, the joint move is left out and a comment says so.
 - **Orientation per point (2026-10-23).** Each LIN's A/B/C is its own pose (KUKA Z-Y'-X'' in BASE,
   from the G-code's tool axis and the chosen turn). When any move has a tool axis, INIT sets
   **`$ORI_TYPE=#VAR`** explicitly (in the main module of a split program; system variables persist
@@ -273,7 +281,8 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 1. `TRIGGER WHEN DISTANCE=… DO <dat BOOL>=TRUE` compiles on our KSS version with a module
    `.dat` variable (some trigger restrictions apply to variables).
 2. `PTP $AXIS_ACT` as the BCO move, and `BAS(#INITMOV,0)` from the standard template, both
-   exist and behave as expected on our KSS.
+   exist and behave as expected on our KSS. The joint move to the first point's posture comes
+   right after it: confirm it runs at the `BAS(#VEL_PTP,n)` speed (QUESTIONS.md section 7).
 3. **Tool axis convention:** the mock assumes tool **+X** along the wire (KUKA's usual
    convention), so `B=90` points the torch straight down. This depends entirely on how the
    TCP is measured. `B=±90` is also where A and C trade off, so the controller may show

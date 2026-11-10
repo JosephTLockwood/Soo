@@ -20,4 +20,4 @@ if ($LASTEXITCODE -ne 0) { throw "tests failed; not packaging" }
 
 .\.venv\Scripts\pyinstaller --noconfirm --clean --distpath dist --workpath build packaging\arc3d.spec
 if ($LASTEXITCODE -ne 0) { throw "pyinstaller failed" }
-Write-Host "Built dist\ARC3D.exe"
+Write-Host "Built dist\Soo.exe"

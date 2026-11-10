@@ -108,7 +108,16 @@ def _free(p: PlannedMove) -> bool:
 
 def plan_and_check(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> tuple[Plan, rb.RobotCheck]:
     """The plan with the posture chosen along the path, and the robot check of that plan. Without
-    a usable [robot] (or without motion) this is exactly robot.check_path."""
+    a usable [robot] (or without motion) this is exactly robot.check_path. The plan carries the
+    joints the check found at the first point (Plan.start_joints)."""
+    plan, check = _plan_and_check(toolpath, planned, cfg)
+    q = check.move_joints
+    if q is not None and len(q) and np.isfinite(q[0]).all():
+        plan = replace(plan, start_joints=tuple(float(v) for v in q[0]))
+    return plan, check
+
+
+def _plan_and_check(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> tuple[Plan, rb.RobotCheck]:
     free = [i for i, p in enumerate(planned.moves) if _free(p)]
     if not cfg.section("robot").usable or not planned.moves:
         check = rb.check_path(toolpath, planned, cfg)

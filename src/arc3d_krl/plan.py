@@ -84,6 +84,10 @@ class Plan:
     # Set by the pose planner: the chains the path was planned in (each its own configuration).
     # Empty: one chain for the whole program, as branch / reference_joints say.
     chains: list[Chain] = field(default_factory=list)
+    # Set with the robot check (planner.plan_and_check): the joints at the end of the first move as
+    # the check counted them. The program's first motion goes there as a joint move, so the arm is
+    # in the checked posture whatever pose it started from. None: not checked, or out of reach.
+    start_joints: tuple[float, ...] | None = None
 
 
 def orientation_abc(work: Frame, axis, turn_deg: float, torch_axis: str) -> tuple[float, float, float]:

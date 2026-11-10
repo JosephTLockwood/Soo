@@ -342,10 +342,24 @@ def test_production_blockers_use_robot_and_cell_sections():
     assert any("weld on/off" in r for r in reasons) and any("NX" in r for r in reasons)
 
 
-def test_krl_has_no_joint_values_or_status_turn(tmp_path):
+def test_krl_joint_values_only_for_the_first_point_and_no_status_turn(tmp_path):
+    """The path is LINs in BASE without status/turn. The one joint target is the first point's
+    posture: the joints the robot check found there, before any LIN and after the HALT."""
     r = convert_text(SQUARE.read_text(encoding="utf-8"), "square.gcode", mock_with_robot(), tmp_path)
-    code = "\n".join(l.split(";")[0] for l in r.krl.main.src.splitlines())
-    assert "A1 " not in code and " S " not in code and " T " not in code and "E6AXIS" not in code
+    lines = [l.split(";")[0].strip() for l in r.krl.main.src.splitlines()]
+    joint = [i for i, l in enumerate(lines) if "A1 " in l]
+    assert len(joint) == 1 and lines[joint[0]].startswith("PTP {A1 ")
+    first_lin = next(i for i, l in enumerate(lines) if l.startswith("LIN "))
+    assert lines.index("HALT") < lines.index("PTP $AXIS_ACT") < joint[0] < first_lin
+    assert re.fullmatch(r"BAS\(#VEL_PTP,\d+\)", lines[joint[0] - 1])
+    got = [float(x) for x in re.findall(r"A\d (-?\d+\.\d+)", lines[joint[0]])]
+    want = r.report["robot"]["samples"][0]["joints"] if "samples" in r.report["robot"] else None
+    lim = mock_with_robot().robot().joint_limits_deg
+    assert len(got) == 6 and all(lo <= v <= hi for v, (lo, hi) in zip(got, lim))
+    if want is not None:
+        assert all(abs(a - b) <= 0.0006 for a, b in zip(got, want))
+    code = "\n".join(lines)
+    assert " S " not in code and " T " not in code and "E6AXIS" not in code
     assert r.report["robot"]["status"] == "checked" and r.report["checks"]["reachability"].startswith("passed")
 
 

@@ -24,8 +24,10 @@ An independent review of every subsystem, then:
 - ⬜ **From the review, still open** (ranked):
   1. Part modules of a split program have no HALT or setup of their own: selected alone on the smartPAD,
      one starts moving with whatever tool and base were last active.
-  2. The program never puts the arm into the posture the check assumed at its first point (the first
-     motion is a LIN from wherever the arm is). Needs the planned approach from HOME (section 4).
+  2. ✅ The program's first motion is a joint move to the posture the check found at the first point
+     (before: a LIN from wherever the arm was, in whatever configuration it had). The way there from
+     the current pose is still unplanned: the approach from HOME (section 4) needs HOME and a retract
+     height from the team.
   3. (Not open: a regrip's joint targets come from `[robot]`, and production export already needs
      `[robot]` and `[speeds]` verified. Mock output carries them labelled, behind its HALT.)
   4. Links can pass a thin obstacle between samples of a move that mostly turns the torch.
@@ -39,8 +41,8 @@ An independent review of every subsystem, then:
   8. App: saving the config during planning restarts it; the 48 MB view is re-sent on every edit;
      UI preferences are not kept between launches of Soo.exe; the playback bar overlaps the title
      block at 1280x800.
-- ⬜ `Soo.exe` has not been rebuilt, and the end-to-end smoke test and the screenshot script have not
-  been run, since these changes.
+- ✅ The end-to-end smoke test (17 checks) and the screenshot script (14 screens) run against the real
+  back end.
 
 ## 1. Software I can finish now
 

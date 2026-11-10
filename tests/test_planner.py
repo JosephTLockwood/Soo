@@ -110,7 +110,9 @@ def test_files_without_free_turns_are_checked_exactly_as_before(cfg):
     tp = build_toolpath_for(text, cfg)
     pl = plan(tp, cfg)
     new_plan, check = poses.plan_and_check(tp, pl, cfg)
-    assert new_plan is pl
+    # the same plan, plus the joints the check found at the first point
+    assert new_plan.moves is pl.moves and not new_plan.chains
+    assert np.allclose(new_plan.start_joints, check.move_joints[0])
     assert check.view == robot.check_path(tp, pl, cfg).view
 
 
@@ -205,7 +207,7 @@ def test_a_wrist_that_winds_up_over_the_beads_is_unwound_between_them(cfg):
     v = analyze(text, cfg, None, "wound.gcode")
     assert v["ok"], [d for d in v["diagnostics"] if d["severity"] == "error"][:3]
     src = v["krl"]["modules"][0]["src"]
-    assert src.count("PTP {A1 ") == len(grips) and "BAS(#VEL_PTP,10)" in src
+    assert src.count("PTP {A1 ") == len(grips) + 1 and "BAS(#VEL_PTP,10)" in src  # + the first point's posture
     sim = krl_check.simulate(v["krl"]["modules"])
     krl_check.assert_matches_program(sim, tp, pl, v["krl"]["trace"])
     assert len(sim["regrips"]) == len(grips)
@@ -217,6 +219,28 @@ def test_a_regrip_needs_its_axis_speed(cfg):
     bare = parse_config(cfg.raw_text.replace("regrip_axis_percent = 10", "# regrip_axis_percent = 10"))
     _, _, check = run(wound(8), bare)
     assert any(d.code == "ROBOT_REGRIP_SPEED" for d in check.errors)
+
+
+def test_the_first_motion_puts_the_arm_in_the_checked_posture(cfg):
+    """A LIN from an unknown pose keeps the configuration and wrist turns the arm happens to have;
+    the check followed the path from one posture. The program's first motion is a joint move to
+    the joints the check found at the first point. Without a speed for joint moves it is left
+    out, and the program says so."""
+    text = SQUARE.read_text()
+    v = analyze(text, cfg, None, "square.gcode")
+    src = v["krl"]["modules"][0]["src"].split("\r\n")
+    ptp = [l for l in src if l.startswith("PTP {A1 ")]
+    assert len(ptp) == 1 and src.index(ptp[0]) < next(i for i, l in enumerate(src) if l.startswith("LIN "))
+    want = v["robot"]["samples"][0]["joints"]
+    got = [float(x) for x in re.findall(r"A\d (-?\d+\.\d+)", ptp[0])]
+    assert all(abs(a - b) <= 0.0006 for a, b in zip(got, want))
+    assert any(t["what"] == "START_PTP" for t in v["krl"]["trace"])
+
+    bare = parse_config(cfg.raw_text.replace("regrip_axis_percent = 10", "# regrip_axis_percent = 10"))
+    v = analyze(text, bare, None, "square.gcode")
+    src = v["krl"]["modules"][0]["src"]
+    assert v["ok"] and "PTP {A1 " not in src and "BAS(#VEL_PTP" not in src
+    assert "posture at the first point is NOT set: [speeds] regrip_axis_percent" in src
 
 
 def test_export_writes_the_plan_the_preview_showed_without_planning_again(cfg, tmp_path, monkeypatch):
