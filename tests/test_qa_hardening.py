@@ -198,7 +198,7 @@ def test_an_early_stop_is_an_error_naming_the_cause():
     assert v["checks"]["as_built_collisions"].startswith("FAILED")
 
 
-def test_normal_programs_build_no_bead_grid(monkeypatch):
+def test_normal_programs_build_no_bead_grid_for_the_links(monkeypatch):
     built = []
     orig = BeadGrid.__init__
 
@@ -208,7 +208,9 @@ def test_normal_programs_build_no_bead_grid(monkeypatch):
 
     monkeypatch.setattr(BeadGrid, "__init__", counting)
     v = analyze(_raster(5, 20), CFG, None, "raster.gcode")
-    assert v["ok"] and v["robot"]["summary"]["as_built"] == "checked" and built == []
+    # one grid, for the wire tip next to bead starts and ends (it must not be inside material there);
+    # none for the links, which never come near the part in a normal program (the expensive ones)
+    assert v["ok"] and v["robot"]["summary"]["as_built"] == "checked" and len(built) <= 1
 
 
 # --- Robot check sample cap -------------------------------------------------------------------

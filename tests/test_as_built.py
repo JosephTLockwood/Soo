@@ -181,3 +181,16 @@ def test_torch_lying_in_the_part_is_rejected_fast(b):
     assert time.perf_counter() - t0 < 10.0
     assert not v["ok"] and v["stage_failed"] == "robot"
     assert "ROBOT_COLLISION" in {d["code"] for d in v["diagnostics"]}
+
+
+def test_a_short_travel_through_an_earlier_bead_to_a_start_is_a_collision(mock_cfg):
+    """A travel move that ends at a bead start is exempt from the clearance over its last 10 mm (the
+    wire tip is next to material there). It was exempt from everything: a tip dragged through an
+    earlier bead, half a mm under its top, on its way to the start passed. Now the tip may be next
+    to material there, not inside it."""
+    # bead 1 runs along X at Y100, top at Z1; come down beside it at Y106, 0.5 mm under its top,
+    # then travel 10 mm across it to Y96 and start bead 2 there
+    body = BEAD + "G0 Z10\nG0 X125 Y106\nG1 Z0.5 F600\nG1 Y96\nM100\nG1 X150 F480\nM101\nG0 Z10\n"
+    issues = _issues(_run(mock_cfg, body))
+    assert issues and all(i["severity"] == "error" for i in issues)
+    assert any("travel TCP goes 0.5 mm into bead 1" in i["message"] for i in issues), [i["message"] for i in issues]

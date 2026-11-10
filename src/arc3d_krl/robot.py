@@ -63,7 +63,8 @@ NOZZLE_RIM_CHORDS = 16  # the flat end of a torch capsule where the TCP exclusio
 TORCH_TIP_EXCLUDED_MM = 40.0  # torch within this of the TCP is not checked against [cell]
 AS_BUILT_TORCH_TIP_MM = 15.0  # ... nor within this against deposited beads
 TORCH_TCP_MISMATCH_MM = 50.0  # [tool] TCP further than this from the torch capsules' surface: warn
-AS_BUILT_JOIN_MM = 10.0  # a travel move's TCP may touch material this close to a bead start/end
+AS_BUILT_JOIN_MM = 10.0  # a travel move's TCP may touch material this close to a bead start/end ...
+AS_BUILT_INSIDE_MM = 0.05  # ... but not be this deep inside it (the G-code is written to 0.001 mm; a bead's top is its path)
 AS_BUILT_STEP_MM = 2.0  # point spacing along links for the as-built check
 AS_BUILT_TCP_STEP_MM = 1.0  # point spacing along travel moves
 MAX_GRID_PAIRS = 2_000_000  # point/segment pairs evaluated per batch (memory bound)
@@ -1374,12 +1375,15 @@ class _Checker:
             along = t * self.lengths[move]
             after_bead = np.array([self.moves[m - 1].deposit for m in move], dtype=bool)
             before_bead = np.array([m + 1 < len(self.moves) and self.moves[m + 1].deposit for m in move], dtype=bool)
-            keep = ~(after_bead & (along < AS_BUILT_JOIN_MM)) & ~(before_bead & (self.lengths[move] - along < AS_BUILT_JOIN_MM))
-            p, move, t = p[keep], move[keep], t[keep]
+            # Next to a bead start or end the wire tip is where material is: no clearance is asked
+            # there. But it must not be inside material: a travel move that drags the tip through an
+            # earlier bead on its way to a start is a collision however short it is. (Before, these
+            # stretches were not tested at all.)
+            join = (after_bead & (along < AS_BUILT_JOIN_MM)) | (before_bead & (self.lengths[move] - along < AS_BUILT_JOIN_MM))
             if not len(p):
                 continue
             grid = grid_for(limit)
-            pi, si, dist = grid.nearest_hits(p, move, np.full(len(p), limit))
+            pi, si, dist = grid.nearest_hits(p, move, np.where(join, -AS_BUILT_INSIDE_MM, limit))
             # Report each move once, at its closest point, on the robot sample nearest to it.
             nearest = np.lexsort((dist, move[pi]))
             pi, si, dist = pi[nearest], si[nearest], dist[nearest]
@@ -1390,7 +1394,8 @@ class _Checker:
                 if self.move_of[i] != m:
                     i = pos if self.move_of[pos] == m else pos - 1
                 tcp_hit[i] = True
-                tcp_info[int(i)] = f"travel TCP passes {dist[first]:.1f} mm from {bead_text(grid, int(si[first]))}"
+                tcp_info[int(i)] = (f"travel TCP passes {dist[first]:.1f} mm from {bead_text(grid, int(si[first]))}" if dist[first] >= 0
+                                    else f"travel TCP goes {-dist[first]:.1f} mm into {bead_text(grid, int(si[first]))}")
                 tcp_bead[int(i)] = bead_fields(grid, int(si[first]))
                 tcp_text[int(i)] = bead_text(grid, int(si[first]))
             colliding = np.unique(self.move_of[hit | tcp_hit]).size
