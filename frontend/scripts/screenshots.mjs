@@ -61,7 +61,6 @@ const restore = async (p) => {
   await api(p, "POST", "/api/config/open", { path: `${repo}/config/mock_cell.toml` });
 };
 for (const mode of ["light", "dark"]) {
-  if (only && !mode.includes(only)) continue;
   const open = async (file, prep) => {
     const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: 1 });
     const p = await ctx.newPage();
@@ -94,7 +93,7 @@ for (const mode of ["light", "dark"]) {
   shot("robot-fail", "two_layer_arcs.gcode", async (p) => {
     await p.getByRole("button", { name: "Next robot issue" }).click();
     await p.waitForTimeout(800);
-  }, (p) => setBaseX(p, 1500));
+  }, (p) => setBaseX(p, 1600));  // part of the path out of reach (1500: all reachable; 1650: all out; measured 2026-11-10)
   shot("growing", "two_layer_arcs.gcode", async (p) => {
     const track = await p.locator('span[aria-label="Robot playback position"]').first().boundingBox();
     await p.mouse.click(track.x + track.width * 0.62, track.y + track.height / 2);
