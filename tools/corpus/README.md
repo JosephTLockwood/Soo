@@ -16,6 +16,6 @@ where the check disagrees with the search, which must be 0) and the G-code. `bas
 results of the chain planner (2026-11-10): all 25 runs 0 robot errors and 0 disagreements, the
 vase lying on its side included (39 errors before; 200 weld-turn warnings now). Analysis times
 there come from a run with 4 jobs at once: time a part alone before comparing speed (the vase
-lying: 1,510 s in that run, the upright vase 179 s).
+lying: 745 s in that run, the upright vase 161 s).
 
 `loops.py` lists tilted closed loops and whether errors fall on them.

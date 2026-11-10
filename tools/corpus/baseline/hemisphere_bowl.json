@@ -1,15 +1,15 @@
 {
  "part": "hemisphere_bowl",
- "read_s": 0.1,
+ "read_s": 0.0,
  "up": "-Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 0.8,
+ "slice_s": 0.7,
  "slice_flags": {
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 0.0,
- "analysis_s": 1.8,
+ "analysis_s": 1.7,
  "moves": 4205,
  "planner": {
   "chains": null,

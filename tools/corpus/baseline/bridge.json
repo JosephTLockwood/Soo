@@ -4,7 +4,7 @@
  "up": "+Y",
  "turn": 0.0,
  "fits": true,
- "slice_s": 0.2,
+ "slice_s": 0.1,
  "slice_flags": {
   "SLICE_MODEL": 1,
   "SLICE_NOT_DEPOSITED": 1

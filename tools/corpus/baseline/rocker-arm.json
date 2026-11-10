@@ -11,8 +11,8 @@
   "SLICE_NOT_DEPOSITED": 6
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 19.1,
- "moves": 5407,
+ "analysis_s": 22.0,
+ "moves": 5406,
  "planner": {
   "chains": 229,
   "regrips": 0,

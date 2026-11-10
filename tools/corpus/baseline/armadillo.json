@@ -1,27 +1,28 @@
 {
  "part": "armadillo",
- "read_s": 1.0,
+ "read_s": 0.7,
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 5.3,
+ "slice_s": 4.0,
  "slice_flags": {
   "SLICE_BEAD_OVERHANG": 56,
   "SLICE_NO_SUPPORT": 16,
   "SLICE_NOT_DEPOSITED": 3
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 48.9,
+ "analysis_s": 32.1,
  "moves": 12138,
  "planner": {
   "chains": 389,
   "regrips": 0,
-  "searches": 397,
+  "searches": 407,
   "no_pose_moves": 0,
   "check_disagrees_moves": 0
  },
  "warnings": {
-  "GC_SHORT_BEAD": 3
+  "GC_SHORT_BEAD": 3,
+  "ROBOT_WELD_TURN": 3
  },
  "empty_layers": 0,
  "errors": 0,
