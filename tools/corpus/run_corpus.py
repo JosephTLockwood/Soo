@@ -98,7 +98,7 @@ def main():
                 print(f"{r['part']:24s} CRASH {r['crash'][:150]}", flush=True)
                 continue
             print(f"{r['part']:24s} {r['up']} t{r['turn']:<4g} moves {r['moves']:6d} slice {r['slice_s']:5.1f}s "
-                  f"analysis {r['analysis_s']:6.1f}s tilt {r['max_tilt_deg']:4.1f} rounds {r['rounds']} errors {r['errors']} "
+                  f"analysis {r['analysis_s']:6.1f}s tilt {r['max_tilt_deg']:4.1f} planner {r['planner']} empty layers {r['empty_layers']} errors {r['errors']} "
                   f"{r['error_kinds']} flags {r['slice_flags']}", flush=True)
 
 

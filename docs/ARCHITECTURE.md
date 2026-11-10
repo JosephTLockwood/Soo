@@ -310,90 +310,65 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
     approximated corner path and orientation are not what the check sampled; check what KSS 8.7
     does with `$ORI_TYPE #VAR` in approximation, and the trigger timing, before turning it on.
 
-## Pose optimisation: the turn about the wire (2026-10-23, `poses.py`)
+## Posture planning: the turn about the wire, the configuration, regrips (2026-11-10, `planner.py`)
 
 A move whose G-code gives a tool axis without `TR` leaves the rotation of the torch about the wire
-free. With a usable `[robot]`, `optimise_and_check` (called by the analysis and the export instead
-of the bare robot check) chooses it per move by dynamic programming over the whole path:
+free. With a usable `[robot]`, `planner.plan_and_check` (called by the analysis and the export) chooses
+it, together with the arm configuration and the turns of A4/A6. It replaced `poses.py` (one
+configuration per program, up to 16 plan / check / ban "repair rounds").
 
-- **States**: 24 turns (15 deg) per free move, each in every A1/A2/A4/A6 representation (±360)
-  inside the joint limits; moves with `TR` or the constant `[orientation]` have one state. One
-  configuration branch for the whole path (the one that can do the most moves, then nearest HOME),
-  handed to the check together with the first pose (`Plan.branch`, `Plan.reference_joints`), so
-  both count A4/A6 turns from the same place.
-- **Hard limits, with the check's own code** (`robot.cell_hits`, `robot.AsBuilt`): reachable,
-  inside the limits, |A5| ≥ `wrist_singularity_deg`, no `[cell]` or as-built collision, no step the
-  check would call a flip, at most 35 deg of torch turn between two welding moves of a bead.
-- **The as-built test is lazy** (the expensive one): it runs on the poses the chosen path uses (and on
-  every move's configured turn, for the report); where one collides, every candidate of that move and
-  two moves either side is tested and the search runs again, until every chosen pose has been tested.
-  That is the path the search finds with everything tested up front (tested: same samples, issues and
-  report on the hollow cube). Edge answers are kept between rounds. Benchy: about 80 s -> 40 s.
-- **Edges are checked half way** when the torch turns more than 10 deg: the robot follows the
-  interpolated orientation, and near the wrist singularity A4/A6 may go the long way round; an edge
-  whose midpoint does not lead to the state's A4/A6 representation is not taken.
-- **Edges are graded** (2026-10-25): 0 fine; 1 the torch turns more than 35 deg inside a bead (the arm
-  can do it); 2 the arm would not follow it as planned (a long way round, unreachable or singular half
-  way, or a joint jump). Where no pair of a move is fine, the search goes through a grade-1 pair before
-  a grade-2 one. Before, a 325 deg A6 "jump" and a 35.5 deg weld turn cost the same, and the Stanford
-  bunny's L105 went through the jump: the arm went the short way, a whole A6 turn from the plan, and
-  36 moves later A6 passed its limit (the bunny's last error).
-- **The chosen edges are then followed at every sample the robot check uses** (each 5 deg of turn), as
-  the as-built test is lazy: a pair that fails is grade 2 from then on and the search runs again. Near
-  the singularity A4/A6 swing within a fraction of a move, where a half-way test can miss it. Testing
-  every pair at every point instead made Benchy's search 2.6x slower; the lazy form finds the same
-  path (a pair only ever leaves). It found nothing on the corpus that the grades did not already fix
-  and costs the upright vase 304 -> 441 s (more repair rounds); kept because the search should model
-  a move the way the check does (docs/RESEARCH_POSE_PLANNING.md: Zhang et al. test edges likewise).
-- **Cost**: |A5| under 30 deg, joints within 10 deg of a limit, joint motion and estimated joint
-  speed over `max_speed_deg_s`, and a little for leaving the configured turn.
-- **Then the full check** (every 5 mm). Poses it fails are banned and the search runs again (up to 16
-  rounds, measured on the test corpus of the slicer tilt section: 8 -> 16 rounds took the corpus from 11 to 5 errors; a
-  "stop when the errors repeat" rule was rejected, the sphere repeats one error for 4 rounds and
-  then reaches 0); the best round is kept. A move where no turn passes is `ROBOT_POSE_INFEASIBLE` at its
-  line (an error: export blocked); its least-bad pose is still drawn and checked, so the check's
-  own errors show what goes wrong. Nothing is dropped, and the tool axis is never bent. So is a move
-  whose poses pass but that no pair of poses joins to the move before (the torch would turn more
-  than 35 deg inside a bead, a joint would jump, or A4/A6 would go the long way round): the search
-  goes through the least bad pair. A joint jump or a long way round there is ROBOT_POSE_INFEASIBLE
-  where the check fails on that move too (elsewhere the check, which follows the arm, passed it); a
-  torch turn over 35 deg inside a bead is a ROBOT_WELD_TURN warning with the angle (the arm can do it;
-  the bead may suffer). The tilted square example turns 140 deg at one corner.
-- **Errors that follow from such a move** (2026-10-23): after it the least bad pose can leave the
-  check counting A4/A6 whole turns away from the planned poses (the check follows the arm
-  continuously; the plan picked a representation inside the limits), and every later move then
-  reports "A6 outside its limits". The check is not re-anchored (the arm really would get there).
-  Instead each such joint-limit error whose planned pose is inside the limits, and whose turn
-  offset starts at one of those moves, keeps its error but says "follows from L<n> ... counts A6 N
-  turn(s) away" (`consequence_of` on the issue). A run that starts at the move itself says only
-  that line fails on its own. Errors with other causes are left exactly as they are.
-- **Report** (`RobotView.optimiser`, `report.robot.optimiser`, report.md): moves changed from the
-  configured turn, min |A5| against the configured turn's, the tightest joint, the largest turn
-  between neighbours, joint speed accepted, and every move without a pose.
-- **Long programs** (over 3000 free moves): a coarse pass over key moves (every 25 mm of bead or 10
-  deg of axis turn), every turn, then the full search within one turn step of its answer. A move the
-  check fails on opens that window to every turn over its key interval; a stretch that fails again
-  opens twice as far (1, 2, 4 ... intervals). The upright vase's layer 2 needed it: the turn has to
-  leave the coarse answer several moves before the table blocks it (2 errors -> 0).
-- **Repair passes reuse the last pass** (2026-10-25): the dynamic programme redoes a stretch only
-  from a changed move until its totals equal the old ones plus a constant for every state, then keeps
-  the old pass up to the next change. Totals are kept relative to each move's cheapest state (the
-  vase's least-bad paths carry 1e9-1e10 totals where rounding decided near-ties differently).
-  Identical paths (tested); vase analysis 386 s -> 302 s.
-- **One arm configuration per program** (`Plan.branch`): KRL cannot change it inside a LIN. A part
-  that needs the other wrist configuration for some beads (the lying 45 deg cone holds A4 near -150
-  deg in its branch) can only get it from a PTP at a travel move: not done (docs/QUESTIONS.md).
-- **Known hard case: the vase lying on its side** (2026-10-25): 39 errors (14 forearm vs table at Z
-  8-48 mm and 45 deg lean, about 15 from A6 winding, 9 nozzle-rim clearances; still 39 after the edge
-  grades). PTP at every travel move (an experiment, KRL unchanged) removes the winding errors but its
-  sweep hits the table and fresh metal with the 5 mm travel lift: 39 -> 44, cone_out_45 0 -> 10. The
-  literature's methods and the plan for this: docs/RESEARCH_POSE_PLANNING.md. Earlier note: Its first layers lean 45 deg
-  at table level over long stretches (the forearm meets the table: 23 collisions), and 95 moves cannot be
-  joined to the one before without A6 jumping a turn (winding over its many leaning loops). The full
-  search does no better than the two-level one there (a 5,700-move stretch: 19 vs 14 errors), so it is
-  the part's orientation, not the search; Suggest orientation stands it up (0 errors).
-- Not done: a cone around the requested axis (allowed deviation of the tool axis). That changes
-  what is deposited, so it needs a weld-procedure value first (`docs/ROADMAP.md`).
+- **Chains.** The path is cut into chains: a bead (or beads that touch) with the travel moves that
+  lead to it and away from it. Chains meet inside the travel between two beads, at the end of its
+  highest move. Inside a chain every move is a LIN, so the configuration is fixed and the joints are
+  followed continuously. Each chain is searched on its own, in every configuration that covers the
+  most of its moves; the one the chain before ended in is tried first and kept when nothing is wrong.
+- **Regrips** (`plan.Regrip`). Where a chain starts in another posture than the one before ended in
+  (another configuration, or A4/A6 a whole turn away), the travel move at the junction carries a
+  regrip: lift straight up the work Z, a joint move (PTP) to the new posture, lower. The lowest lift of
+  0 / 25 / 50 / 100 / 200 / 400 mm (inside `[limits]`) whose whole motion passes is used; the joint
+  move is sampled so that no point of the arm moves more than 10 mm between samples (joint step x
+  lever), each sample against the joint limits, the `[cell]` and the part as built. None passes:
+  `ROBOT_REGRIP_INFEASIBLE`. This is what unwinds a wrist that has wound up over leaning loops, and
+  what gives a bead the other wrist configuration when it needs it.
+- **States**: 24 turns (15 deg, the grid starts at the configured turn) per free move, each in every
+  A1/A2/A4/A6 representation (+-360) inside the joint limits; a move with `TR` or the constant
+  `[orientation]` has one turn.
+- **One motion model** (`robot.RobotScene`): a move between two postures is followed at the points the
+  robot check samples (`robot.lin_sample_count`: every 5 mm and every 5 deg of torch turn), with the
+  orientation turned the shortest way and the joints followed from the start posture: reachable, off
+  the wrist singularity, no joint step over 90 deg, inside the limits, no `[cell]` or as-built collision,
+  and arriving at the planned posture, not a whole turn away. The search first takes two postures as
+  joinable when their joints are within 180 deg, then follows the pairs it chose; where one fails, every
+  pair of that move is followed and the chain is searched again (at most 40 times). As-built tests are
+  lazy the same way. So the returned path has been followed move by move, and the robot check after it
+  is a second opinion, not a repair step. A move the check fails although the search followed it is
+  reported as `ROBOT_PLAN_MISMATCH` (a fault in Soo; `optimiser.check_disagrees_moves` must be 0).
+- **An order, not weights**: a posture or pair that fails a hard limit, then a torch turn over 35 deg
+  between two welding moves of a bead, then a regrip, then the cost (|A5| under 30 deg, joints within
+  10 deg of a limit, joint motion, leaving the configured turn; the first posture of the program also
+  its distance from the reference posture). Compared lexicographically, so a colliding posture can
+  never be traded against a weld turn.
+- **No move turns the flange more than 175 deg**: at 180 deg both ways round are equally short and
+  which one the controller takes is not defined.
+- **Nothing is dropped or bent.** A move for which nothing passes is `ROBOT_POSE_INFEASIBLE` at its
+  line; its least bad posture is still planned, so the check shows what goes wrong. A torch turn over
+  35 deg inside a bead with no alternative is a `ROBOT_WELD_TURN` warning.
+- **Programs with every pose given** (all NX output today) are first checked as before: one
+  configuration from the reference posture, LINs only. Only when that fails on a joint limit or a
+  configuration change is the posture planned (configuration per chain, regrips), and kept if the
+  check then fails less.
+- **KRL**: a regrip is written after its travel LIN as `LIN` (lift), `BAS(#VEL_PTP,n)`,
+  `PTP {A1 ..,A6 ..}`, `LIN` (lower), with n = `[speeds] regrip_axis_percent` (without it a program
+  that needs a regrip is an error, `ROBOT_REGRIP_SPEED`). Joint targets need no S/T, but they come
+  from the `[robot]` model: its axis signs and zero positions (items 12-13 above) now decide where the
+  arm goes, not only what the report says. Check them in the simulator before any regrip runs.
+- **Measured** (mock cell, the G-code of the 2026-10-25 baseline, three runs side by side): all 23
+  corpus and reference parts 0 robot errors in one pass; the upright vase 98 s (302-441 s before).
+- **Not done yet**: a regrip that also changes the tool's orientation (today the posture changes at
+  one pose, and the turn to the next bead's orientation is a LIN); the cone around the requested axis;
+  searching chains in parallel processes.
+- The robot check's as-built test no longer stops after 10 s: the same program gives the same result
+  on any computer. It still stops once collisions are found on 10 moves.
 
 Robot check change that came with it: the torch's **nozzle ends flat**. The torch capsule end near
 the TCP (or where the TCP exclusion cuts it) stops one radius short and is checked as a ring of 16

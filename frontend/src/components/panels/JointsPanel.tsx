@@ -117,6 +117,7 @@ export function JointsPanel({ program }: { program: ProgramView }) {
           <span className="text-fg">
             Turn about the wire chosen for {opt.free_moves} move(s): |A5| ≥ {num(opt.min_abs_a5_deg ?? 0, 1)}° (configured turn:{" "}
             {opt.configured_turn_min_abs_a5_deg == null ? "—" : `${num(opt.configured_turn_min_abs_a5_deg, 1)}°`})
+            {opt.regrips ? ` · ${opt.regrips} regrip(s) between beads` : ""}
             {opt.no_pose?.length ? ` · ${opt.no_pose.length} move(s) without a passing pose` : ""}
           </span>
         )}

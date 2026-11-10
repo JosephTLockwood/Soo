@@ -314,6 +314,8 @@ export interface RobotSample {
   flange_x: Vec3;
   flange_z: Vec3;
   ok: boolean;
+  /** set on the samples of a regrip after this move (the arm changes posture between beads): its lift, joint move or way down */
+  regrip?: "lift" | "ptp" | "lower";
 }
 
 export type RobotIssueKind = "unreachable" | "joint_limit" | "singularity" | "config_change" | "joint_speed" | "collision";
@@ -443,12 +445,20 @@ export interface RobotView {
 }
 
 export interface PoseOptimiser {
-  status: "optimised" | "not_run";
+  /** fixed: every turn was given in the G-code; only the arm's posture (configuration, regrips) was planned */
+  status: "optimised" | "fixed" | "not_run";
   reason?: string;
   free_moves: number;
   turn_step_deg?: number;
   branch?: string;
   rounds?: number;
+  /** stretches planned in one arm configuration each (a bead with the travel to and from it) */
+  chains?: number;
+  /** joint moves between beads where the arm changes posture (lift, PTP, lower) */
+  regrips?: number;
+  searches?: number;
+  /** moves the robot check fails although the search had followed them: must be 0 */
+  check_disagrees_moves?: number;
   moved_from_configured_turn?: number;
   min_abs_a5_deg?: number;
   configured_turn_min_abs_a5_deg?: number | null;
