@@ -30,7 +30,7 @@ import re
 from dataclasses import dataclass, field
 
 from .config import CellConfig, Status
-from .frames import Frame
+from .frames import Frame, matmul, matrix_to_abc, matvec
 from .plan import Plan, PlannedMove
 from .toolpath import DepositEvent, DwellEvent, EventKind, Item, Move, MoveKind, Toolpath
 
@@ -134,12 +134,27 @@ class KrlOutput:
         return self.modules[0]
 
 
+# Names a module must not have: KRL keywords and statements, the system modules every program
+# calls into, and names Windows keeps for devices (the KRC's file system is Windows).
+RESERVED_NAMES = frozenset("""
+    AND ANIN ANOUT B_AND B_EXOR B_NOT B_OR BAS BOOL BRAKE C_DIS C_ORI C_PTP C_SPL C_VEL CASE CAST_FROM CAST_TO CHAR CIRC
+    CIRC_REL CONFIRM CONST CONTINUE DECL DEF DEFAULT DEFDAT DEFFCT DELAY DIGIN DISTANCE DO ELSE END ENDDAT ENDFCT ENDFOR
+    ENDIF ENDLOOP ENDSPLINE ENDSWITCH ENDWHILE ENUM EXIT EXOR EXT EXTFCT FALSE FOR GLOBAL GOTO HALT IF IMPORT INT
+    INTERRUPT IR_STOPM IS LIN LIN_REL LOOP MAXIMUM MINIMUM NOT OR P00 PRIO PTP PTP_REL PTP_SPLINE PUBLIC PULSE REAL
+    REPEAT RESUME RETURN SCIRC SEC SIGNAL SLIN SPL SPLINE SPTP STRUC SWITCH THEN TO TRIGGER TRUE UNTIL WAIT WHEN WHILE
+    CELL SPS
+    CON PRN AUX NUL COM1 COM2 COM3 COM4 COM5 COM6 COM7 COM8 COM9 LPT1 LPT2 LPT3 LPT4 LPT5 LPT6 LPT7 LPT8 LPT9
+""".split())
+
+
 def validate_name(name: str) -> str:
     if not _NAME_RE.match(name):
         raise ValueError(
             f"'{name}' is not a valid KRL module name (letter/underscore first, then letters, digits, "
             "underscores; max 24 characters)"
         )
+    if name.upper() in RESERVED_NAMES:
+        raise ValueError(f"'{name}' cannot be a module name: it is a KRL keyword, a system module or a Windows device name")
     return name
 
 
@@ -360,7 +375,7 @@ def _init(w: _Writer, cfg: CellConfig, with_flag: bool, varying: bool = False) -
     base_tag = _value_tag(cfg, "base", "example base, NOT calibrated")
     tool_tag = _value_tag(cfg, "tool", "example TCP, NOT measured")
     w.add(f"$BASE={frame_aggregate(cfg.frame('base'))} ; {base_tag}")
-    w.add(f"$TOOL={frame_aggregate(cfg.frame('tool'))} ; {tool_tag}")
+    w.add(f"$TOOL={frame_aggregate(tool_frame_kuka(cfg))} ; {tool_tag}")
     w.add("; $LOAD is NOT set: tool load data must come from a verified measurement.")
     w.add("$IPO_MODE=#BASE")
     if varying:
@@ -518,6 +533,18 @@ def _dat(name: str, with_flag: bool, note: str = "") -> str:
         dat.add(f"DECL BOOL {MOCK_FLAG}=FALSE")
     dat.add("ENDDAT")
     return dat.text()
+
+
+def tool_frame_kuka(cfg: CellConfig) -> Frame:
+    """[tool] frame as $TOOL wants it: in KUKA's $FLANGE convention (Z out of the flange). A config
+    in the x_out convention (X out of the flange, synthetic test setups) is converted, so the KRL
+    carries the same tool the robot check used."""
+    f = cfg.frame("tool")
+    if cfg.flange_convention() == "kuka":
+        return f
+    to_kuka = ((0.0, 0.0, -1.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0))  # x_out flange axes -> KUKA $FLANGE axes
+    x, y, z = matvec(to_kuka, (f.x, f.y, f.z))
+    return Frame(x, y, z, *matrix_to_abc(matmul(to_kuka, f.rotation)))
 
 
 def _value_tag(cfg: CellConfig, section: str, mock_text: str) -> str:

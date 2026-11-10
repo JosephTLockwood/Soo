@@ -217,3 +217,21 @@ def test_a_regrip_needs_its_axis_speed(cfg):
     bare = parse_config(cfg.raw_text.replace("regrip_axis_percent = 10", "# regrip_axis_percent = 10"))
     _, _, check = run(wound(8), bare)
     assert any(d.code == "ROBOT_REGRIP_SPEED" for d in check.errors)
+
+
+def test_export_writes_the_plan_the_preview_showed_without_planning_again(cfg, tmp_path, monkeypatch):
+    """Exporting the program that was just analysed reuses its plan and robot check: the KRL is the
+    previewed one, and the planning (minutes on a long tilted part) is not done twice. Another
+    program or another config is planned afresh."""
+    from arc3d_krl import export
+
+    text = square("TX0 TY0 TZ1")
+    v = analyze(text, cfg, None, "sq.gcode")
+    calls = []
+    real = export.optimise_and_check
+    monkeypatch.setattr(export, "optimise_and_check", lambda *a: (calls.append(1), real(*a))[1])
+    r = convert_text(text, "sq.gcode", cfg, tmp_path)
+    assert not calls
+    assert [m["src"] for m in v["krl"]["modules"]][0].split("PATH")[1] == r.krl.main.src.split("PATH")[1]
+    convert_text(square("TX0 TY0 TZ1", side=30.0), "other.gcode", cfg, tmp_path)
+    assert len(calls) == 1

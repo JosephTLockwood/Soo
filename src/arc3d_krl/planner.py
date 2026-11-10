@@ -28,6 +28,7 @@ planned, so the check shows what goes wrong. Nothing is dropped and the tool axi
 
 from __future__ import annotations
 
+import hashlib
 import itertools
 import math
 from dataclasses import dataclass, replace
@@ -76,6 +77,29 @@ def _tool_rotations(axes: np.ndarray, turns_deg: np.ndarray, torch_axis: str) ->
     q_tool, q_work = np.cross(w_tool, p_tool), np.cross(w_work, p_work)
     return (w_work[:, :, None] * w_tool[None, None, :] + p_work[:, :, None] * p_tool[None, None, :]
             + q_work[:, :, None] * q_tool[None, None, :])
+
+
+# The last program planned and checked, so the export writes the KRL of the plan the preview
+# showed and does not plan it a second time (minutes on a long tilted part).
+_last: tuple[tuple, Toolpath, Plan, rb.RobotCheck] | None = None
+
+
+def _key(text: str, cfg: CellConfig) -> tuple:
+    return (hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest(), len(text), cfg.raw_text)
+
+
+def remember(text: str, cfg: CellConfig, toolpath: Toolpath, planned: Plan, check: rb.RobotCheck) -> None:
+    global _last
+    _last = (_key(text, cfg), toolpath, planned, check)
+
+
+def recall(text: str, cfg: CellConfig) -> tuple[Toolpath, Plan, rb.RobotCheck] | None:
+    """The toolpath, plan and robot check of this G-code text with this config, if it was the last
+    one planned (the plan's moves are that toolpath's, so the three belong together)."""
+    last = _last
+    if last is not None and last[0] == _key(text, cfg):
+        return last[1], last[2], last[3]
+    return None
 
 
 def _free(p: PlannedMove) -> bool:

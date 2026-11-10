@@ -22,6 +22,7 @@ from .gcode import split_lines
 from .krl import KrlOutput, default_name, emit_mock
 from .plan import Plan, check_mock_config, plan
 from .planner import plan_and_check as optimise_and_check
+from .planner import remember
 from .robot import RobotCheck, check_labels, not_checked
 from .toolpath import DepositEvent, DwellEvent, Move, Toolpath, build_toolpath_for
 
@@ -161,6 +162,7 @@ def _analyze(
         assert cfg is not None
         try:
             planned, robot = optimise_and_check(toolpath, planned, cfg)
+            remember(text, cfg, toolpath, planned, robot)
             add(robot.diagnostics, "robot")
         except Exception as exc:
             add([_internal("robot", exc)], "robot")

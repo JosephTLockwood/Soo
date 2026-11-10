@@ -301,3 +301,34 @@ def test_header_says_not_checked_without_a_robot_model(tmp_path):
     src = _convert(tmp_path / "out", config=cfg).krl.main.src
     assert "; Reachability:          NOT CHECKED" in src
     assert "passed (nominal model" not in src
+
+
+@pytest.mark.parametrize("name", ["END", "lin", "Halt", "BAS", "NUL", "SPLINE"])
+def test_keywords_system_modules_and_devices_are_not_module_names(name):
+    from arc3d_krl.krl import validate_name
+
+    with pytest.raises(ValueError, match="cannot be a module name"):
+        validate_name(name)
+
+
+def test_tool_in_the_x_out_convention_is_written_in_kukas():
+    """The robot check converts an x_out [tool] frame (X out of the flange) to its own flange frame;
+    the KRL must carry the same tool in KUKA's $FLANGE convention (Z out), not the raw numbers."""
+    import numpy as np
+
+    from arc3d_krl import robot
+    from arc3d_krl.config import load_config, parse_config
+    from arc3d_krl.krl import tool_frame_kuka
+
+    from conftest import MOCK_CONFIG
+
+    cfg = load_config(MOCK_CONFIG)
+    assert tool_frame_kuka(cfg) == cfg.frame("tool")  # already KUKA's: as given
+    text = cfg.raw_text.replace("[tool]", '[tool]\nflange_convention = "x_out"', 1)
+    x_out = parse_config(text)
+    f = tool_frame_kuka(x_out)
+    # the same tool as the check's, seen from KUKA's flange frame
+    rot, off = robot.tool_in_internal_flange(x_out)
+    k = robot.KUKA_FLANGE_IN_INTERNAL
+    assert np.allclose(k @ np.array([f.x, f.y, f.z]), off, atol=1e-9)
+    assert np.allclose(k @ np.array(f.rotation), rot, atol=1e-9)

@@ -23,6 +23,7 @@ from .diagnostics import ConversionError, Diagnostic
 from .krl import OUTPUT_CLASS, HeaderInfo, KrlOutput, default_name, emit_mock, validate_name
 from .plan import Plan, check_mock_config, estimate_time_s, plan
 from .planner import plan_and_check as optimise_and_check
+from .planner import recall
 from .robot import RobotCheck, check_labels
 from .toolpath import DepositEvent, DwellEvent, Move, Toolpath, build_toolpath_for
 
@@ -152,9 +153,13 @@ def convert_text(
         raise ExportBlocked(production_blockers(cfg))
 
     check_mock_config(cfg)
-    toolpath = build_toolpath_for(gcode_text, cfg)
-    planned = plan(toolpath, cfg)
-    planned, robot = optimise_and_check(toolpath, planned, cfg)  # the turn about the wire, then the check
+    seen = recall(gcode_text, cfg)  # the plan the preview showed, when this is the program just analysed
+    if seen is not None:
+        toolpath, planned, robot = seen
+    else:
+        toolpath = build_toolpath_for(gcode_text, cfg)
+        planned = plan(toolpath, cfg)
+        planned, robot = optimise_and_check(toolpath, planned, cfg)  # the arm's posture, then the check
     if robot.errors:  # only possible with a usable [robot] model
         raise ConversionError("robot", robot.diagnostics)
 
