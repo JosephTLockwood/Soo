@@ -86,7 +86,7 @@ def test_split_program_modules(tmp_path):
     assert all(p.role == "part" and len(p.name) <= 24 for p in parts)
 
     # Main: init, HALT, BCO, then the calls in order; no path motion of its own.
-    code = [l.split(";")[0].strip() for l in main.src.splitlines()]
+    code = main_code = [l.split(";")[0].strip() for l in main.src.splitlines()]
     assert "HALT" in code and "BAS(#INITMOV,0)" in code and "PTP $AXIS_ACT" in code
     assert [l for l in code if l.endswith("( )") and not l.startswith("DEF")] == [f"{p.name}( )" for p in parts]
     assert code.index("PTP $AXIS_ACT") < code.index(f"{parts[0].name}( )")
@@ -100,7 +100,15 @@ def test_split_program_modules(tmp_path):
     for p in parts:
         code = [l.split(";")[0].strip() for l in p.src.splitlines()]
         assert code[2] == f"DEF {p.name}( )"
-        assert "HALT" not in code and "PTP $AXIS_ACT" not in code and "BAS(#INITMOV,0)" not in code
+        assert "PTP $AXIS_ACT" not in code and "BAS(#INITMOV,0)" not in code
+        # A part selected on its own on the smartPAD: it stops at a HALT and sets the program's
+        # base and tool itself before it moves (not whatever was last active).
+        first_motion = next(i for i, l in enumerate(code) if l.startswith(("LIN", "PTP", "SPLINE")))
+        assert code.index("HALT") < first_motion
+        for var in ("$BASE=", "$TOOL="):
+            mine = [l for l in code[:first_motion] if l.startswith(var)]
+            assert mine == [l for l in main_code if l.startswith(var)] and len(mine) == 1
+        assert "$IPO_MODE=#BASE" in code[:first_motion]
         assert "DECL BOOL ARC3D_MOCK_ARC=FALSE" in p.dat and f"DEFDAT {p.name}" in p.dat
         # Arc flag forced off at the start and the end; every ON has its OFF in the same module.
         flags = [l for l in code if "ARC3D_MOCK_ARC" in l]

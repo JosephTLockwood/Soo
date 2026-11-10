@@ -318,11 +318,16 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
             header(
                 [
                     f"; Part {i} of {len(parts)}, called from {name} after its INIT / HALT / BCO.",
-                    f";   Do not select this module on its own. {_part_summary(items)}.",
+                    f";   Do not select this module on its own (it stops at a HALT first). {_part_summary(items)}.",
                 ]
             ),
         )
         w.add(_section("PART START"))
+        w.add("; MOCK output: every part stops here. Called from the main module, press Start to go on.")
+        w.add("; Selected on its own, a part would otherwise start moving from wherever the arm is.")
+        w.add("HALT")
+        w.add("; The frames again, so a part never runs with whatever tool and base were last active.")
+        _frames(w, cfg, varying=toolpath.has_orientation)
         w.add("; The arc is OFF at every split point.")
         _reset_flag(w)
         w.add(_section("PATH"))
@@ -373,6 +378,17 @@ def _init(w: _Writer, cfg: CellConfig, ctx: _PathContext, with_flag: bool, varyi
     w.add("BAS(#INITMOV,0)")
     w.add("; MOCK output: stop here so nobody runs this on the real cell by accident.")
     w.add("HALT")
+    _frames(w, cfg, varying)
+    if with_flag:
+        w.add(f"{MOCK_FLAG}=FALSE")
+    w.add("; BCO run at the current pose (no motion). The path from here to the first")
+    w.add("; point is NOT planned: in production this must be a verified approach.")
+    w.add("PTP $AXIS_ACT")
+    _first_posture(w, ctx)
+
+
+def _frames(w: _Writer, cfg: CellConfig, varying: bool) -> None:
+    """$BASE, $TOOL and the interpolation settings: in INIT, and again at the start of every part."""
     base_tag = _value_tag(cfg, "base", "example base, NOT calibrated")
     tool_tag = _value_tag(cfg, "tool", "example TCP, NOT measured")
     w.add(f"$BASE={frame_aggregate(cfg.frame('base'))} ; {base_tag}")
@@ -383,12 +399,6 @@ def _init(w: _Writer, cfg: CellConfig, ctx: _PathContext, with_flag: bool, varyi
         w.add("; The orientation changes from point to point: each LIN turns the tool continuously")
         w.add("; from its start orientation to its target (the robot check assumes exactly this).")
         w.add("$ORI_TYPE=#VAR")
-    if with_flag:
-        w.add(f"{MOCK_FLAG}=FALSE")
-    w.add("; BCO run at the current pose (no motion). The path from here to the first")
-    w.add("; point is NOT planned: in production this must be a verified approach.")
-    w.add("PTP $AXIS_ACT")
-    _first_posture(w, ctx)
 
 
 def _first_posture(w: _Writer, ctx: _PathContext) -> None:

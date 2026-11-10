@@ -47,6 +47,8 @@ def simulate(modules: list[dict]) -> dict:
     def run(name: str, depth: int) -> None:
         assert depth < 2, "part modules must not call further modules"
         pending_on = pending_off = None
+        # this module's own guard and setup, before its first motion (a part selected on its own)
+        own = {"halt": False, "base": None, "tool": None, "ori": False, "moved": False}
         for i, raw in enumerate(by_name[name]["src"].split("\r\n")[:-1], start=1):
             code, _, comment = raw.partition(";")
             code = code.strip()
@@ -55,12 +57,15 @@ def simulate(modules: list[dict]) -> dict:
             if code == "HALT":
                 if not state["seen_lin"]:
                     out["halt_before_motion"] = True
+                assert not own["moved"], f"{name}:{i}: HALT after the module's motion started"
+                own["halt"] = True
                 continue
             if code in ("PTP $AXIS_ACT", "$IPO_MODE=#BASE"):
                 continue
             if code == "$ORI_TYPE=#VAR":
-                assert not state["seen_lin"], f"{name}:{i}: $ORI_TYPE set after motion started"
+                assert not own["moved"], f"{name}:{i}: $ORI_TYPE set after the module's motion started"
                 state["ori_type"] = "#VAR"
+                own["ori"] = True
                 continue
             if code == f"{FLAG}=FALSE":
                 assert not state["flag"], f"{name}:{i}: arc flag reset while ON (a split inside a bead?)"
@@ -73,7 +78,12 @@ def simulate(modules: list[dict]) -> dict:
                 state["advance_stopped"] = True
                 continue
             if code.startswith(("$BASE=", "$TOOL=")):
-                state["base" if code.startswith("$BASE") else "tool"] = tuple(map(float, _FRAME.search(code).groups()))
+                which = "base" if code.startswith("$BASE") else "tool"
+                frame = tuple(map(float, _FRAME.search(code).groups()))
+                assert not own["moved"], f"{name}:{i}: ${which.upper()} set after the module's motion started"
+                # one base and one tool for the whole program, whichever module sets them
+                assert state[which] in (None, frame), f"{name}:{i}: ${which.upper()} differs from the main module's"
+                state[which] = own[which] = frame
                 continue
             if code.startswith("$VEL.CP="):
                 state["vel"] = float(code.split("=")[1])
@@ -94,6 +104,13 @@ def simulate(modules: list[dict]) -> dict:
                 assert 1 <= int(code[13:-1]) <= 100, f"{name}:{i}: axis speed percent"
                 state["ptp_percent"] = int(code[13:-1])
                 continue
+            if code.startswith(("PTP {", "LIN ", "SPLINE ")) and not own["moved"]:
+                own["moved"] = True
+                # every module that moves has stopped at a HALT and set its frames first
+                assert own["halt"], f"{name}:{i}: motion in a module without a HALT before it"
+                if depth > 0:
+                    assert own["base"] is not None and own["tool"] is not None, f"{name}:{i}: a part without its own $BASE/$TOOL"
+                    assert own["ori"] == (state.get("ori_type") == "#VAR"), f"{name}:{i}: a part without the main module's $ORI_TYPE"
             if code.startswith("PTP {A1 ") and re.match(r"\s*L\d+ first point posture", comment):
                 # the posture at the first point: once, in the main module, before any LIN, after the HALT
                 assert depth == 0 and not out["lins"] and out["start_joints"] is None, f"{name}:{i}: first-point posture out of place"

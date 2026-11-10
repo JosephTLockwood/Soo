@@ -66,12 +66,12 @@ def test_every_lin_has_its_pose_and_traces_its_axis_line(cfg):
     assert {t.get("tool_line") for t in lin_trace} >= {6, 10, 12, 14, 17}
 
 
-def test_split_program_sets_ori_type_in_main(cfg):
+def test_split_program_sets_ori_type_in_main_and_in_every_part(cfg):
     text = TILTED.read_text()
     small = parse_config(cfg.raw_text.replace("max_motions_per_module = 5000", "max_motions_per_module = 8"))
     v = analyze(text, small, None, TILTED.name)
     assert v["ok"] and len(v["krl"]["modules"]) > 2
-    assert "$ORI_TYPE=#VAR" in v["krl"]["modules"][0]["src"]
+    assert all("$ORI_TYPE=#VAR" in m["src"] for m in v["krl"]["modules"])  # a part selected alone turns the same way
     tp, pl = optimised(text, small)
     krl_check.assert_matches_program(krl_check.simulate(v["krl"]["modules"]), tp, pl, v["krl"]["trace"])
 

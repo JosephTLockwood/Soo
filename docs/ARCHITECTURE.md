@@ -275,6 +275,10 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   (INIT, HALT, BCO, then calls) plus part modules `<NAME>_P01…`, each with its own `.dat`
   and mock flag. Cuts are only where deposition is off: layer boundaries first, then bead
   boundaries, preferring a cut before a travel move. A bead longer than the limit is an error.
+  Every part starts with its own `HALT`, `$BASE`, `$TOOL`, `$IPO_MODE` (and `$ORI_TYPE`): selected
+  alone on the smartPAD it stops first and never runs with whatever tool and base were last
+  active. Run from the main module this means one Start press per part (mock output only; the
+  production form of this guard is open, QUESTIONS.md section 7).
 
 ## Robot-specific points to double-check (KRL expert / KUKA docs / controller)
 

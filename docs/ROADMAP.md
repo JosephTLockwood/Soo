@@ -22,8 +22,8 @@ An independent review of every subsystem, then:
 - ✅ App: the session view is written as JSON once (3.8 s -> 0.6 s per response at 100,000 moves); export
   reuses the plan the preview showed; the front end's mock back end is gone (about 2,000 lines).
 - ⬜ **From the review, still open** (ranked):
-  1. Part modules of a split program have no HALT or setup of their own: selected alone on the smartPAD,
-     one starts moving with whatever tool and base were last active.
+  1. ✅ Every part module of a split program stops at its own HALT and sets its own base and tool
+     (before: selected alone on the smartPAD, one started moving with whatever was last active).
   2. ✅ The program's first motion is a joint move to the posture the check found at the first point
      (before: a LIN from wherever the arm was, in whatever configuration it had). The way there from
      the current pose is still unplanned: the approach from HOME (section 4) needs HOME and a retract

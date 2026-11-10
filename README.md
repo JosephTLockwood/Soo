@@ -122,7 +122,8 @@ spindle codes.
   whose Z varies by more than 0.01 mm gets a warning).
 - **Large programs**: above `[krl] max_motions_per_module` LIN motions the KRL is split into
   a main module (init, HALT, BCO, calls) and part modules `<NAME>_P01…`, cut only where
-  deposition is off (layer boundaries preferred, never inside a bead). Names are capped at
+  deposition is off (layer boundaries preferred, never inside a bead). Each part stops at its own
+  HALT and sets its own base and tool. Names are capped at
   20 characters so the part suffix fits in 24.
 
 - **Strictness worth knowing:** markers must be non-standard integer M-codes (e.g. `M100`);
