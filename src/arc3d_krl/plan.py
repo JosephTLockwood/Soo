@@ -34,11 +34,37 @@ MIN_VEL_M_S = 0.0001  # $VEL.CP is written with 6 decimals; slower is a mistake,
 
 
 @dataclass(frozen=True)
+class Regrip:
+    """A change of arm posture at the end of a travel move, where a LIN cannot make it (another arm
+    configuration, or A4/A6 a whole turn away): lift straight up the work Z by lift_mm, a joint move
+    (PTP) to the new posture at that point, and back down. The TCP ends where it was, in `pose`."""
+
+    lift_mm: float
+    pose: Frame  # TCP pose in BASE after the regrip (the travel move's end point, new orientation)
+    lifted_from: Frame  # TCP pose in BASE at the top of the lift, old orientation
+    joints_top: tuple[float, ...]  # PTP target, KUKA deg: the new posture at the top of the lift
+    joints: tuple[float, ...]  # joints once back down: where the next chain starts
+    branch: int
+    turn_deg: float | None = None
+
+
+@dataclass(frozen=True)
+class Chain:
+    """A stretch of moves the arm does in one configuration, joints followed continuously (LINs).
+    Chains meet at travel moves; where the posture differs there, the move before carries a Regrip."""
+
+    first: int  # index of its first move
+    branch: int
+    start_joints: tuple[float, ...]  # joints at the start of its first move (chain 0: at its end)
+
+
+@dataclass(frozen=True)
 class PlannedMove:
     move: Move
     pose: Frame  # TCP pose in BASE coordinates (mm, deg)
     vel_m_s: float  # value for $VEL.CP
     turn_deg: float | None = None  # TR used for a move with a tool axis (given, or chosen when free)
+    regrip: Regrip | None = None  # done after this move (a travel move between beads)
 
 
 @dataclass
@@ -55,6 +81,9 @@ class Plan:
     # check chooses them itself at the first point.
     branch: int | None = None
     reference_joints: tuple[float, ...] | None = None
+    # Set by the pose planner: the chains the path was planned in (each its own configuration).
+    # Empty: one chain for the whole program, as branch / reference_joints say.
+    chains: list[Chain] = field(default_factory=list)
 
 
 def orientation_abc(work: Frame, axis, turn_deg: float, torch_axis: str) -> tuple[float, float, float]:

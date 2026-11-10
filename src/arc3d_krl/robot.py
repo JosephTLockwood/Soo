@@ -47,7 +47,7 @@ from . import progress, robots
 from .config import CellBox, CellConfig, ProcessGeometry, RobotDims, RobotModel, Status, TorchCapsule
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame
-from .plan import Plan
+from .plan import Chain, Plan
 from .toolpath import Toolpath
 
 # KUKA joint value = JOINT_SIGN[i] * model angle (model: right-handed about the axes above).
@@ -788,6 +788,186 @@ class AsBuilt:
         return hit, info, hit_bead, hit_text, stopped
 
 
+def lin_sample_count(length_mm, turn_deg):
+    """Samples a LIN is followed at: every SAMPLE_MM of path and every ORI_SAMPLE_DEG of torch turn
+    (a torch turning on the spot moves the wrist a long way over no path at all). The planner and
+    the check both use this, so they look at a move at the same points."""
+    return np.maximum(1, np.maximum(np.ceil(np.asarray(length_mm) / SAMPLE_MM - 1e-9),
+                                    np.ceil(np.asarray(turn_deg) / ORI_SAMPLE_DEG - 1e-9))).astype(int)
+
+
+def rotation_angle_deg(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """Angle between rotations a and b (N,3,3), deg."""
+    return np.degrees(np.arccos(np.clip((np.einsum("kij,kij->k", a, b) - 1.0) / 2.0, -1.0, 1.0)))
+
+
+def _wrap(x):
+    return (x + 180.0) % 360.0 - 180.0
+
+
+class RobotScene:
+    """What a posture test needs, built once per program: the model, the frames, the torch, the
+    [cell] boxes and the part as built. The pose planner and the regrip check both test postures
+    through it, so a posture means the same thing to both."""
+
+    def __init__(self, cfg: CellConfig, moves):
+        self.cfg, self.m, self.moves = cfg, cfg.robot(), moves
+        self.limits = np.array(self.m.joint_limits_deg)
+        base = cfg.frame("base")
+        world_work = base.compose(cfg.frame("work_frame"))
+        self.to_work = world_work.inverse()
+        self.rot_ww, self.off_ww = _frame_matrix(world_work)
+        self.base_rot, _ = _frame_matrix(base)
+        self.work_rot = np.array(cfg.frame("work_frame").rotation)
+        self.tool_rot, self.tool_off = tool_in_internal_flange(cfg)
+        fl = flange_to_internal(cfg)
+        self.capsules = tuple(
+            TorchCapsule(c.name, tuple(fl @ np.array(c.a)), tuple(fl @ np.array(c.b)), c.radius)  # type: ignore[arg-type]
+            for c in cfg.torch_capsules() or ()
+        ) or None
+        self.boxes = cfg.cell_boxes() if cfg.section("cell").usable else []
+        self.ends_work = np.array([m.end for m in moves], dtype=float)
+        self.starts_work = np.array([m.start if m.start is not None else m.end for m in moves], dtype=float)
+        self.built: AsBuilt | None = None
+        if cfg.section("process").usable:
+            built = AsBuilt(moves, self.starts_work, self.ends_work, cfg.process())
+            if built.dep.any():
+                self.built = built
+        d = self.m.dims
+        tool = float(np.linalg.norm(self.tool_off))
+        wrist = abs(d.d6) + tool
+        fore = math.hypot(d.d4, d.a3) + wrist
+        # how far the furthest point of the arm and torch can be from each axis (mm): the lever a
+        # joint step moves it by
+        self.lever_mm = np.array([abs(d.a1) + abs(d.a2) + fore, abs(d.a2) + fore, fore, wrist, wrist, wrist])
+
+    def flange_rot(self, pose_rot_base: np.ndarray) -> np.ndarray:
+        """Flange rotations (ROBROOT) of tool rotations given in BASE."""
+        return self.base_rot @ pose_rot_base @ self.tool_rot.T
+
+    def tcp_of(self, fk: FkResult) -> np.ndarray:
+        return fk.points[:, 4] + fk.rotation @ self.tool_off
+
+    def collide(self, q: np.ndarray, move_of: np.ndarray, built: bool = True) -> tuple[np.ndarray, np.ndarray]:
+        """Postures q (N,6) at program positions move_of (N,): which collide with the [cell] or with
+        the part built before that position, and with what."""
+        n = len(q)
+        hit = np.zeros(n, dtype=bool)
+        why = np.full(n, "", dtype=object)
+        if not n:
+            return hit, why
+        fk = forward(self.m.dims, q)
+        tcp = self.tcp_of(fk)
+        if self.boxes:
+            h, what = cell_hits(self.boxes, self.m, robot_segments(fk, tcp, self.capsules, self.m), np.ones(n, dtype=bool))
+            hit |= h
+            why[h] = [f"collision: {w}" for w in what[h]]
+        if built and self.built is not None:
+            segs = self.built.link_segments(fk, tcp, self.to_work, self.capsules, self.m)
+            h, info, *_ = self.built.link_hits(segs, np.asarray(move_of), ~hit)
+            for i in np.flatnonzero(h):
+                why[i] = f"as-built collision: {info[int(i)]}"
+            hit |= h
+        return hit, why
+
+    def lin_points(self, p0: np.ndarray, p1: np.ndarray, r0: np.ndarray, r1: np.ndarray, n: np.ndarray):
+        """The points K LINs are followed at: TCP from p0 to p1 (K,3, work frame), flange rotation
+        from r0 to r1 (K,3,3, ROBROOT) the shortest way in proportion to the path, at n (K,) points
+        each (the last is the end). Returns (edge index, s, flange rotation, flange position) per point."""
+        e = np.repeat(np.arange(len(n)), n)
+        k = np.arange(e.size) - np.repeat(np.cumsum(n) - n, n) + 1
+        s = k / n[e]
+        rel = rotation_log(np.transpose(r0, (0, 2, 1)) @ r1)
+        r = r0[e] @ rotation_exp(rel[e] * s[:, None])
+        last = k == n[e]
+        r[last] = r1[e[last]]  # the end pose exactly
+        tcp = (p0[e] + s[:, None] * (p1 - p0)[e]) @ self.rot_ww.T + self.off_ww
+        return e, s, r, tcp - r @ self.tool_off
+
+    def follow(self, e: np.ndarray, r: np.ndarray, flange: np.ndarray, q0: np.ndarray, branch) -> tuple[np.ndarray, np.ndarray]:
+        """Joints along LINs (lin_points) that start in posture q0 (K,6), in configuration branch
+        (one, or one per point): A1/A2/A4/A6 followed continuously from q0, as the arm moves, not
+        put back into +-180. Returns (q, reachable) per point."""
+        if np.ndim(branch) == 0:
+            q, reach = inverse(self.m.dims, r, flange, int(branch))
+        else:
+            q, reach = np.zeros((len(e), 6)), np.zeros(len(e), dtype=bool)
+            for b in np.unique(branch):
+                sel = branch == b
+                q[sel], reach[sel] = inverse(self.m.dims, r[sel], flange[sel], int(b))
+        if not len(e):
+            return q, reach
+        first = np.flatnonzero(np.r_[True, e[1:] != e[:-1]])
+        for j in _UNWRAP:
+            steps = _wrap(np.diff(q[:, j], prepend=0.0))
+            steps[first] = _wrap(q[first, j] - q0[e[first], j])
+            c = np.cumsum(steps)
+            q[:, j] = q0[e, j] + c - np.repeat(np.r_[0.0, c[first[1:] - 1]], np.diff(np.r_[first, len(e)]))
+        return q, reach
+
+    def lin_faults(self, e: np.ndarray, q: np.ndarray, reach: np.ndarray, q0: np.ndarray) -> np.ndarray:
+        """Per point of followed LINs: "" or what the check would fail it for (not collisions)."""
+        why = np.full(len(e), "", dtype=object)
+        if not len(e):
+            return why
+        lo, hi = self.limits[:, 0], self.limits[:, 1]
+        prev = np.vstack([q[:1], q[:-1]])
+        first = np.flatnonzero(np.r_[True, e[1:] != e[:-1]])
+        prev[first] = q0[e[first]]
+        why[np.abs(q - prev).max(axis=1) > JOINT_FLIP_DEG] = "joint flip (passing a singularity)"
+        why[((q < lo) | (q > hi)).any(axis=1)] = "joint limit"
+        why[np.abs(q[:, 4]) < self.m.wrist_singularity_deg] = "wrist singularity"
+        why[~reach] = "out of reach"
+        return why
+
+
+REGRIP_LIFTS_MM = (0.0, 25.0, 50.0, 100.0, 200.0, 400.0)  # tried in this order; the first that passes is used
+REGRIP_STEP_MM = 10.0  # no point of the arm moves further than this between two samples of the joint move
+
+
+def regrip_motion(scene: RobotScene, move: int, r_from: np.ndarray, q_from: np.ndarray, branch_from: int,
+                  r_to: np.ndarray, q_to: np.ndarray, branch_to: int, lift_mm: float) -> dict[str, Any]:
+    """The regrip after `move` (plan.Regrip), followed: lift (LIN straight up the work Z, old
+    orientation r_from, from posture q_from), joint move (PTP: every joint linear in time) to the
+    new posture at the top, lower (LIN, new orientation r_to) to posture q_to. Flange rotations in
+    ROBROOT. Returns q (n,6) along it, part per sample (0 lift, 1 joint move, 2 lower), why per
+    sample ("" where fine) and the postures at the top. The PTP is sampled so that no point of the
+    arm moves more than REGRIP_STEP_MM between samples (joint step x lever), so a thin obstacle is
+    not stepped over."""
+    p = scene.ends_work[move]
+    top = p + np.array([0.0, 0.0, lift_mm])
+    one = np.ones(1, dtype=int)
+    parts, qs, whys = [], [], []
+    q_from, q_to = np.asarray(q_from, dtype=float), np.asarray(q_to, dtype=float)
+    q_top_from, q_top_to = q_from, q_to
+    if lift_mm > 0:
+        n = lin_sample_count(lift_mm, 0.0) * one
+        e, _, r, fl = scene.lin_points(p[None], top[None], r_from[None], r_from[None], n)
+        q, reach = scene.follow(e, r, fl, q_from[None], branch_from)
+        qs.append(q), whys.append(scene.lin_faults(e, q, reach, q_from[None])), parts.append(np.zeros(len(q), dtype=int))
+        q_top_from = q[-1]
+        # the way down, followed upwards from where it ends
+        e, _, r, fl = scene.lin_points(p[None], top[None], r_to[None], r_to[None], n)
+        down, reach = scene.follow(e, r, fl, q_to[None], branch_to)
+        down_why = scene.lin_faults(e, down, reach, q_to[None])
+        q_top_to = down[-1]
+    dq = q_top_to - q_top_from
+    n_ptp = max(1, int(math.ceil(float(np.abs(np.radians(dq)) @ scene.lever_mm) / REGRIP_STEP_MM)))
+    t = np.arange(1, n_ptp + 1)[:, None] / n_ptp
+    ptp = q_top_from + t * dq
+    lo, hi = scene.limits[:, 0], scene.limits[:, 1]
+    ptp_why = np.full(n_ptp, "", dtype=object)
+    ptp_why[((ptp < lo) | (ptp > hi)).any(axis=1)] = "joint limit"
+    qs.append(ptp), whys.append(ptp_why), parts.append(np.ones(n_ptp, dtype=int))
+    if lift_mm > 0:
+        qs.append(np.vstack([down[-2::-1], q_to[None]])), whys.append(np.r_[down_why[-2::-1], [""]])
+        parts.append(np.full(len(down), 2))
+    q, why, part = np.vstack(qs), np.concatenate(whys), np.concatenate(parts)
+    hit, what = scene.collide(q, np.full(len(q), move + 1))
+    why = np.where((why == "") & hit, what, why)
+    return {"q": q, "part": part, "why": why, "q_top_from": q_top_from, "q_top_to": q_top_to}
+
+
 def reference_joints(m: RobotModel) -> np.ndarray:
     """[robot] home_joints (DEFAULT_REFERENCE without them): the pose the branch and the A4/A6 turns
     are chosen nearest to."""
@@ -829,16 +1009,20 @@ class _Checker:
         # whose orientation differs from the one before turns the torch along the way; the samples
         # in between interpolate it (shortest rotation, proportional to the path: LIN, $ORI_TYPE #VAR).
         abc = [(p.pose.a, p.pose.b, p.pose.c) for p in self.plan.moves]
-        distinct = {k: i for i, k in enumerate(dict.fromkeys(abc))}
+        # A move after a regrip starts in the regrip's orientation, not in the move before's.
+        after = [(p.regrip.pose.a, p.regrip.pose.b, p.regrip.pose.c) if p.regrip else k for p, k in zip(self.plan.moves, abc)]
+        distinct = {k: i for i, k in enumerate(dict.fromkeys(abc + after))}
         rots = np.array([base_rot @ np.array(Frame(0, 0, 0, *k).rotation) @ tool_rot.T for k in distinct])
         per_move = np.array([distinct[k] for k in abc])
-        # A move is sampled every SAMPLE_MM of path and every ORI_SAMPLE_DEG of torch turn: a torch
-        # turning on the spot moves the wrist a long way over no path at all.
+        start_of = np.r_[per_move[:1], [distinct[k] for k in after[:-1]]].astype(int)  # orientation each move starts in
+        self.rots, self.per_move = rots, per_move
+        # A move is sampled every SAMPLE_MM of path and every ORI_SAMPLE_DEG of torch turn
+        # (lin_sample_count).
         turn = np.zeros(len(moves))
         if len(distinct) > 1:
-            turn[1:] = np.degrees(np.linalg.norm(rotation_log(np.transpose(rots[per_move[:-1]], (0, 2, 1)) @ rots[per_move[1:]]), axis=1))
+            turn[1:] = rotation_angle_deg(rots[start_of[1:]], rots[per_move[1:]])
         self.move_turn_deg = turn
-        n = np.maximum(1, np.maximum(np.ceil(lengths / SAMPLE_MM - 1e-9), np.ceil(turn / ORI_SAMPLE_DEG - 1e-9))).astype(int)
+        n = lin_sample_count(lengths, turn)
         n[0] = 1  # the first move starts at the unknown robot pose: only its end is checked
         self.move_of = np.repeat(np.arange(len(moves)), n)
         first = np.repeat(np.cumsum(n) - n, n)
@@ -853,11 +1037,11 @@ class _Checker:
         rot_ww, off_ww = _frame_matrix(world_work)
         self.tcp = self.tcp_work @ rot_ww.T + off_ww
         self.flange_rot = rots[per_move[self.move_of]]
-        turning = np.r_[False, per_move[1:] != per_move[:-1]]
+        turning = np.r_[False, per_move[1:] != start_of[1:]]
         sel = turning[self.move_of] & (self.s < 1.0)
         if sel.any():
             m = self.move_of[sel]
-            self.flange_rot[sel] = slerp(rots[per_move[m - 1]], rots[per_move[m]], self.s[sel])
+            self.flange_rot[sel] = slerp(rots[start_of[m]], rots[per_move[m]], self.s[sel])
         self.flange = self.tcp - self.flange_rot @ tool_off
         self.vel_mm_s = np.array([p.vel_m_s * 1000.0 for p in self.plan.moves])[self.move_of]
         self.to_work = world_work.inverse()
@@ -865,33 +1049,46 @@ class _Checker:
     # --- IK along the path ------------------------------------------------------------------
     def _solve(self) -> None:
         dims = self.m.dims
-        ref = reference_joints(self.m)
-        if self.plan.reference_joints is not None:  # the pose optimiser's first pose (poses.py)
-            ref = np.array(self.plan.reference_joints, dtype=float)
-        if self.plan.branch is not None:  # the branch the pose optimiser planned the path in
-            self.branch = self.plan.branch
-        else:
-            joints_all, reach_all = inverse_all(dims, self.flange_rot[:1], self.flange[:1])
-            cand = joints_all[0].copy()
-            cand[:, _UNWRAP] = _nearest_turn(cand[:, _UNWRAP], ref[_UNWRAP])
-            inside = np.all((cand >= self.limits[:, 0]) & (cand <= self.limits[:, 1]), axis=1)
-            cost = np.abs(cand - ref).sum(axis=1) + np.where(reach_all[0], 0.0, 1e6) + np.where(inside, 0.0, 1e3)
-            self.branch = int(np.argmin(cost))
-
-        q, reach = inverse(dims, self.flange_rot, self.flange, self.branch)
-        # Unwrap the modulo-360 joints along the path (over reachable samples), then put
-        # the first one on the turn nearest the reference.
-        idx = np.flatnonzero(reach)
-        if idx.size:
-            for j in _UNWRAP:
-                vals = q[idx, j]
-                vals = np.degrees(np.unwrap(np.radians(vals)))
-                vals += 360.0 * np.round((ref[j] - vals[0]) / 360.0)
-                q[idx, j] = vals
-        self.q, self.reach = q, reach
-        other = BRANCHES[self.branch][0] ^ 1
-        _, other_reach = inverse(dims, self.flange_rot, self.flange, other * 4)
-        self.other_reach = other_reach
+        chains = self.plan.chains
+        if not chains:  # one chain: the whole program in one configuration
+            ref = reference_joints(self.m)
+            if self.plan.reference_joints is not None:
+                ref = np.array(self.plan.reference_joints, dtype=float)
+            if self.plan.branch is not None:
+                branch = self.plan.branch
+            else:
+                joints_all, reach_all = inverse_all(dims, self.flange_rot[:1], self.flange[:1])
+                cand = joints_all[0].copy()
+                cand[:, _UNWRAP] = _nearest_turn(cand[:, _UNWRAP], ref[_UNWRAP])
+                inside = np.all((cand >= self.limits[:, 0]) & (cand <= self.limits[:, 1]), axis=1)
+                cost = np.abs(cand - ref).sum(axis=1) + np.where(reach_all[0], 0.0, 1e6) + np.where(inside, 0.0, 1e3)
+                branch = int(np.argmin(cost))
+            chains = [Chain(0, branch, tuple(float(x) for x in ref))]
+        self.chains = chains
+        self.branch = chains[0].branch
+        n = len(self.move_of)
+        self.q, self.reach, self.other_reach = np.zeros((n, 6)), np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+        self.branch_of = np.zeros(n, dtype=int)
+        self.chain_start = np.zeros(n, dtype=bool)  # first sample of a chain after the first: no step into it
+        bounds = np.searchsorted(self.move_of, [c.first for c in chains] + [len(self.moves)])
+        for k, chain in enumerate(chains):
+            a, b = int(bounds[k]), int(bounds[k + 1])
+            if a == b:
+                continue
+            ref = np.array(chain.start_joints, dtype=float)
+            q, reach = inverse(dims, self.flange_rot[a:b], self.flange[a:b], chain.branch)
+            # Follow the modulo-360 joints along the chain (over reachable samples), from the turn
+            # nearest the posture the chain starts in.
+            idx = np.flatnonzero(reach)
+            if idx.size:
+                for j in _UNWRAP:
+                    vals = np.degrees(np.unwrap(np.radians(q[idx, j])))
+                    vals += 360.0 * np.round((ref[j] - vals[0]) / 360.0)
+                    q[idx, j] = vals
+            self.q[a:b], self.reach[a:b], self.branch_of[a:b] = q, reach, chain.branch
+            other = BRANCHES[chain.branch][0] ^ 1
+            _, self.other_reach[a:b] = inverse(dims, self.flange_rot[a:b], self.flange[a:b], other * 4)
+            self.chain_start[a] = k > 0
 
     # --- issues -----------------------------------------------------------------------------
     def _issue(self, kind: str, severity: Severity, mask: np.ndarray, message, group, extra=None, key=None) -> None:
@@ -956,9 +1153,9 @@ class _Checker:
             "config_change",
             Severity.ERROR,
             config,
-            lambda i, c: f"reachable only in another arm configuration than {branch_name(self.branch)} "
+            lambda i, c: f"reachable only in another arm configuration than {branch_name(self.branch_of[i])} "
             f"({where(i, c)}); a KUKA LIN cannot change configuration",
-            lambda i: f"reachable only in another arm configuration than {branch_name(self.branch)} "
+            lambda i: f"reachable only in another arm configuration than {branch_name(self.branch_of[i])} "
             "(a KUKA LIN cannot change configuration)",
         )
         self._issue(
@@ -1012,7 +1209,7 @@ class _Checker:
         dq[1:] = np.abs(np.diff(q, axis=0))
         both = np.zeros_like(reach)
         both[1:] = reach[1:] & reach[:-1]
-        both &= self.move_of != 0
+        both &= (self.move_of != 0) & ~self.chain_start  # a regrip in between: not a step of a LIN
         flip = both & (dq.max(axis=1) > JOINT_FLIP_DEG)
         self._issue(
             "singularity",
