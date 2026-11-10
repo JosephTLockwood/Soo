@@ -4,17 +4,26 @@
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 4.2,
+ "slice_s": 4.0,
  "slice_flags": {
   "SLICE_BEAD_OVERHANG": 59,
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 31.6,
+ "analysis_s": 33.1,
  "moves": 5574,
- "rounds": [
-  0
- ],
+ "planner": {
+  "chains": 600,
+  "regrips": 0,
+  "searches": 650,
+  "no_pose_moves": 0,
+  "check_disagrees_moves": 0
+ },
+ "warnings": {
+  "GC_SHORT_BEAD": 17,
+  "ROBOT_WELD_TURN": 11
+ },
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

@@ -11,9 +11,15 @@
  "max_tilt_deg": 0.0,
  "analysis_s": 0.2,
  "moves": 589,
- "rounds": [
-  0
- ],
+ "planner": {
+  "chains": null,
+  "regrips": null,
+  "searches": null,
+  "no_pose_moves": null,
+  "check_disagrees_moves": null
+ },
+ "warnings": {},
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

@@ -1,75 +1,35 @@
 {
  "part": "vase_lying",
- "read_s": 9.3,
+ "read_s": 11.9,
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 17.7,
+ "slice_s": 25.9,
  "slice_flags": {
   "SLICE_BEAD_OVERHANG": 101,
   "SLICE_NO_SUPPORT": 101,
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 1060.6,
+ "analysis_s": 1510.2,
  "moves": 56394,
- "rounds": [
-  69,
-  78,
-  47,
-  133,
-  41,
-  94,
-  80,
-  45,
-  39,
-  92,
-  56,
-  64,
-  48,
-  52,
-  87,
-  102
- ],
- "errors": 39,
- "error_kinds": {
-  "joint_limit": 16,
-  "collision": 23
+ "planner": {
+  "chains": 3127,
+  "regrips": 0,
+  "searches": 3905,
+  "no_pose_moves": 0,
+  "check_disagrees_moves": 0
  },
- "error_samples": [
-  "L543 joint limit: A5=140.2 outside [-115, 140] (14 sample(s) on this move)",
-  "L3868 joint limit: A5 outside [-115, 140] on 2 consecutive moves (L3868\u2013L3869)",
-  "L5555 joint limit: A5=140.3 outside [-115, 140] (2 sample(s) on this move)",
-  "L23881 joint limit: A4 outside [-165, 165] on 2 consecutive moves (L23881\u2013L23882)",
-  "L35656 joint limit: A5=140.1 outside [-115, 140] (4 sample(s) on this move)",
-  "L35704 joint limit: A5 outside [-115, 140] on 2 consecutive moves (L35704\u2013L35705)",
-  "L37035 joint limit: A4 outside [-165, 165] on 416 consecutive moves (L37035\u2013L37487)",
-  "L55539 joint limit: A6 outside [-350, 350] on 8 consecutive moves (L55539\u2013L55546)",
-  "L55550 joint limit: A6 outside [-350, 350] on 871 consecutive moves (L55550\u2013L56555)",
-  "L58221 joint limit: A6 outside [-350, 350] on 10 consecutive moves (L58221\u2013L58230)",
-  "L58294 joint limit: A6 outside [-350, 350] on 2 consecutive moves (L58294\u2013L58295)",
-  "L58313 joint limit: A6 outside [-350, 350] on 313 consecutive moves (L58313\u2013L58670)"
- ],
- "blocking": [
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_JOINT_LIMIT",
-  "ROBOT_COLLISION",
-  "ROBOT_COLLISION",
-  "ROBOT_COLLISION",
-  "ROBOT_COLLISION"
- ]
+ "warnings": {
+  "GC_SHORT_BEAD": 10,
+  "ROBOT_SINGULARITY": 7,
+  "ROBOT_JOINT_SPEED": 2,
+  "ROBOT_WELD_TURN": 200,
+  "DIAGNOSTICS_TRUNCATED": 1
+ },
+ "empty_layers": 0,
+ "errors": 0,
+ "error_kinds": {},
+ "error_samples": [],
+ "blocking": []
 }

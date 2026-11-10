@@ -1,6 +1,6 @@
 {
  "part": "hemisphere_bowl",
- "read_s": 0.0,
+ "read_s": 0.1,
  "up": "-Z",
  "turn": 0.0,
  "fits": true,
@@ -9,11 +9,17 @@
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 0.0,
- "analysis_s": 1.5,
+ "analysis_s": 1.8,
  "moves": 4205,
- "rounds": [
-  0
- ],
+ "planner": {
+  "chains": null,
+  "regrips": null,
+  "searches": null,
+  "no_pose_moves": null,
+  "check_disagrees_moves": null
+ },
+ "warnings": {},
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

@@ -1,10 +1,10 @@
 {
  "part": "benchy",
- "read_s": 3.6,
+ "read_s": 4.9,
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 1.4,
+ "slice_s": 2.1,
  "slice_flags": {
   "SLICE_MODEL": 1,
   "SLICE_BEAD_OVERHANG": 27,
@@ -13,11 +13,19 @@
   "SLICE_OPEN_SECTION": 1
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 25.2,
+ "analysis_s": 41.8,
  "moves": 5603,
- "rounds": [
-  0
- ],
+ "planner": {
+  "chains": 326,
+  "regrips": 0,
+  "searches": 353,
+  "no_pose_moves": 0,
+  "check_disagrees_moves": 0
+ },
+ "warnings": {
+  "ROBOT_WELD_TURN": 2
+ },
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

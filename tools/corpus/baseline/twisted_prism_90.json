@@ -4,16 +4,24 @@
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 0.7,
+ "slice_s": 0.8,
  "slice_flags": {
   "SLICE_NOT_DEPOSITED": 2
  },
  "max_tilt_deg": 0.0,
  "analysis_s": 1.1,
  "moves": 2780,
- "rounds": [
-  0
- ],
+ "planner": {
+  "chains": null,
+  "regrips": null,
+  "searches": null,
+  "no_pose_moves": null,
+  "check_disagrees_moves": null
+ },
+ "warnings": {
+  "GC_SHORT_BEAD": 4
+ },
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

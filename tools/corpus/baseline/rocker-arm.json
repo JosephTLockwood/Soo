@@ -1,22 +1,29 @@
 {
  "part": "rocker-arm",
- "read_s": 0.2,
+ "read_s": 0.1,
  "up": "+Y",
  "turn": 0.0,
  "fits": true,
- "slice_s": 1.5,
+ "slice_s": 1.4,
  "slice_flags": {
   "SLICE_NO_SUPPORT": 6,
   "SLICE_BEAD_OVERHANG": 27,
   "SLICE_NOT_DEPOSITED": 6
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 37.8,
+ "analysis_s": 19.1,
  "moves": 5407,
- "rounds": [
-  8,
-  0
- ],
+ "planner": {
+  "chains": 229,
+  "regrips": 0,
+  "searches": 238,
+  "no_pose_moves": 0,
+  "check_disagrees_moves": 0
+ },
+ "warnings": {
+  "GC_SHORT_BEAD": 22
+ },
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

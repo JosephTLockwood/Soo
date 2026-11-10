@@ -1,19 +1,27 @@
 {
  "part": "anchor",
- "read_s": 3.2,
+ "read_s": 4.4,
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 1.2,
+ "slice_s": 1.5,
  "slice_flags": {
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 0.0,
- "analysis_s": 0.7,
+ "analysis_s": 1.0,
  "moves": 4954,
- "rounds": [
-  0
- ],
+ "planner": {
+  "chains": null,
+  "regrips": null,
+  "searches": null,
+  "no_pose_moves": null,
+  "check_disagrees_moves": null
+ },
+ "warnings": {
+  "GC_SHORT_BEAD": 1
+ },
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

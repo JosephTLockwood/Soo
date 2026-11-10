@@ -11,14 +11,19 @@
   "SLICE_NOT_DEPOSITED": 2
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 15.8,
+ "analysis_s": 7.2,
  "moves": 3412,
- "rounds": [
-  1,
-  1,
-  1,
-  0
- ],
+ "planner": {
+  "chains": 109,
+  "regrips": 0,
+  "searches": 115,
+  "no_pose_moves": 0,
+  "check_disagrees_moves": 0
+ },
+ "warnings": {
+  "ROBOT_WELD_TURN": 1
+ },
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],
