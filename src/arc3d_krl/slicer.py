@@ -487,28 +487,28 @@ def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, 
     cand = f[(fz_range[0] < z) & (fz_range[1] >= z)]
     if not len(cand):
         return [], 0
-    above = v[:, 2] >= z  # a vertex exactly on the plane counts as above: no degenerate cases
+    # A vertex exactly on the plane counts as above (as if nudged up), so every cut triangle has
+    # one corner alone on its side and exactly two cut edges.
+    above = v[:, 2] >= z
     s = above[cand]
     cand = cand[s.any(axis=1) & ~s.all(axis=1)]
     s = above[cand]
-    ea = cand  # edge k runs from corner k to corner k+1
-    eb = cand[:, [1, 2, 0]]
-    crosses = s != s[:, [1, 2, 0]]
-    pick = np.argsort(~crosses, axis=1, kind="stable")[:, :2]
+    # The segment's direction comes from the triangle's winding, not from its two end points: with
+    # a vertex on the plane they can coincide, and a direction taken from them is arbitrary (the
+    # chain broke and the whole loop, often the whole layer, was dropped). Material on the left:
+    # with the lone corner k above, the cut runs from edge k (k -> k+1) to edge k-1 (k-1 -> k);
+    # with it below, the other way.
+    lone_above = s.sum(axis=1) == 1
+    lone = np.where(lone_above, s.argmax(axis=1), s.argmin(axis=1))
+    before = (lone + 2) % 3
+    pick = np.where(lone_above[:, None], np.stack([lone, before], axis=1), np.stack([before, lone], axis=1))
     rows = np.arange(len(cand))[:, None]
-    ia, ib = ea[rows, pick], eb[rows, pick]  # (k, 2) edge end vertices for the two crossing edges
+    ia, ib = cand[rows, pick], cand[rows, (pick + 1) % 3]  # (k, 2) end vertices of the two cut edges
     za, zb = v[ia, 2], v[ib, 2]
     t = (z - za) / (zb - za)
     pts = v[ia, :2] + t[..., None] * (v[ib, :2] - v[ia, :2])  # (k, 2, 2)
     n = len(v)
     keys = np.minimum(ia, ib) * n + np.maximum(ia, ib)
-    p0, p1, p2 = v[cand[:, 0]], v[cand[:, 1]], v[cand[:, 2]]
-    nrm = np.cross(p1 - p0, p2 - p0)
-    d = pts[:, 1] - pts[:, 0]
-    # Material on the left: travel direction along z x n.
-    swap = (d[:, 0] * -nrm[:, 1] + d[:, 1] * nrm[:, 0]) < 0
-    pts[swap] = pts[swap][:, ::-1]
-    keys[swap] = keys[swap][:, ::-1]
     # Segments leaving each mesh edge. A manifold mesh has one per edge; where bodies of one mesh
     # touch (an STL of several solids sharing faces or edges) an edge has several. Every body's cut
     # is closed, so each edge has as many segments arriving as leaving, and any way of chaining

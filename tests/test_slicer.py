@@ -192,6 +192,35 @@ def test_bodies_that_touch_are_sliced_as_their_union():
     assert "SLICE_OPEN_SECTION" not in codes(r) and r.stats["beads"] > 0
 
 
+def test_a_cut_through_mesh_vertices_keeps_the_layer():
+    """A cut plane that passes exactly through mesh vertices (a shoulder, a horizontal edge, the
+    top face) gives the same section as one a hair away. Before, the segment's direction was taken
+    from its two end points, which coincide at such a vertex; the chain broke and the layer was
+    dropped (a stepped block with its shoulder at a cut height lost that layer in mid-part)."""
+    tris = box_tris(-10, -10, 0, 10, 10, 5) + box_tris(-5, -5, 5, 5, 5, 10)
+    mesh = slicer.load_model("step.stl", stl_binary(tris))
+    # a vertex on the plane counts as above it, so the cut at the shoulder is the one just below
+    for z, area in ((5.0, 400.0), (5.0 + 1e-6, 100.0), (2.5, 400.0), (7.5, 100.0), (10.0, 100.0)):
+        loops, broken = slicer.section(mesh.vertices, mesh.faces, z)
+        region = slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION)
+        assert broken == 0 and slicer._area_mm2(region) == pytest.approx(area, rel=1e-3), z
+    # every vertex height of a faceted sphere: the same section as a hair below it
+    import trimesh
+    ball = trimesh.creation.icosphere(subdivisions=3, radius=50.0)
+    v, f = np.asarray(ball.vertices, dtype=float), np.asarray(ball.faces)
+
+    def area_at(z):
+        loops, broken = slicer.section(v, f, float(z))
+        assert broken == 0, z
+        return slicer._area_mm2(slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION))
+
+    for z in np.unique(v[:, 2])[1:]:
+        assert area_at(z) == pytest.approx(area_at(z - 1e-6), rel=1e-3, abs=0.5), z
+    # a layer whose cut falls on a shoulder is welded, not skipped
+    r = sliced(stl_binary(box_tris(-30, -30, 0, 30, 30, 5) + box_tris(-15, -15, 5, 15, 15, 12)))
+    assert "SLICE_OPEN_SECTION" not in codes(r)
+
+
 def test_a_pin_narrower_than_the_bead_is_one_short_bead_per_layer():
     """A 3 x 5 mm pin with a 6 mm bead: no loop or strip fits, so each layer welds one short bead
     through its centre along its long side, as long as deposits its volume (15 mm2 / 6 mm = 2.5 mm),
