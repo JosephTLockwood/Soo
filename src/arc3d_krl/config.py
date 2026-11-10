@@ -59,7 +59,8 @@ ARC_CHORD_TOLERANCE_RANGE_MM = (0.001, 5.0)
 DEFAULT_MAX_MOTIONS_PER_MODULE = 5000
 DWELL_P_UNITS = ("unknown", "s", "ms")  # G4 P units depend on the NX post
 _GCODE_KEYS = ("assume_mm_if_no_units", "arc_chord_tolerance_mm", "dwell_p_units")
-_KRL_KEYS = ("max_motions_per_module",)
+_KRL_KEYS = ("max_motions_per_module", "bead_motion")
+BEAD_MOTIONS = ("lin", "spline")
 
 # [robot] defaults for check settings (not machine values).
 DEFAULT_WRIST_SINGULARITY_DEG = 1.0  # |A5| below this is an error
@@ -207,6 +208,9 @@ class CellConfig:
     arc_chord_tolerance_mm: float = DEFAULT_ARC_CHORD_TOLERANCE_MM
     dwell_p_units: str = "unknown"
     max_motions_per_module: int = DEFAULT_MAX_MOTIONS_PER_MODULE
+    # How the welding moves of a bead are written: "lin" (exact-stop LINs) or "spline" (one CP
+    # spline block of SLIN segments per bead; KSS 8.x syntax NOT yet confirmed on the controller).
+    bead_motion: str = "lin"
     data: dict[str, Any] = field(default_factory=dict)  # the parsed TOML, as read
     # config warnings that don't stop it loading, e.g. a robot / torch / cell pack it names that is
     # not imported here (the stored values are used, without that pack's 3D model)
@@ -526,6 +530,11 @@ def _settings(cfg: CellConfig, data: dict[str, Any], diags: Diagnostics) -> None
         cfg.max_motions_per_module = v
     else:
         diags.error("CFG_VALUE", f"[krl] max_motions_per_module must be an integer >= 1, got {v!r}")
+    v = krl.get("bead_motion", "lin")
+    if v in BEAD_MOTIONS:
+        cfg.bead_motion = v
+    else:
+        diags.error("CFG_VALUE", f"[krl] bead_motion must be one of {', '.join(BEAD_MOTIONS)}, got {v!r}")
 
 
 def _validate_section(s: Section, diags: Diagnostics) -> None:

@@ -50,7 +50,7 @@ def simulate(modules: list[dict]) -> dict:
         for i, raw in enumerate(by_name[name]["src"].split("\r\n")[:-1], start=1):
             code, _, comment = raw.partition(";")
             code = code.strip()
-            if not code or code.startswith(("&", "DEF ", "END")) or code == "BAS(#INITMOV,0)":
+            if not code or (code.startswith(("&", "DEF ", "END")) and code != "ENDSPLINE") or code == "BAS(#INITMOV,0)":
                 continue
             if code == "HALT":
                 if not state["seen_lin"]:
@@ -117,9 +117,37 @@ def simulate(modules: list[dict]) -> dict:
                         assert out["regrips"][-1]["lift"] is not None, f"{name}:{i}: lower without a lift"
                 state["advance_stopped"] = False
                 continue
+            if code.startswith("SPLINE WITH $VEL.CP="):
+                assert not state.get("spline") and pending_on is None and pending_off is None, f"{name}:{i}: SPLINE inside a block"
+                state["spline"] = True
+                state["block_vel"] = float(code.split("=")[1])
+                continue
+            if code == "ENDSPLINE":
+                assert state.get("spline") and pending_on is None and pending_off is None, f"{name}:{i}"
+                assert not state["flag"], f"{name}:{i}: a spline block ends with the arc flag ON"
+                state["spline"] = False
+                continue
+            if code == f"TRIGGER WHEN PATH=0 ONSTART DELAY=0 DO {FLAG}=TRUE":
+                assert state.get("spline") and pending_on is None, f"{name}:{i}: PATH trigger outside a spline block"
+                pending_on = i
+                continue
+            if code == f"TRIGGER WHEN PATH=0 DELAY=0 DO {FLAG}=FALSE":
+                assert state.get("spline") and pending_off is None, f"{name}:{i}: PATH trigger outside a spline block"
+                pending_off = i
+                continue
+            # only segments, PATH triggers and comments may stand inside a spline block
+            assert not state.get("spline") or code.startswith("SLIN "), f"{name}:{i}: {code.split()[0]} inside a spline block"
+            assert not code.startswith("SLIN ") or state.get("spline"), f"{name}:{i}: SLIN outside a spline block"
+            lin_vel = state["vel"]
+            if code.startswith("SLIN "):
+                lin_vel = float(code.split("WITH $VEL.CP=")[1]) if " WITH $VEL.CP=" in code else state["block_vel"]
+                # the first point of a block must not be where the block starts, nor two points coincide
+                here = tuple(map(float, _FRAME.search(code).groups()))[:3]
+                assert out["lins"] and here != out["lins"][-1]["pose"][:3], f"{name}:{i}: spline segment of no length"
+                code = "LIN " + code[5:]
             if code.startswith("LIN "):
                 state["advance_stopped"] = False
-                assert state["base"] is not None and state["tool"] is not None and state["vel"] is not None, f"{name}:{i}"
+                assert state["base"] is not None and state["tool"] is not None and lin_vel is not None, f"{name}:{i}"
                 m = re.match(r"\s*L(\d+)\b", comment)
                 assert m, f"{name}:{i}: LIN without its G-code line"
                 welded = state["flag"] or pending_on is not None
@@ -128,7 +156,8 @@ def simulate(modules: list[dict]) -> dict:
                     # the tool turns along this LIN: only defined continuously with #VAR set explicitly
                     assert state.get("ori_type") == "#VAR", f"{name}:{i}: orientation changes without $ORI_TYPE=#VAR"
                 out["lins"].append(
-                    {"pose": tuple(map(float, _FRAME.search(code).groups())), "vel": state["vel"], "welded": welded,
+                    {"pose": tuple(map(float, _FRAME.search(code).groups())), "vel": lin_vel, "welded": welded,
+                     "spline": bool(state.get("spline")),
                      "gcode_line": int(m.group(1)), "module": name, "krl_line": i,
                      "trigger_on": pending_on, "trigger_off": pending_off}
                 )  # fmt: skip

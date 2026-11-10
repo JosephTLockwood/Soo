@@ -247,6 +247,16 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   In mock mode the trigger only sets a BOOL in the `.dat`. **No I/O is switched.**
 - No approximation (`C_DIS`) yet, so bead start/end are exact stops and the triggers fire
   exactly there.
+- **Spline beads (2026-11-10, opt-in).** With `[krl] bead_motion = "spline"` each bead is one CP spline
+  block: `SPLINE WITH $VEL.CP=..`, its welding moves as `SLIN` segments (a speed change as
+  `WITH $VEL.CP=` on the segment), the arc flag switched by `TRIGGER WHEN PATH=0 ONSTART` before the
+  first segment and `TRIGGER WHEN PATH=0` before the last, `ENDSPLINE`. The segments are the same
+  straight pieces the robot check followed, so the check still holds; the block is planned as one
+  motion instead of stopping at every point. `SPL` segments (a curve through the points) are not
+  written: the path between points would no longer be the one checked. A bead with two points at one
+  place (the torch turning on the spot) keeps its LINs. Default is `"lin"`: the syntax and the
+  trigger timing are from memory of the KSS 8.x manuals and must be confirmed in the simulator
+  (docs/QUESTIONS.md section 7).
 - Mock programs start with `HALT`, never set `$LOAD`, and say MOCK on every machine value.
 - Arcs: G2/G3 are **linearised** in the IR within `[gcode] arc_chord_tolerance_mm`
   (predictable speed and orientation); each piece is a LIN traced to the arc's line.

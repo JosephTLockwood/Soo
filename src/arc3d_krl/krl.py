@@ -72,6 +72,11 @@ _STATEMENTS = re.compile(
             rf"WAIT SEC {_N}",
             r"WAIT SEC 0",
             r"BAS\(#VEL_PTP,\d{1,3}\)",
+            rf"SPLINE WITH \$VEL\.CP={_N}",
+            r"ENDSPLINE",
+            rf"SLIN {_FRAME}(?: WITH \$VEL\.CP={_N})?",
+            rf"TRIGGER WHEN PATH=0 ONSTART DELAY=0 DO {MOCK_FLAG}=TRUE",
+            rf"TRIGGER WHEN PATH=0 DELAY=0 DO {MOCK_FLAG}=FALSE",
             rf"PTP \{{A1 {_N},A2 {_N},A3 {_N},A4 {_N},A5 {_N},A6 {_N}\}}",
             rf"{_NAME}_P\d\d\( \)",
         ]
@@ -199,6 +204,7 @@ class _PathContext:
     def __init__(self, toolpath: Toolpath, plan: Plan):
         self.planned: dict[int, PlannedMove] = {id(p.move): p for p in plan.moves}
         self.regrip_percent: float | None = None  # set by render()
+        self.spline_beads: set[int] = set()  # beads written as a spline block (emit_mock)
         self.robot_tag = self.speeds_tag = "MOCK"
         self.first_of_bead: dict[int, int] = {}  # bead -> id(move)
         self.last_of_bead: dict[int, int] = {}
@@ -233,6 +239,16 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
         ctx.regrip_percent = cfg.speeds().regrip_axis_percent
         ctx.speeds_tag = cfg.section("speeds").status.value.upper()
     ctx.robot_tag = cfg.section("robot").status.value.upper()
+    if cfg.bead_motion == "spline":
+        # A spline block cannot hold two points at the same place (a torch turning on the spot):
+        # such a bead keeps its exact-stop LINs, and says so.
+        by_bead: dict[int, list[PlannedMove]] = {}
+        for p in plan.moves:
+            if p.move.deposit and p.move.bead is not None:
+                by_bead.setdefault(p.move.bead, []).append(p)
+        for bead, ps in by_bead.items():
+            if all(_xyz(p.pose) != _xyz(q.pose) for p, q in zip(ps, ps[1:])) and all(p.move.length > 0 for p in ps):
+                ctx.spline_beads.add(bead)
 
     def header(extra: list[str]) -> list[str]:
         return _header_lines("MOCK / PREVIEW", mock_sections, unknown_sections, toolpath, info, extra)
@@ -358,8 +374,13 @@ def _init(w: _Writer, cfg: CellConfig, with_flag: bool, varying: bool = False) -
     w.add("PTP $AXIS_ACT")
 
 
+def _xyz(f: Frame) -> tuple[str, str, str]:
+    return (f"{f.x:.3f}", f"{f.y:.3f}", f"{f.z:.3f}")  # as written
+
+
 def _path(w: _Writer, items: list[Item], ctx: _PathContext) -> None:
     current_vel: float | None = None
+    block_vel: float | None = None  # $VEL.CP of the spline block being written
     for item in items:
         if isinstance(item, DwellEvent):
             w.traced(
@@ -380,6 +401,39 @@ def _path(w: _Writer, items: list[Item], ctx: _PathContext) -> None:
 
         m = item
         p = ctx.planned[id(m)]
+        spline = m.deposit and m.bead in ctx.spline_beads
+        if spline and ctx.first_of_bead.get(m.bead) == id(m):  # type: ignore[arg-type]
+            w.add(f"; bead {m.bead} as ONE spline block of SLIN segments: the same straight pieces as LINs, planned")
+            w.add(";   as one motion (no exact stop at every point). KSS 8.x syntax, NOT yet confirmed on the controller.")
+            w.add(f"SPLINE WITH $VEL.CP={p.vel_m_s:.6f} ; m/s <- F{m.feed_mm_min:g} mm/min")
+            block_vel = p.vel_m_s
+        if spline:
+            if ctx.first_of_bead.get(m.bead) == id(m):  # type: ignore[arg-type]
+                on = ctx.on_events[m.bead]  # type: ignore[index]
+                w.traced(f"TRIGGER WHEN PATH=0 ONSTART DELAY=0 DO {MOCK_FLAG}=TRUE", on.source.line, "trigger_on")
+            last = ctx.last_of_bead.get(m.bead) == id(m)  # type: ignore[arg-type]
+            if last:
+                off = ctx.off_events[m.bead]  # type: ignore[index]
+                w.add(f"; L{off.source.line} {_gcode_text(off.source.text)} -> bead {m.bead} END: "
+                      f"MOCK arc-off flag at the END point of the next segment (no I/O)")
+                w.traced(f"TRIGGER WHEN PATH=0 DELAY=0 DO {MOCK_FLAG}=FALSE", off.source.line, "trigger_off")
+            tag = f"weld b{m.bead}"
+            if id(m) in ctx.arc_piece:
+                k, n = ctx.arc_piece[id(m)]
+                tag += f" arc {k}/{n}"
+            extra = {}
+            if m.tool is not None:
+                if m.tool.source.line != m.source.line:
+                    tag += f" axis L{m.tool.source.line}"
+                if p.turn_deg is not None:
+                    tag += f" turn {p.turn_deg:g}" + (" chosen" if m.tool.turn_deg is None else "")
+                extra["tool_line"] = m.tool.source.line
+            vel = "" if p.vel_m_s == block_vel else f" WITH $VEL.CP={p.vel_m_s:.6f}"
+            w.traced(f"SLIN {frame_aggregate(p.pose)}{vel} ; L{m.source.line} {_gcode_text(m.source.text)} | {tag}",
+                     m.source.line, "LIN", deposit=True, spline=True, **extra)
+            if last:
+                w.add("ENDSPLINE")
+            continue
         if p.vel_m_s != current_vel:
             unit = "travel (config)" if m.kind is MoveKind.RAPID else f"F{m.feed_mm_min:g} mm/min"
             w.add(f"$VEL.CP={p.vel_m_s:.6f} ; m/s <- {unit}")

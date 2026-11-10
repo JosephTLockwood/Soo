@@ -127,3 +127,22 @@ the slicer"). Its limits are example values until these are answered:
 ## 6. Tooling / licences (architecture decision)
 - [ ] Does the university / 4D Systems already hold licences for RoboDK, KUKA|prc (Association for Robots in Architecture membership), NX Robotics, or KUKA.Sim?
 - [ ] Budget for any paid tool, and is a standalone Windows app (current preference) still the target?
+
+## 7. Spline blocks and regrips (added 2026-11-10): confirm in the simulator before use
+
+Soo can now write each bead as one spline block (`[krl] bead_motion = "spline"`, off by default) and
+changes the arm's posture between beads with a joint move (regrip). Both use KRL that was written
+from memory of the KSS 8.x manuals, not checked against them or run:
+
+- [ ] `SPLINE WITH $VEL.CP=<m/s>` ... `SLIN {frame}` ... `ENDSPLINE` compiles on KSS 8.7, and a segment may
+  carry `WITH $VEL.CP=` for a speed change inside the block.
+- [ ] `TRIGGER WHEN PATH=0 ONSTART DELAY=0 DO <flag>=TRUE` before the first segment fires at the block's
+  start point; `TRIGGER WHEN PATH=0 DELAY=0 DO <flag>=FALSE` before the last segment fires at its end.
+- [ ] What the robot does at a corner between two SLIN segments (slows down, how far), and how close two
+  points of a block may be. Soo keeps exact-stop LINs for a bead with two points at one place.
+- [ ] `$ORI_TYPE=#VAR` set before the block applies to its segments (the robot check assumes the tool
+  turns the shortest way along each segment, as for a LIN).
+- [ ] With ArcTech: beads are an ARC spline block with ARC SWITCH / ARC OFF segments; get the exact form
+  from the ArcTech Basic 3.8 manual or a program taught on the controller.
+- [ ] `BAS(#VEL_PTP,n)` then `PTP {A1 ..,A6 ..}`: the axis values come from Soo's `[robot]` model. Jog each
+  axis and compare signs and zero positions (ARCHITECTURE items 12-13) before any regrip runs.
