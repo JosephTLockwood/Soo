@@ -1,6 +1,46 @@
 # Soo roadmap: what's left
 
-Status as of 2026-10-25. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
+Status as of 2026-11-10. ✅ done · 🔄 in progress · ⬜ to do · ⛔ blocked on the team or cell.
+
+## 0. Rework of 2026-11-10 (branch `rework/beads-transitions`)
+
+An independent review of every subsystem, then:
+
+- ✅ **Posture planning per chain, with regrips** (`planner.py` replaces `poses.py`): each bead with its
+  travel is planned in the arm configuration that suits it; between beads the arm may change posture
+  with a checked joint move. One motion model for the search and the check; no repair rounds. All 25
+  corpus runs 0 robot errors, the vase lying on its side included (39 before). ARCHITECTURE.md,
+  "Posture planning".
+- ✅ **Spline beads, opt-in** (`[krl] bead_motion = "spline"`): one spline block of SLIN segments per bead.
+  Off by default until the syntax and trigger timing are confirmed (QUESTIONS.md section 7).
+- ✅ Slicer: a cut through mesh vertices no longer drops the layer; a leaning thin wall tilts the torch
+  the right way all round.
+- ✅ Robot check: the wire tip next to a bead start may not be inside an earlier bead; no wall-clock
+  budget (the same result on any computer); every regrip followed again from the plan's numbers.
+- ✅ KRL: an advance-run stop before the mock arc flag resets; reserved module names refused; `$TOOL`
+  always in KUKA's flange convention.
+- ✅ App: the session view is written as JSON once (3.8 s -> 0.6 s per response at 100,000 moves); export
+  reuses the plan the preview showed; the front end's mock back end is gone (about 2,000 lines).
+- ⬜ **From the review, still open** (ranked):
+  1. Part modules of a split program have no HALT or setup of their own: selected alone on the smartPAD,
+     one starts moving with whatever tool and base were last active.
+  2. The program never puts the arm into the posture the check assumed at its first point (the first
+     motion is a LIN from wherever the arm is). Needs the planned approach from HOME (section 4).
+  3. Export of a program with regrips should need a verified `[robot]`: its joint targets come from
+     the model.
+  4. Links can pass a thin obstacle between samples of a move that mostly turns the torch.
+  5. Slicer: walls between about 1 and 2.3 bead widths are over-filled by up to 80 % with no finding;
+     lead/lag is applied to the wrong move (hidden while it is 0); seams land on corners and infill
+     starts stack on four points; no interpass dwell.
+  6. Planner speed: Benchy 15 s (12 s before), the lying vase about 25 min with four jobs running.
+     Collision tests dominate; chains could be searched in parallel processes.
+  7. A regrip that also changes the torch's orientation, so a large turn on a travel hop is a joint move
+     at height instead of a swinging LIN; the 200 weld-turn warnings on the lying vase.
+  8. App: saving the config during planning restarts it; the 48 MB view is re-sent on every edit;
+     UI preferences are not kept between launches of Soo.exe; the playback bar overlaps the title
+     block at 1280x800.
+- ⬜ `Soo.exe` has not been rebuilt, and the end-to-end smoke test and the screenshot script have not
+  been run, since these changes.
 
 ## 1. Software I can finish now
 
