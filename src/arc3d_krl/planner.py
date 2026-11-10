@@ -335,7 +335,9 @@ class _Planner:
             end = np.cumsum(n) - 1
             interior = np.ones(len(e), dtype=bool)
             interior[end] = False  # the end is the posture itself, tested as one
-            todo = np.flatnonzero(interior & ~fault)
+            # a pair that already fails somewhere needs no collision test anywhere
+            pair_ok = np.add.reduceat(fault.astype(int), first) == 0
+            todo = np.flatnonzero(interior & pair_ok[e])
             if todo.size:
                 hit, _ = sc.collide(qs[todo], mv[e[todo]])
                 fault[todo[hit]] = True

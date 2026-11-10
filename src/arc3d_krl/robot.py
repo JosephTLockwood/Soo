@@ -762,9 +762,11 @@ class AsBuilt:
             # added to the limit so a hit between two points is never missed.
             step = max(AS_BUILT_STEP_MM, r / AS_BUILT_STEP_PER_RADIUS)
             limit = r + proc.clearance_mm + step / 2.0
-            for c0 in range(0, todo_all.size, AS_BUILT_CHUNK):
+            # small chunks only where the caller may stop early (the robot check); else few, large ones
+            chunk = AS_BUILT_CHUNK if stop is not None else 16 * AS_BUILT_CHUNK
+            for c0 in range(0, todo_all.size, chunk):
                 progress.checkpoint()
-                todo = todo_all[c0 : c0 + AS_BUILT_CHUNK]
+                todo = todo_all[c0 : c0 + chunk]
                 thr = self.top_before[move_of[todo]] + limit
                 p, k, _ = band_points(a[todo], b[todo], thr, step)
                 sample = todo[k]
