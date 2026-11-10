@@ -36,6 +36,8 @@ export function collisionBead(issue: RobotIssue): number | null {
 }
 
 const FALLBACK_MM_S = 10;
+/** playback time per sample of a regrip: display only, not an estimate of the real joint move */
+export const REGRIP_SAMPLE_S = 0.05;
 
 export function buildRobotIndex(moves: readonly Move[], robot: RobotView | undefined): RobotIndex {
   const samples = robot?.samples ?? [];
@@ -52,8 +54,14 @@ export function buildRobotIndex(moves: readonly Move[], robot: RobotView | undef
   }
   const times = new Float64Array(samples.length);
   const firstSampleOfMove = new Int32Array(moves.length).fill(-1);
+  // A regrip (the arm changes posture between beads) has no path length, so its samples would all
+  // fall on one instant and the arm would jump. Its real duration depends on the controller's axis
+  // speeds, which Soo does not know: for playback only, each of its samples (at most ~40) gets
+  // REGRIP_SAMPLE_S, so the joint move can be watched.
+  let regripTime = 0;
   samples.forEach((s, i) => {
-    times[i] = s.move < moves.length ? start[s.move] + s.s * dur[s.move] : i > 0 ? times[i - 1] : 0;
+    if (s.regrip) regripTime += REGRIP_SAMPLE_S;
+    times[i] = (s.move < moves.length ? start[s.move] + s.s * dur[s.move] : i > 0 ? times[i - 1] - regripTime : 0) + regripTime;
     if (s.move < moves.length && firstSampleOfMove[s.move] === -1) firstSampleOfMove[s.move] = i;
   });
   const bySample = new Map<number, "error" | "warning" | "info">();

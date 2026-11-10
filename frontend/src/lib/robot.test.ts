@@ -109,3 +109,19 @@ describe("grouped robot issues", () => {
     expect(idx.collisionBeadByMove.has(1)).toBe(false);
   });
 });
+
+describe("regrip samples in playback", () => {
+  it("take playback time, and the moves after them keep their own durations", () => {
+    const grip = (part: "lift" | "ptp" | "lower"): RobotSample => ({ ...sample(1, 1), regrip: part });
+    const samples = [sample(0, 1), sample(1, 1), grip("lift"), grip("ptp"), grip("ptp"), grip("lower"), sample(2, 1), sample(3, 1)];
+    const t = buildRobotIndex(moves, robot(samples)).times;
+    // strictly later sample by sample through the regrip: the arm does not jump
+    for (let i = 2; i <= 5; i++) expect(t[i]).toBeGreaterThan(t[i - 1]);
+    const added = t[5] - t[1];
+    expect(added).toBeGreaterThan(0);
+    // the 10 s moves after it are still 10 s apart, shifted by the regrip's playback time
+    expect(t[6] - t[5]).toBeCloseTo(10, 6);
+    expect(t[7] - t[6]).toBeCloseTo(10, 6);
+    expect(t[7]).toBeCloseTo(30 + added, 6);
+  });
+});
