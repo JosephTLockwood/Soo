@@ -149,7 +149,7 @@ def test_dwell_becomes_wait_sec(tmp_path):
     g.write_text(HEADER + "G1 Z1 F600\nM100\nG1 X20\nM101\nG4 P2.5\nG0 Z5\n", encoding="utf-8")
     r = convert(g, _config(tmp_path, 5000, dwell="s"), tmp_path / "out", generated_at=FIXED_TIME)
     src = r.krl.main.src.splitlines()
-    (wait,) = [l for l in src if l.startswith("WAIT")]
+    (wait,) = [l for l in src if l.startswith("WAIT") and "| dwell" in l]
     assert wait == "WAIT SEC 2.500 ; L8 G4 P2.5 | dwell"
     assert {"module": "A3D_DWELL", "krl_line": src.index(wait) + 1, "gcode_line": 8, "what": "WAIT"} in r.krl.trace
     # After the weld LIN that carries the OFF trigger, before the retract.

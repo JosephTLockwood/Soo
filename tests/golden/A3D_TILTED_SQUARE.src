@@ -57,5 +57,6 @@ LIN {X 284.800,Y 437.200,Z 1.000,A 0.000,B 70.001,C -180.000} ; L15 G1 Y-20 | we
 $VEL.CP=0.050000 ; m/s <- travel (config)
 LIN {X 284.800,Y 437.200,Z 25.000,A 180.000,B 90.000,C 0.000} ; L17 G0 Z25 TX0 TY0 TZ1 | rapid turn 180 chosen
 ;--- END ----------------------------------------------------------
+WAIT SEC 0 ; stops the advance run: the reset below must not run before the motion above has ended
 ARC3D_MOCK_ARC=FALSE
 END

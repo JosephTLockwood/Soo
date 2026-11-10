@@ -70,6 +70,7 @@ _STATEMENTS = re.compile(
             rf"TRIGGER WHEN DISTANCE=1 DELAY=0 DO {MOCK_FLAG}=FALSE",
             rf"LIN {_FRAME}",
             rf"WAIT SEC {_N}",
+            r"WAIT SEC 0",
             rf"{_NAME}_P\d\d\( \)",
         ]
     )
@@ -283,7 +284,7 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
         )
         w.add(_section("PART START"))
         w.add("; The arc is OFF at every split point.")
-        w.add(f"{MOCK_FLAG}=FALSE")
+        _reset_flag(w)
         w.add(_section("PATH"))
         _path(w, items, ctx)
         _end(w, with_flag=True)
@@ -410,8 +411,17 @@ def _path(w: _Writer, items: list[Item], ctx: _PathContext) -> None:
 def _end(w: _Writer, with_flag: bool) -> None:
     w.add(_section("END"))
     if with_flag:
-        w.add(f"{MOCK_FLAG}=FALSE")
+        _reset_flag(w)
     w.add("END")
+
+
+def _reset_flag(w: _Writer) -> None:
+    """The flag reset after motion. A plain assignment does not stop the advance run, so alone it
+    would run up to $ADVANCE motions early: inside the last bead when that ends within the last
+    few motions. WAIT SEC 0 stops the advance run, so the reset runs once the motion before it
+    has ended (where the bead's own trigger has already switched the flag off)."""
+    w.add("WAIT SEC 0 ; stops the advance run: the reset below must not run before the motion above has ended")
+    w.add(f"{MOCK_FLAG}=FALSE")
 
 
 def _dat(name: str, with_flag: bool, note: str = "") -> str:

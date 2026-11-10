@@ -64,6 +64,13 @@ def simulate(modules: list[dict]) -> dict:
                 continue
             if code == f"{FLAG}=FALSE":
                 assert not state["flag"], f"{name}:{i}: arc flag reset while ON (a split inside a bead?)"
+                # Advance run: a plain assignment runs up to $ADVANCE motions early. After any motion
+                # (in this module or, for a part, in the module before it) it needs an advance stop.
+                if state["seen_lin"]:
+                    assert state.get("advance_stopped"), f"{name}:{i}: flag reset without an advance stop before it"
+                continue
+            if code == "WAIT SEC 0":
+                state["advance_stopped"] = True
                 continue
             if code.startswith(("$BASE=", "$TOOL=")):
                 state["base" if code.startswith("$BASE") else "tool"] = tuple(map(float, _FRAME.search(code).groups()))
@@ -84,6 +91,7 @@ def simulate(modules: list[dict]) -> dict:
                 out["dwells"].append({"seconds": float(code.split()[2]), "after_lin": len(out["lins"]), "module": name, "krl_line": i})
                 continue
             if code.startswith("LIN "):
+                state["advance_stopped"] = False
                 assert state["base"] is not None and state["tool"] is not None and state["vel"] is not None, f"{name}:{i}"
                 m = re.match(r"\s*L(\d+)\b", comment)
                 assert m, f"{name}:{i}: LIN without its G-code line"
