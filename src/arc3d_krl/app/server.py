@@ -8,12 +8,13 @@ can't drive the converter.
 from __future__ import annotations
 
 import hmac
+import json
 from pathlib import Path
 from typing import Any, Protocol
 
 from fastapi import Body, FastAPI, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -21,6 +22,13 @@ from .. import __version__, packs, progress, robots, slicer
 from ..diagnostics import ConversionError
 from ..export import ExportBlocked, Mode, convert_text
 from .session import Session, SessionError, resource_root
+
+
+def _view_response(view: dict[str, Any]) -> Response:
+    """The session view as JSON, written once. Returning the dict lets FastAPI walk it first
+    (jsonable_encoder): 3.8 s against 0.6 s for a 100,000-move program, on every response. The view
+    is plain JSON types already; anything else (or a NaN) is an error here, not a silent conversion."""
+    return Response(json.dumps(view, allow_nan=False, separators=(",", ":")), media_type="application/json")
 
 TOKEN_HEADER = "X-Arc3d-Token"
 
@@ -80,7 +88,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
 
     @app.get("/api/session")
     def get_session():
-        return session.view()
+        return _view_response(session.view())
 
     @app.get("/api/progress")
     def get_progress():
@@ -206,27 +214,27 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.post("/api/cell/apply-pack")
     def cell_apply_pack(body: dict = Body(...)):
         session.apply_cell_pack(str(_need(body, "id")))
-        return session.view()
+        return _view_response(session.view())
 
     @app.post("/api/config/open")
     def config_open(body: dict = Body(...)):
         session.open_config(_need(body, "path"))
-        return session.view()
+        return _view_response(session.view())
 
     @app.put("/api/config/sections/{name}")
     def config_section(name: str, body: dict = Body(...)):
         session.update_section(name, body)
-        return session.view()
+        return _view_response(session.view())
 
     @app.put("/api/config/settings")
     def config_settings(body: dict = Body(...)):
         session.update_settings(body)
-        return session.view()
+        return _view_response(session.view())
 
     @app.post("/api/config/save")
     def config_save(body: dict = Body(default={})):
         session.save_config((body or {}).get("path"))
-        return session.view()
+        return _view_response(session.view())
 
     @app.get("/api/config/toml")
     def config_toml():
@@ -235,7 +243,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.post("/api/program/open")
     def program_open(body: dict = Body(...)):
         session.open_program(_need(body, "path"))
-        return session.view()
+        return _view_response(session.view())
 
     @app.post("/api/program/text")
     def program_text(body: dict = Body(...)):
@@ -243,14 +251,14 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         if not isinstance(text, str):
             raise SessionError(422, "'text' is required")
         session.set_program(str(body.get("name") or "untitled.gcode"), text)
-        return session.view()
+        return _view_response(session.view())
 
     @app.post("/api/program/analyse")
     def program_analyse():
         """The session with the program fully analysed (robot planning and check included): what
         the app asks for after importing a part with analyse=later. If the program or config is
         replaced meanwhile, this stops and answers with the pending view of what replaced it."""
-        return session.view()
+        return _view_response(session.view())
 
     def _analyse_now(value: Any) -> bool:
         if value in (None, "now"):
@@ -300,12 +308,12 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.put("/api/plate/settings")
     def plate_settings(body: dict = Body(...)):
         session.update_slice_settings(body)
-        return session.view()
+        return _view_response(session.view())
 
     @app.put("/api/plate/parts/{part_id}")
     def plate_part(part_id: str, body: dict = Body(...)):
         session.update_part(part_id, body)
-        return session.view()
+        return _view_response(session.view())
 
     @app.post("/api/plate/parts/{part_id}/suggest-orientation")
     async def plate_part_suggest(part_id: str):
@@ -314,7 +322,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.delete("/api/plate/parts/{part_id}")
     def plate_part_remove(part_id: str):
         session.remove_part(part_id)
-        return session.view()
+        return _view_response(session.view())
 
     @app.post("/api/export")
     def export(body: dict = Body(...)):
