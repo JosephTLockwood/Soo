@@ -41,7 +41,7 @@ def simulate(modules: list[dict]) -> dict:
         assert any("MOCK / PREVIEW" in ln for ln in src) and any("NOT ROBOT-READY" in ln for ln in src), m["name"]
         assert not any(re.search(r"\$OUT|\$IN\[|ARC_ON|ArcOn|\$LOAD\s*=", ln.split(";")[0]) for ln in src), m["name"]
 
-    out = {"lins": [], "dwells": [], "halt_before_motion": False, "calls": []}
+    out = {"lins": [], "dwells": [], "halt_before_motion": False, "calls": [], "regrips": []}
     state = {"flag": False, "vel": None, "base": None, "tool": None, "seen_lin": False}
 
     def run(name: str, depth: int) -> None:
@@ -90,6 +90,33 @@ def simulate(modules: list[dict]) -> dict:
                 assert not state["flag"], f"{name}:{i}: dwell with the arc on"
                 out["dwells"].append({"seconds": float(code.split()[2]), "after_lin": len(out["lins"]), "module": name, "krl_line": i})
                 continue
+            if re.fullmatch(r"BAS\(#VEL_PTP,\d{1,3}\)", code):
+                assert 1 <= int(code[13:-1]) <= 100, f"{name}:{i}: axis speed percent"
+                state["ptp_percent"] = int(code[13:-1])
+                continue
+            if code.startswith("PTP {A1 ") or (code.startswith("LIN ") and re.match(r"\s*L\d+ regrip (lift|lower)", comment)):
+                # a regrip between beads: never with the arc on or about to switch
+                assert not state["flag"] and pending_on is None and pending_off is None, f"{name}:{i}: regrip with the arc on"
+                m = re.match(r"\s*L(\d+) regrip (lift|joint move|lower)", comment)
+                assert m, f"{name}:{i}: regrip motion without its G-code line"
+                assert out["lins"] and out["lins"][-1]["gcode_line"] == int(m.group(1)), f"{name}:{i}: regrip not after its move"
+                if code.startswith("PTP"):
+                    assert state.get("ptp_percent") is not None, f"{name}:{i}: joint move without an axis speed set"
+                    joints = tuple(float(x) for x in re.findall(r"A\d (-?\d+\.\d+)", code))
+                    assert len(joints) == 6, f"{name}:{i}"
+                    out["regrips"].append({"after_lin": len(out["lins"]), "joints": joints, "module": name, "krl_line": i,
+                                           "gcode_line": int(m.group(1)), "lift": None, "lower": None})
+                else:
+                    pose = tuple(map(float, _FRAME.search(code).groups()))
+                    if m.group(2) == "lift":
+                        state["regrip_lift"] = pose
+                    else:
+                        assert out["regrips"] and out["regrips"][-1]["after_lin"] == len(out["lins"]), f"{name}:{i}: lower without a joint move"
+                        out["regrips"][-1]["lower"] = pose
+                        out["regrips"][-1]["lift"] = state.pop("regrip_lift", None)
+                        assert out["regrips"][-1]["lift"] is not None, f"{name}:{i}: lower without a lift"
+                state["advance_stopped"] = False
+                continue
             if code.startswith("LIN "):
                 state["advance_stopped"] = False
                 assert state["base"] is not None and state["tool"] is not None and state["vel"] is not None, f"{name}:{i}"
@@ -137,6 +164,18 @@ def assert_matches_program(sim: dict, toolpath, planned, trace: list[dict] | Non
         assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(lin["pose"][:3], want[:3])), (k, lin["pose"], want)
         assert all(abs(((a - b) + 180) % 360 - 180) <= 0.0005 + 1e-9 for a, b in zip(lin["pose"][3:], want[3:])), k
         assert abs(lin["vel"] - p.vel_m_s) <= 5e-7, (k, lin["vel"], p.vel_m_s)
+    # every regrip of the plan, after its move, with the plan's joints and poses
+    want = [(k + 1, p.regrip) for k, p in enumerate(planned.moves) if p.regrip is not None]
+    assert len(sim["regrips"]) == len(want), (len(sim["regrips"]), len(want))
+    for got, (after, g) in zip(sim["regrips"], want):
+        assert got["after_lin"] == after, (got["after_lin"], after)
+        assert not moves[after - 1].deposit, "a regrip after a welding move"
+        assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(got["joints"], g.joints_top)), (got["joints"], g.joints_top)
+        assert (got["lift"] is not None) == (g.lift_mm > 0), after
+        if g.lift_mm > 0:
+            for pose, f in ((got["lift"], g.lifted_from), (got["lower"], g.pose)):
+                assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(pose[:3], (f.x, f.y, f.z))), (after, pose, f)
+                assert all(abs(((a - b) + 180) % 360 - 180) <= 0.0005 + 1e-9 for a, b in zip(pose[3:], (f.a, f.b, f.c))), after
     dwells = [i for i in toolpath.items if type(i).__name__ == "DwellEvent"]
     assert [round(d.seconds, 3) for d in dwells] == [d["seconds"] for d in sim["dwells"]]
     if trace is not None:

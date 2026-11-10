@@ -25,7 +25,7 @@ REFERENCE = {"anchor": Path(r"C:\Users\joeoj\Downloads\LSSU_Anchor.step"),
 
 def one(name: str, path: str, out: str) -> dict:
     sys.path.insert(0, str(ROOT / "src"))
-    from arc3d_krl import poses, robot as rb, slicer
+    from arc3d_krl import slicer
     from arc3d_krl.analysis import analyze
     from arc3d_krl.config import load_config
 
@@ -33,15 +33,6 @@ def one(name: str, path: str, out: str) -> dict:
     try:
         cfg = load_config(ROOT / "config" / "mock_cell.toml")
         proc, dep, lim = cfg.process(), cfg.deposition(), cfg.limits()
-        rounds = []
-        real = rb.check_path
-
-        def counting(tp, plan, c):
-            chk = real(tp, plan, c)
-            rounds.append(sum(1 for i in chk.view["issues"] if i["severity"] == "error"))
-            return chk
-
-        poses.rb.check_path = counting
         p = Path(path)
         t0 = time.perf_counter()
         mesh = slicer.load_model(p.name, p.read_bytes())
@@ -67,7 +58,12 @@ def one(name: str, path: str, out: str) -> dict:
         robot = view.get("robot") or {}
         errs = [i for i in robot.get("issues", []) if i["severity"] == "error"]
         rec["moves"] = len(view.get("moves") or [])
-        rec["rounds"] = rounds
+        opt = robot.get("optimiser") or {}
+        # the planner: chains, regrips between beads, searches run, moves without a posture, and
+        # moves where the check disagrees with the search (must be 0: a fault in Soo)
+        rec["planner"] = {k: opt.get(k) for k in ("chains", "regrips", "searches", "no_pose_moves", "check_disagrees_moves")}
+        rec["warnings"] = dict(Counter(d["code"] for d in view.get("diagnostics", []) if d.get("severity") == "warning"))
+        rec["empty_layers"] = sum(1 for d in res.diagnostics if "0 bead(s)" in d.message)
         rec["errors"] = len(errs)
         rec["error_kinds"] = dict(Counter(i["kind"] for i in errs))
         rec["error_samples"] = [f"L{i['line']} {i['message'][:140]}" for i in errs[:12]]

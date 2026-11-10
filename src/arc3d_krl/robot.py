@@ -37,7 +37,6 @@ through a uniform grid, so a large program stays fast.
 from __future__ import annotations
 
 import math
-import time
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -70,11 +69,12 @@ AS_BUILT_TCP_STEP_MM = 1.0  # point spacing along travel moves
 MAX_GRID_PAIRS = 2_000_000  # point/segment pairs evaluated per batch (memory bound)
 GRID_CELL_PER_REACH = 1.0  # bead grid cell size / (half the bead width + query reach)
 # The as-built check runs in chunks of samples along the path and stops early once the answer
-# is clear (the program already fails) or it runs too long; either way it says so with an error.
+# is clear (the program already fails), and says so with an error. It does not stop on a clock:
+# the same program must give the same result on any computer; a long check shows its progress
+# and can be cancelled.
 AS_BUILT_CHUNK = 256  # samples per chunk
 AS_BUILT_STEP_PER_RADIUS = 10.0  # link point spacing is at most radius / this
 AS_BUILT_MAX_COLLIDING_MOVES = 10
-AS_BUILT_TIME_BUDGET_S = 10.0
 JOINT_FLIP_DEG = 90.0  # a joint moving more than this between samples <= 5 mm apart is a flip
 DEFAULT_REFERENCE = (0.0, -90.0, 90.0, 0.0, 45.0, 0.0)
 _UNWRAP = [0, 1, 3, 5]  # joints whose IK value is an angle modulo 360 (a list: numpy fancy index)
@@ -1337,14 +1337,11 @@ class _Checker:
         dep, top_before, grid_for, bead_text, bead_fields = scene.dep, scene.top_before, scene.grid_for, scene.bead_text, scene.bead_fields
         tcp = self.tcp_work
         segments = scene.link_segments(fk, self.tcp, self.to_work, self.capsules, self.m)
-        started = time.perf_counter()
 
         def stop(hit: np.ndarray) -> str:
             colliding = np.unique(self.move_of[hit]).size
             if colliding >= AS_BUILT_MAX_COLLIDING_MOVES:
                 return f"after collisions on {colliding} moves"
-            if time.perf_counter() - started > AS_BUILT_TIME_BUDGET_S:
-                return f"after {AS_BUILT_TIME_BUDGET_S:g} s"
             return ""
 
         hit, info, hit_bead, hit_text, stopped = scene.link_hits(segments, self.move_of, self.reach, stop)
@@ -1397,8 +1394,6 @@ class _Checker:
             colliding = np.unique(self.move_of[hit | tcp_hit]).size
             if colliding >= AS_BUILT_MAX_COLLIDING_MOVES:
                 stopped = f"after collisions on {colliding} moves"
-            elif time.perf_counter() - started > AS_BUILT_TIME_BUDGET_S:
-                stopped = f"after {AS_BUILT_TIME_BUDGET_S:g} s"
             if stopped:
                 break
         self._issue(
@@ -1424,6 +1419,48 @@ class _Checker:
         if hit.any() or tcp_hit.any():
             self.failed.add("as_built")
 
+    def _check_regrips(self) -> None:
+        """Every regrip of the plan (plan.Regrip), followed again from the plan's own numbers: the
+        lift, the joint move and the way down, each sample against the joint limits, the [cell] and
+        the part as built. The joint move must also end where the plan says it does."""
+        self.regrips: dict[int, dict[str, Any]] = {}
+        todo = [i for i, p in enumerate(self.plan.moves) if p.regrip is not None]
+        if not todo:
+            return
+        scene = RobotScene(self.cfg, self.moves)
+        base_rot, _ = _frame_matrix(self.cfg.frame("base"))
+        last = np.r_[np.flatnonzero(np.diff(self.move_of)), self.move_of.size - 1]
+        for i in todo:
+            g = self.plan.moves[i].regrip
+            k = int(last[i])
+            move = self.moves[i]
+            if not self.reach[k]:
+                continue  # the move before it is already an error
+            r_to = base_rot @ np.array(Frame(0, 0, 0, g.pose.a, g.pose.b, g.pose.c).rotation) @ scene.tool_rot.T
+            out = regrip_motion(scene, i, self.rots[self.per_move[i]], self.q[k], int(self.branch_of[k]), r_to,
+                                np.array(g.joints), g.branch, g.lift_mm)
+            self.regrips[i] = out
+            bad = np.flatnonzero(out["why"] != "")
+            text = None
+            kind = "collision"
+            if float(np.abs(out["q_top_to"] - np.array(g.joints_top)).max()) > 0.01:
+                kind, text = "joint_limit", "the joint move's target is not the posture the plan gives for it"
+            elif bad.size:
+                why = str(out["why"][bad[0]])
+                part = ("lift", "joint move", "lower")[int(out["part"][bad[0]])]
+                text = f"{part}: {why}"
+                if "collision" not in why:
+                    kind = "singularity" if "singularity" in why or "flip" in why else ("unreachable" if "reach" in why else "joint_limit")
+                else:
+                    self.failed.add("as_built" if why.startswith("as-built") else "cell")
+            if text is None:
+                continue
+            self.bad[k] = True
+            message = f"regrip after this move (lift {g.lift_mm:g} mm, joint move, lower) fails: {text}"
+            self.issues.append({"kind": kind, "severity": Severity.ERROR.value, "move": i, "line": move.source.line,
+                                "message": message, "joints": [_r(x, 3) for x in out["q"][bad[0] if bad.size else 0]]})
+            self.diags.append(Diagnostic(Severity.ERROR, "ROBOT_REGRIP", message, move.source))
+
     # --- output ---------------------------------------------------------------------------
     def run(self) -> RobotCheck:
         steps = (self._samples, self._solve, self._check_joints, self._check_tool_geometry)
@@ -1436,6 +1473,7 @@ class _Checker:
         self._check_collisions(fk)
         progress.advance(len(steps) + 1)
         self._check_as_built(fk)
+        self._check_regrips()
         if self.dropped:
             self.diags.append(
                 Diagnostic(Severity.INFO, "ROBOT_ISSUES_TRUNCATED", f"{self.dropped} more robot issue(s) not listed")
@@ -1482,6 +1520,34 @@ class _Checker:
             }
             for k, i in enumerate(sel)
         ]
+        if self.regrips:  # the regrip's own motion, after the samples of its move (for the 3D view)
+            merged = []
+            for sample in samples:
+                merged.append(sample)
+            out_samples = []
+            ends = {i: max(k for k, smp in enumerate(merged) if smp["move"] == i) for i in self.regrips
+                    if any(smp["move"] == i for smp in merged)}
+            after = {k: i for i, k in ends.items()}
+            for k, sample in enumerate(merged):
+                out_samples.append(sample)
+                if k not in after:
+                    continue
+                g = self.regrips[after[k]]
+                step = max(1, len(g["q"]) // 40)  # at most ~40 samples per regrip
+                pick = sorted(set(range(0, len(g["q"]), step)) | {len(g["q"]) - 1})
+                gq = g["q"][pick]
+                gfk = forward(self.m.dims, gq)
+                gtcp = gfk.points[:, 4] + gfk.rotation @ tool_in_internal_flange(self.cfg)[1]
+                gpts = np.concatenate([gfk.points, gtcp[:, None, :]], axis=1) @ rot.T + off
+                for n_, j in enumerate(pick):
+                    out_samples.append({
+                        "move": after[k], "s": 1.0, "joints": [_r(x, 3) for x in gq[n_]],
+                        "points": [[_r(c, 2) for c in pt] for pt in gpts[n_]],
+                        "flange_x": [_r(c, 4) for c in gfk.rotation[n_, :, 0] @ rot.T],
+                        "flange_z": [_r(c, 4) for c in gfk.rotation[n_, :, 2] @ rot.T],
+                        "ok": g["why"][j] == "", "regrip": ("lift", "ptp", "lower")[int(g["part"][j])],
+                    })
+            samples = out_samples
         ok = self.reach
         summary = {
             "min_abs_a5_deg": _r(np.abs(self.q[ok, 4]).min(), 3) if ok.any() else None,

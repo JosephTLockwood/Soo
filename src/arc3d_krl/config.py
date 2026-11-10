@@ -109,6 +109,9 @@ class Speeds:
     weld_max_m_s: float
     travel_m_s: float
     travel_max_m_s: float
+    # % of the axis speeds for the joint move of a regrip (the arm changing posture between beads).
+    # None: not given, and a program that needs a regrip cannot be exported.
+    regrip_axis_percent: float | None = None
 
 
 @dataclass(frozen=True)
@@ -253,7 +256,9 @@ class CellConfig:
 
     def speeds(self) -> Speeds:
         v = self.section("speeds").values
-        return Speeds(*(float(v[k]) for k in ("weld_min_m_s", "weld_max_m_s", "travel_m_s", "travel_max_m_s")))
+        pct = v.get("regrip_axis_percent")
+        return Speeds(*(float(v[k]) for k in ("weld_min_m_s", "weld_max_m_s", "travel_m_s", "travel_max_m_s")),
+                      None if pct is None else float(pct))
 
     def limits(self) -> Limits:
         v = self.section("limits").values
@@ -381,6 +386,7 @@ _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
     ),
     "cell": ("pack_id",),
     "process": ("clearance_mm",),
+    "speeds": ("regrip_axis_percent",),
 }
 
 
@@ -598,6 +604,9 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
         else:
             within(list(axes.values()), 720.0, "axes", "deg")
     if s.name == "speeds":
+        pct = v.get("regrip_axis_percent")
+        if pct is not None and not (_is_num(pct) and 1 <= pct <= 100):
+            bad("regrip_axis_percent must be a number from 1 to 100 (% of the axis speeds)", "CFG_SPEEDS")
         sp = {k: v[k] for k in _REQUIRED_KEYS["speeds"]}
         if not all(_is_num(x) for x in sp.values()):
             bad("all speeds must be finite numbers (m/s)")

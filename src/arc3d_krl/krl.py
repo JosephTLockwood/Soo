@@ -71,6 +71,8 @@ _STATEMENTS = re.compile(
             rf"LIN {_FRAME}",
             rf"WAIT SEC {_N}",
             r"WAIT SEC 0",
+            r"BAS\(#VEL_PTP,\d{1,3}\)",
+            rf"PTP \{{A1 {_N},A2 {_N},A3 {_N},A4 {_N},A5 {_N},A6 {_N}\}}",
             rf"{_NAME}_P\d\d\( \)",
         ]
     )
@@ -196,6 +198,8 @@ class _PathContext:
 
     def __init__(self, toolpath: Toolpath, plan: Plan):
         self.planned: dict[int, PlannedMove] = {id(p.move): p for p in plan.moves}
+        self.regrip_percent: float | None = None  # set by render()
+        self.robot_tag = self.speeds_tag = "MOCK"
         self.first_of_bead: dict[int, int] = {}  # bead -> id(move)
         self.last_of_bead: dict[int, int] = {}
         self.arc_piece: dict[int, tuple[int, int]] = {}  # id(move) -> (k, n) within its G2/G3
@@ -225,6 +229,10 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
     mock_sections = sorted(n for n, s in cfg.sections.items() if s.status is Status.MOCK)
     unknown_sections = sorted(n for n, s in cfg.sections.items() if s.status is Status.UNKNOWN)
     ctx = _PathContext(toolpath, plan)
+    if cfg.section("speeds").usable:
+        ctx.regrip_percent = cfg.speeds().regrip_axis_percent
+        ctx.speeds_tag = cfg.section("speeds").status.value.upper()
+    ctx.robot_tag = cfg.section("robot").status.value.upper()
 
     def header(extra: list[str]) -> list[str]:
         return _header_lines("MOCK / PREVIEW", mock_sections, unknown_sections, toolpath, info, extra)
@@ -406,6 +414,25 @@ def _path(w: _Writer, items: list[Item], ctx: _PathContext) -> None:
             deposit=m.deposit,
             **extra,
         )
+        if p.regrip is not None:
+            _regrip(w, m, p, ctx)
+
+
+def _regrip(w: _Writer, m: Move, p: PlannedMove, ctx: _PathContext) -> None:
+    """The arm changes posture here, between two beads (plan.Regrip): up, a joint move, down. The
+    joint values come from the [robot] model, so they are only as right as that model is."""
+    g = p.regrip
+    assert g is not None and ctx.regrip_percent is not None, "a regrip needs [speeds] regrip_axis_percent"
+    line = m.source.line
+    joints = ",".join(f"A{k + 1} {v:.3f}" for k, v in enumerate(g.joints_top))
+    w.add(f"; L{line} regrip: the arm changes posture between beads (lift {g.lift_mm:g} mm, joint move, lower).")
+    w.add(f";   Joint values from the {ctx.robot_tag} [robot] model: check A1..A6 against the simulator before running.")
+    if g.lift_mm > 0:
+        w.traced(f"LIN {frame_aggregate(g.lifted_from)} ; L{line} regrip lift", line, "REGRIP_LIFT")
+    w.add(f"BAS(#VEL_PTP,{ctx.regrip_percent:.0f}) ; % of the axis speeds <- [speeds] regrip_axis_percent ({ctx.speeds_tag})")
+    w.traced(f"PTP {{{joints}}} ; L{line} regrip joint move", line, "REGRIP_PTP")
+    if g.lift_mm > 0:
+        w.traced(f"LIN {frame_aggregate(g.pose)} ; L{line} regrip lower", line, "REGRIP_LOWER")
 
 
 def _end(w: _Writer, with_flag: bool) -> None:

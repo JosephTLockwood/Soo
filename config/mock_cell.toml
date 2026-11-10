@@ -87,6 +87,7 @@ weld_min_m_s = 0.002     # 120 mm/min
 weld_max_m_s = 0.020     # 1200 mm/min
 travel_m_s = 0.050       # used for G0 rapids
 travel_max_m_s = 0.250   # upper limit for G1 non-weld moves
+regrip_axis_percent = 10 # example: joint moves between beads (the arm changing posture) run at this % of the axis speeds
 
 [limits]
 status = "mock"

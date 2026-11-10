@@ -21,7 +21,7 @@ from .frames import AXIS_VECTORS, Vec3, matvec
 from .gcode import split_lines
 from .krl import KrlOutput, default_name, emit_mock
 from .plan import Plan, check_mock_config, plan
-from .poses import optimise_and_check
+from .planner import plan_and_check as optimise_and_check
 from .robot import RobotCheck, check_labels, not_checked
 from .toolpath import DepositEvent, DwellEvent, Move, Toolpath, build_toolpath_for
 

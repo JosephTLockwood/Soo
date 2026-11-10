@@ -235,23 +235,7 @@ def test_a_failed_edit_lets_the_robot_planning_run_again(monkeypatch):
     assert done["analysis"] == "done" and done["ok"]
 
 
-def test_the_robot_planning_reports_its_repair_rounds(monkeypatch):
-    """Phases restart in every repair round; the round (of at most poses.REPAIR_ROUNDS) says how far
-    the planning is overall."""
-    from arc3d_krl import poses
-
-    seen = []
-    real = progress.set_round
-    monkeypatch.setattr(progress, "set_round", lambda k, n: (seen.append((k, n)), real(k, n)))
-    from conftest import ROOT
-
-    client = TestClient(create_app(Session(settings_path=None), TOKEN))
-    ramp = (ROOT / "examples" / "parts" / "ramp_45.stl").read_bytes()  # tilted: the turn is free
-    r = client.post("/api/model/import?name=r.stl&mode=replace", content=ramp,
-                    headers={**H, "content-type": "application/octet-stream"})
-    assert r.status_code == 200
-    assert seen and seen[0] == (1, poses.REPAIR_ROUNDS)
-    assert [k for k, _ in seen] == list(range(1, len(seen) + 1))
+def test_a_new_phase_keeps_the_round():
     with progress.job():
         progress.set_round(2, 16)
         progress.phase("check", "Robot check", 6)  # a new phase keeps the round

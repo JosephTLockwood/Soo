@@ -177,7 +177,7 @@ TOOL_FRAME = "frame = { x = 107.0, y = 0.0, z = 306.6, a = 0.0, b = -45.0, c = 0
     ],
     ids=["huge_bead", "rotated_tool"],
 )
-def test_pathological_as_built_cases_stop_within_the_budget(replacements):
+def test_pathological_as_built_cases_stop_once_the_program_fails(replacements):
     import time
 
     cfg = _variant(*replacements)
@@ -185,16 +185,16 @@ def test_pathological_as_built_cases_stop_within_the_budget(replacements):
     v = analyze(_raster(20, 60), cfg, None, "raster.gcode")
     elapsed = time.perf_counter() - t
     assert not v["ok"] and "ROBOT_COLLISION" in _codes(v)
-    # the budget plus one chunk and the rest of the analysis, with room for a loaded machine
-    assert elapsed < robot_mod.AS_BUILT_TIME_BUDGET_S + 15, f"{elapsed:.1f} s"
+    # the check stops after collisions on AS_BUILT_MAX_COLLIDING_MOVES moves (no clock: the same
+    # result on any computer); room for a loaded machine
+    assert elapsed < 25, f"{elapsed:.1f} s"
 
 
-def test_budget_stop_is_an_error_naming_the_cause(monkeypatch):
-    monkeypatch.setattr(robot_mod, "AS_BUILT_TIME_BUDGET_S", 0.0)
+def test_an_early_stop_is_an_error_naming_the_cause():
     cfg = _variant((TOOL_FRAME, TOOL_FRAME.replace("a = 0.0, b = -45.0, c = 0.0", "a = 90.0, b = 45.0, c = 30.0")))
-    v = analyze(_raster(4, 20), cfg, None, "raster.gcode")
+    v = analyze(_raster(20, 60), cfg, None, "raster.gcode")
     (d,) = [d for d in v["diagnostics"] if d["code"] == "ROBOT_AS_BUILT_INCOMPLETE"]
-    assert d["severity"] == "error" and "stopped" in d["message"] and "not checked" in d["message"]
+    assert d["severity"] == "error" and "stopped after collisions on" in d["message"] and "not checked" in d["message"]
     assert v["checks"]["as_built_collisions"].startswith("FAILED")
 
 
@@ -474,7 +474,7 @@ import math  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from arc3d_krl.plan import plan as plan_fn  # noqa: E402
-from arc3d_krl.poses import optimise_and_check  # noqa: E402
+from arc3d_krl.planner import plan_and_check as optimise_and_check  # noqa: E402
 from arc3d_krl.toolpath import build_toolpath_for  # noqa: E402
 
 import krl_check  # noqa: E402

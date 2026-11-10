@@ -6,7 +6,7 @@ import os
 import pytest
 
 import krl_check
-from arc3d_krl import poses, slicer
+from arc3d_krl import planner, slicer
 from arc3d_krl.analysis import analyze
 from arc3d_krl.config import load_config, parse_config
 from arc3d_krl.export import convert_text
@@ -26,7 +26,7 @@ def cfg():
 
 def optimised(text, cfg):
     tp = build_toolpath_for(text, cfg)
-    pl, _ = poses.optimise_and_check(tp, plan(tp, cfg), cfg)
+    pl, _ = planner.plan_and_check(tp, plan(tp, cfg), cfg)
     return tp, pl
 
 
