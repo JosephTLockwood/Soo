@@ -22,7 +22,7 @@
  "warnings": {
   "GC_SHORT_BEAD": 2
  },
- "empty_layers": 1,
+ "empty_layers": 0,
  "errors": 0,
  "error_kinds": {},
  "error_samples": [],

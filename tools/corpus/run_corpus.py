@@ -63,7 +63,8 @@ def one(name: str, path: str, out: str) -> dict:
         # moves where the check disagrees with the search (must be 0: a fault in Soo)
         rec["planner"] = {k: opt.get(k) for k in ("chains", "regrips", "searches", "no_pose_moves", "check_disagrees_moves")}
         rec["warnings"] = dict(Counter(d["code"] for d in view.get("diagnostics", []) if d.get("severity") == "warning"))
-        rec["empty_layers"] = sum(1 for d in res.diagnostics if "0 bead(s)" in d.message)
+        # layer headers in the G-code: "; layer 3 of 40, Z 6 mm, 0 bead(s)"
+        rec["empty_layers"] = sum(1 for l in res.text.splitlines() if l.startswith("; layer ") and l.endswith(", 0 bead(s)"))
         rec["errors"] = len(errs)
         rec["error_kinds"] = dict(Counter(i["kind"] for i in errs))
         rec["error_samples"] = [f"L{i['line']} {i['message'][:140]}" for i in errs[:12]]
