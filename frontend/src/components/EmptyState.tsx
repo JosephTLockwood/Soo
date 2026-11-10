@@ -1,8 +1,7 @@
 import { FileUp } from "lucide-react";
 import { Fragment, useEffect, useState } from "react";
 import { APP_NAME, APP_TAGLINE, PROJECT_NAME } from "@/brand";
-import { samplePartGcode, sampleErrorGcode } from "@/mock/fixtures";
-import { listExamples, loadExample, loadProgramText, openProgram, useApp } from "@/store/app";
+import { listExamples, loadExample, openProgram, useApp } from "@/store/app";
 import { useMarkers } from "@/components/panels/GcodePanel";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -32,13 +31,11 @@ export function StartView() {
 export function EmptyState({ floating = false }: { floating?: boolean }) {
   const markers = useMarkers();
   const busy = useApp((s) => s.busy);
-  const mock = useApp((s) => s.mock);
-  // The back end ships example programs that match its config; mock mode uses built-in fixtures.
+  // The back end ships example programs that match its config.
   const [examples, setExamples] = useState<{ name: string; title: string }[]>([]);
   useEffect(() => {
-    if (mock) return;
     void listExamples().then(setExamples);
-  }, [mock]);
+  }, []);
   return (
     <div
       className={
@@ -77,26 +74,14 @@ export function EmptyState({ floating = false }: { floating?: boolean }) {
 
         <div className="mt-4 flex flex-wrap items-center justify-center gap-1 text-xs text-muted">
           <span className="mr-1">Examples:</span>
-          {mock ? (
-            <>
-              <Button size="sm" variant="ghost" onClick={() => void loadProgramText("sample_wall.gcode", samplePartGcode())}>
-                Wall, 16 layers
+          {examples.map((ex, i) => (
+            <Fragment key={ex.name}>
+              {i > 0 && <span className="text-faint">·</span>}
+              <Button size="sm" variant="ghost" onClick={() => void loadExample(ex.name)}>
+                {ex.title}
               </Button>
-              <span className="text-faint">·</span>
-              <Button size="sm" variant="ghost" onClick={() => void loadProgramText("sample_with_errors.gcode", sampleErrorGcode())}>
-                File with errors
-              </Button>
-            </>
-          ) : (
-            examples.map((ex, i) => (
-              <Fragment key={ex.name}>
-                {i > 0 && <span className="text-faint">·</span>}
-                <Button size="sm" variant="ghost" onClick={() => void loadExample(ex.name)}>
-                  {ex.title}
-                </Button>
-              </Fragment>
-            ))
-          )}
+            </Fragment>
+          ))}
         </div>
 
         <p className="mt-8 max-w-[420px] text-xs leading-relaxed text-faint">

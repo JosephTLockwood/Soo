@@ -220,7 +220,6 @@ function RobotGroup({ program, config, open, onToggle }: { program: ProgramView 
 export function ConfigSidebar() {
   const config = useApp((s) => s.session?.config);
   const plate = useApp((s) => s.session?.plate ?? null);
-  const mock = useApp((s) => s.mock);
   const program = useProgram();
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [groups, toggleGroup] = useGroups();
@@ -282,7 +281,6 @@ export function ConfigSidebar() {
         <SettingsCard config={config} open={open.has("__settings")} onToggle={() => toggle("__settings")} />
         <p className="px-4 py-3 text-xs leading-relaxed text-faint">
           Never invent machine values. Unknown values stay unknown; mock values are examples for preview output only.
-          {mock && " Demo data: no back end is connected and nothing is written to disk."}
         </p>
       </div>
     </aside>

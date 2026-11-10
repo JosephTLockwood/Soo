@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, createApi, createHttpTransport, isMockMode, parseErrorBody, readToken, TOKEN_HEADER } from "./client";
+import { ApiError, createApi, createHttpTransport, parseErrorBody, readToken, TOKEN_HEADER } from "./client";
 
 describe("readToken", () => {
   it("reads ?t= from the URL", () => {
@@ -13,19 +13,6 @@ describe("readToken", () => {
   });
   it("decodes URL-encoded tokens", () => {
     expect(readToken("?t=a%2Bb%3D")).toBe("a+b=");
-  });
-});
-
-describe("isMockMode", () => {
-  it("query wins over the build flag", () => {
-    expect(isMockMode("?mock=1", undefined)).toBe(true);
-    expect(isMockMode("?mock", undefined)).toBe(true);
-    expect(isMockMode("?mock=0", "1")).toBe(false);
-  });
-  it("uses VITE_MOCK otherwise", () => {
-    expect(isMockMode("", "1")).toBe(true);
-    expect(isMockMode("", undefined)).toBe(false);
-    expect(isMockMode("?t=x", "0")).toBe(false);
   });
 });
 

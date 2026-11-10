@@ -28,13 +28,6 @@ export function readToken(search: string): string {
   return t && t.trim() ? t.trim() : DEV_TOKEN;
 }
 
-/** Mock mode: build-time VITE_MOCK=1, or `?mock=1` (any value except "0"). */
-export function isMockMode(search: string, envFlag: string | undefined): boolean {
-  const q = new URLSearchParams(search).get("mock");
-  if (q !== null) return q !== "0";
-  return envFlag === "1" || envFlag === "true";
-}
-
 /** Every HTTP error from the back end, with the contract's optional payloads pulled out. */
 export class ApiError extends Error {
   readonly status: number;

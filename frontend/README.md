@@ -21,16 +21,13 @@ npm install
 #   .venv\Scripts\python -m arc3d_krl.app --dev        # serves 127.0.0.1:8765, token "dev"
 npm run dev                  # http://127.0.0.1:5173  (proxies /api → 8765)
 
-# Dev without a back end, using built-in fixture data:
-npm run dev:mock             # or open http://127.0.0.1:5173/?mock=1
-
 npm run build                # tsc --noEmit + vite build → frontend/dist (served by the back end at "/")
 npm run typecheck
 npm test                     # vitest
-npm run screenshots          # after a build: serves dist in mock mode, writes screenshots/*.png
+npm run screenshots          # after a build, with the back end running: writes screenshots/*.png
 ```
 
-`npm run screenshots -- --real --out screenshots/final` shoots light + dark against the
+`npm run screenshots -- --out screenshots/final` shoots light + dark against the
 running back end on 8765 (token `dev`): it opens the examples, moves `[base]` out of reach for
 the robot-failure shot, and reopens `config/mock_cell.toml` afterwards.
 `npm run screenshots` takes `--out <dir>`, `--only <name>`, `--theme <name>` and
@@ -80,10 +77,6 @@ status and warnings use a separate caution orange and always carry an icon and a
 - **Status:** title block "Robot check" row and the Problems stage track ("Robot · nominal
   model" / "not checked" with the reason). Wording is always MOCK / NOT VERIFIED, never safe.
 
-`src/mock/robot.ts` is a simple geometric 6-axis solver (CAD dims d1 425, a1 170, a2 810,
-a3 210, d4 837, d6 80 mm; home flange at 1087, 0, 1445) with a crude torch-vs-deposited-bead
-check, used only in mock mode.
-
 Config editors: `[robot]` (dims, joint limit pairs, optional speed/home lists, wrist
 thresholds), `[cell]` (named boxes) and `[process]` (bead width/height, clearance) have their
 own editors; any section the UI does not
@@ -94,20 +87,14 @@ know gets a plain key/value editor (`src/components/config/editors.tsx`).
 | param | effect |
 |---|---|
 | `t=<token>` | session token sent as `X-Arc3d-Token` (the desktop shell sets it; default `dev`) |
-| `mock=1` | use the in-browser mock back end (same as building with `VITE_MOCK=1`); `mock=0` forces the real one |
-| `fixture=part \| errors \| robot \| big` | mock only: preload the multi-layer arc part (robot checked, no issues), the file with errors (robot not checked), the robot reach demo (robot-stage errors), or a ~100k-move program |
-| `desktop=1` | mock only: pretend to be the desktop shell (native dialogs return paths instead of 501) |
 | `theme=light \| dark \| system` | start in that appearance (overrides the stored choice) |
 
-## Mock mode
+## No mock back end
 
-`src/mock/` is a stand-in for the back end, for UI work and screenshots. `fixtures.ts`
-holds a hand-written `ConfigView` (unknown, mock and verified sections) and G-code
-generators; `sim.ts` is a small G-code interpreter (G0–G3, markers, strict errors,
-layers, plan checks, KRL in the converter's format with a trace); `backend.ts` answers
-every endpoint with the contract's status codes (422 validation, 409 production
-blocked, 501 dialogs). Dropping any G-code file works in mock mode too. The mock is
-never used for real exports and is code-split out of the main chunk.
+The front end always talks to the real back end (`python -m arc3d_krl.app --dev`). Until
+2026-11-10 `src/mock/` held a second G-code interpreter, planner, KRL writer and kinematics in
+TypeScript for UI work without Python; it had drifted from the real one (packs and model import
+answered 501) and was removed.
 
 ## Structure
 
@@ -125,7 +112,6 @@ src/
     panels/     Problems, G-code, KRL preview, Checks & report; virtualised CodeView
     config/     sidebar, section cards, editors (schema / boxes / key-value), verify dialog
     ui/         button, dialog, tooltip, inputs, segmented, select, badges (shadcn style)
-  mock/         fixtures, simulator, mock back end
 scripts/screenshots.mjs
 screenshots/   reference screenshots (1440×900); final/ = light + dark; options/ = the earlier design options (history)
 ```

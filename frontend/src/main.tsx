@@ -9,7 +9,7 @@ import "./index.css";
 
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { createApi, createHttpTransport, isMockMode, readToken } from "@/api/client";
+import { createApi, createHttpTransport, readToken } from "@/api/client";
 import { App } from "./App";
 import { boot, useApp, watchSystemTheme } from "./store/app";
 import { applyTheme } from "./theme";
@@ -17,8 +17,6 @@ import { APP_NAME } from "./brand";
 
 async function start() {
   const search = window.location.search;
-  const params = new URLSearchParams(search);
-  const mock = isMockMode(search, import.meta.env.VITE_MOCK);
   applyTheme(useApp.getState().theme);
   watchSystemTheme();
   document.title = APP_NAME;
@@ -29,13 +27,7 @@ async function start() {
     </StrictMode>,
   );
 
-  if (mock) {
-    const { createMockTransport } = await import("./mock/backend");
-    const transport = createMockTransport({ desktop: params.has("desktop"), fixture: params.get("fixture") });
-    await boot(createApi(transport), true);
-  } else {
-    await boot(createApi(createHttpTransport(readToken(search))), false);
-  }
+  await boot(createApi(createHttpTransport(readToken(search))));
 }
 
 void start();

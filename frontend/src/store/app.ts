@@ -66,7 +66,6 @@ interface Selection {
 
 interface AppState {
   api: Api | null;
-  mock: boolean;
   desktop: boolean;
   version: string;
   boot: "loading" | "ready" | "offline" | "unauthorized";
@@ -121,7 +120,6 @@ const startMode = readThemeMode();
 
 export const useApp = create<AppState>(() => ({
   api: null,
-  mock: false,
   desktop: false,
   version: "",
   boot: "loading",
@@ -266,8 +264,8 @@ async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
   }
 }
 
-export async function boot(a: Api, mock: boolean) {
-  set({ api: a, mock, boot: "loading", bootError: null });
+export async function boot(a: Api) {
+  set({ api: a, boot: "loading", bootError: null });
   try {
     const h = await a.health();
     set({ desktop: !!h.desktop, version: h.version });
