@@ -1,4 +1,4 @@
-import { ArrowUpRight, CheckCircle2, OctagonX } from "lucide-react";
+import { ArrowUpRight, CheckCircle2, Loader2, OctagonX } from "lucide-react";
 import type { Diagnostic, ProgramView, Severity, Stage } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { groupDiagnostics } from "@/lib/diagnostics";
@@ -7,6 +7,7 @@ import { setPlaybackIndex, setPlaying } from "@/store/playback";
 import { CountPill, SeverityIcon } from "@/components/ui/badges";
 import { Tooltip } from "@/components/ui/tooltip";
 import { PanelEmpty } from "./PanelEmpty";
+import { isPlanning, PlanningNote } from "@/components/PlanningProgress";
 
 const ORDER: Severity[] = ["error", "warning", "info"];
 const TITLE: Record<Severity, string> = { error: "Errors", warning: "Warnings", info: "Info" };
@@ -20,6 +21,7 @@ function StageTrack({ program }: { program: ProgramView }) {
       {STAGES.map((s, i) => {
         let state = failedAt < 0 || i < failedAt ? "ok" : i === failedAt ? "fail" : "skip";
         const robotUnchecked = s === "robot" && program.robot?.status !== "checked";
+        if (s === "robot" && isPlanning(program)) state = "busy";
         if (robotUnchecked && state === "ok") state = "skip";
         const errs = program.diagnostics.filter((d) => (d.stage ?? "gcode") === s && d.severity === "error").length;
         return (
@@ -31,12 +33,20 @@ function StageTrack({ program }: { program: ProgramView }) {
                 state === "ok" && "border-line-strong text-muted",
                 state === "fail" && "border-bad/50 bg-bad/10 text-bad",
                 state === "skip" && "border-dashed border-line text-faint",
+                state === "busy" && "border-accent/50 text-fg",
               )}
             >
-              {state === "ok" ? <CheckCircle2 className="size-3.5 text-good" /> : state === "fail" ? <OctagonX className="size-3.5" /> : null}
+              {state === "ok" ? (
+                <CheckCircle2 className="size-3.5 text-good" />
+              ) : state === "fail" ? (
+                <OctagonX className="size-3.5" />
+              ) : state === "busy" ? (
+                <Loader2 className="size-3.5 animate-spin text-accent" />
+              ) : null}
               {STAGE_LABEL[s]}
               {state === "fail" && errs > 0 && <span className="tnum">· {errs}</span>}
               {state === "skip" && <span className="text-2xs">{robotUnchecked ? "not checked" : "not run"}</span>}
+              {state === "busy" && <span className="text-2xs text-muted">planning</span>}
               {s === "robot" && state === "ok" && program.robot?.model?.status !== "verified" && (
                 <span className="text-2xs text-warn">nominal model</span>
               )}
@@ -125,7 +135,9 @@ export function ProblemsPanel({ program }: { program: ProgramView }) {
       <div className="flex shrink-0 items-center gap-4 border-b border-line px-4 py-2">
         <StageTrack program={program} />
         <div className="ml-auto text-sm">
-          {program.ok ? (
+          {isPlanning(program) ? (
+            <PlanningNote what="export opens when it is done" />
+          ) : program.ok ? (
             <span className="text-muted">All stages passed · output is still unverified (see Checks)</span>
           ) : (
             <span className="font-medium text-bad">Export is blocked until the errors are fixed</span>

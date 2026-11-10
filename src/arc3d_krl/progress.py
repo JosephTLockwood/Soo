@@ -49,7 +49,7 @@ def job() -> Iterator[None]:
     if _current.get() is not None:
         yield
         return
-    j = {"started": time.monotonic(), "phase": None, "label": "", "done": 0, "total": 0}
+    j = {"started": time.monotonic(), "phase": None, "label": "", "done": 0, "total": 0, "round": None, "rounds": None}
     with _lock:
         _jobs.append(j)
     token = _current.set(j)
@@ -88,6 +88,17 @@ def phase(name: str, label: str, total: int = 0) -> None:
             j.update(phase=name, label=label, done=0, total=max(0, int(total)))
 
 
+def set_round(k: int, at_most: int) -> None:
+    """The robot planning's repair round k of at most `at_most` (it stops at the first round the
+    robot check passes, so most programs need fewer): phases restart in every round, the round
+    count says how far the planning is overall."""
+    checkpoint()
+    j = _current.get()
+    if j is not None:
+        with _lock:
+            j.update(round=int(k), rounds=int(at_most))
+
+
 def advance(done: int) -> None:
     checkpoint()
     j = _current.get()
@@ -104,4 +115,5 @@ def snapshot() -> dict[str, Any]:
     total = j["total"]
     return {"active": True, "phase": j["phase"], "label": j["label"], "done": j["done"], "total": total,
             "fraction": min(1.0, j["done"] / total) if total else None,
+            "round": j["round"], "rounds": j["rounds"],
             "elapsed_s": round(time.monotonic() - j["started"], 1)}

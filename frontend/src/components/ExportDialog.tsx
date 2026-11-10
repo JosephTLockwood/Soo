@@ -1,4 +1,5 @@
 import { CheckCircle2, Download, ExternalLink, FileText, FlaskConical, FolderOpen, Lock, OctagonX, ShieldAlert } from "lucide-react";
+import { isPlanning, PlanningNote } from "@/components/PlanningProgress";
 import { useEffect, useState } from "react";
 import { ApiError } from "@/api/client";
 import type { Diagnostic, ExportMode, ExportResult } from "@/api/types";
@@ -50,9 +51,10 @@ export function ExportDialog() {
   if (!program || !config) return null;
   const nameErr = validateKrlName(name);
   const errors = program.diagnostics.filter((d) => d.severity === "error").length;
-  const blockedByErrors = !program.ok;
+  const planning = isPlanning(program);
+  const blockedByErrors = !program.ok && !planning;
   const blockers = program.production_blockers;
-  const canExport = !blockedByErrors && !nameErr && outDir.trim().length > 0 && !busy;
+  const canExport = !planning && !blockedByErrors && !nameErr && outDir.trim().length > 0 && !busy;
 
   const browse = async () => {
     try {
@@ -164,6 +166,11 @@ export function ExportDialog() {
           </div>
         ) : (
           <div className="space-y-4">
+            {planning && (
+              <div className="rounded-md border border-line bg-raised px-3 py-2.5 text-sm">
+                <PlanningNote what="export opens when the robot planning is done" />
+              </div>
+            )}
             {blockedByErrors && (
               <div className="flex items-start gap-2.5 rounded-md border border-bad/40 bg-bad/10 px-3 py-2.5">
                 <OctagonX className="mt-0.5 size-4 shrink-0 text-bad" />

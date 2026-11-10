@@ -1,4 +1,5 @@
-import { Check, Copy, FileCode2, Link2 } from "lucide-react";
+import { Check, Copy, FileCode2, Link2, Loader2 } from "lucide-react";
+import { isPlanning, PlanningNote } from "@/components/PlanningProgress";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ProgramView } from "@/api/types";
 import { cn } from "@/lib/cn";
@@ -69,6 +70,14 @@ export function KrlPanel({ program }: { program: ProgramView }) {
     }
   }, [sel.seq, sel.line, moduleName, file]);
 
+  if (isPlanning(program))
+    return (
+      <PanelEmpty
+        icon={<Loader2 className="animate-spin text-accent" />}
+        title="KRL is written once the robot is planned"
+        body={<PlanningNote what="the torch's turn per move goes into every LIN, so the KRL waits for it" />}
+      />
+    );
   if (!krl || !mod)
     return (
       <PanelEmpty

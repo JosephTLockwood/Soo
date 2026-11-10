@@ -256,6 +256,9 @@ export interface Progress {
   total?: number;
   /** done / total, or null when the phase has no count */
   fraction?: number | null;
+  /** the robot planning's repair round, of at most `rounds` (it stops at the first clean one); null outside it */
+  round?: number | null;
+  rounds?: number | null;
   elapsed_s?: number;
 }
 

@@ -250,3 +250,19 @@
     animation: none;
   }
 }
+
+/* Robot planning progress bar (components/PlanningProgress.tsx): a step with no count */
+@keyframes planning-slide {
+  from {
+    left: -33%;
+  }
+  to {
+    left: 100%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [class*="planning-slide"] {
+    animation: none;
+    left: 33%;
+  }
+}

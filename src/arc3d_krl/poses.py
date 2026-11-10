@@ -145,7 +145,7 @@ class _Optimiser:
             for c in cfg.torch_capsules() or ()
         ) or None
         self.ref = rb.reference_joints(self.m)
-        self.passes = 0  # searches run, for the progress display
+        self.passes = 0  # searches run in this repair round, for the progress display
         self.keys: np.ndarray | None = None  # key moves of a long program (_keys)
         self.opened: np.ndarray | None = None  # per move: the window is open, every turn (_open)
         self.open_reach: dict[int, int] = {}  # key interval -> key intervals opened either side of it
@@ -352,7 +352,7 @@ class _Optimiser:
         bounds = np.searchsorted(self.s_move, np.arange(n_moves + 1))
         full = [np.arange(bounds[i], bounds[i + 1]) for i in range(n_moves)]
         self.passes += 1
-        suffix = f" · pass {self.passes}" if self.passes > 1 else ""
+        suffix = f" · search {self.passes} of this round" if self.passes > 1 else ""
         allowed = full
         if self.keys is not None:
             progress.phase("poses", "Choosing torch poses: key moves" + suffix, len(self.keys))
@@ -709,6 +709,8 @@ class _Optimiser:
         best = None
         rounds = 0
         for rounds in range(1, REPAIR_ROUNDS + 1):
+            progress.set_round(rounds, REPAIR_ROUNDS)
+            self.passes = 0
             path = self._search_built()
             plan = self._plan_for(path)
             check = rb.check_path(self.tp, plan, self.cfg)

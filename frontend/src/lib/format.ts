@@ -49,3 +49,9 @@ export function baseName(path: string | null | undefined): string {
 export function configLabel(path: string | null | undefined): string {
   return path ? baseName(path) : "Mock example (built-in)";
 }
+
+/** Seconds as m:ss (the progress pill and the planning bar). */
+export function formatElapsed(s: number | undefined): string {
+  const t = Math.max(0, Math.floor(s ?? 0));
+  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+}

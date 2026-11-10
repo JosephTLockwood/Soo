@@ -1,5 +1,6 @@
 import { Canvas } from "@react-three/fiber";
 import { MoveDiagonal, OctagonX } from "lucide-react";
+import { isPlanning, PlanningBanner } from "@/components/PlanningProgress";
 import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import type { ProgramView, RobotPreview } from "@/api/types";
 import { cn } from "@/lib/cn";
@@ -236,6 +237,7 @@ function HoverTip({ program, width, height }: { program: ProgramView; width: num
 const STAGE_NAME: Record<string, string> = { config: "config", gcode: "G-code", plan: "plan", robot: "robot" };
 
 function FailBanner({ program }: { program: ProgramView }) {
+  if (isPlanning(program)) return <PlanningBanner />;
   if (program.ok) return null;
   const errors = program.diagnostics.filter((d) => d.severity === "error").length;
   const stage = program.stage_failed ?? "conversion";

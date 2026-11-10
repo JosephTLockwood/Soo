@@ -148,7 +148,7 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 |---|---|---|---|
 | GET | /api/health | – | `{app:"arc3d-krl", version, desktop: boolean}` |
 | GET | /api/session | – | `SessionView` |
-| GET | /api/progress | – | `{active:false}` when idle, else `{active:true, phase, label, done, total, fraction, elapsed_s}`; answers while a job runs (see below) |
+| GET | /api/progress | – | `{active:false}` when idle, else `{active:true, phase, label, done, total, fraction, round, rounds, elapsed_s}`; answers while a job runs (see below) |
 | POST | /api/config/open | `{path}` | `SessionView` |
 | PUT | /api/config/sections/{name} | `{status, values, note, verified_by, verified_on}` | `SessionView` |
 | PUT | /api/config/settings | `{gcode?: {...}, krl?: {...}}` | `SessionView` |
@@ -194,7 +194,11 @@ poll it (every 400 ms) while its own request is still running. `phase` is one of
 model file; no count), `slice` (layers), `plan` (reading the program back, planning, KRL
 preview), `poses` (preparing, then one search pass per repair round: `label` says which pass)
 and `check` (the robot check's steps). `fraction` is `done / total` within the phase, or null
-when the phase has no count; `elapsed_s` is since the job started. The UI shows the Soo Locks
+when the phase has no count; `elapsed_s` is since the job started. The robot planning searches and
+checks in repair rounds until one passes, at most `rounds` (16) of them: `round` is the current one
+(null before the first and outside the planning). The phases restart in every round, so `fraction`
+is per phase; how far the planning is overall is the round count (the number of rounds needed is
+not known in advance: Benchy 1, the upright vase 6). The UI shows the Soo Locks
 loader while a part is read and sliced, then this in the top bar's progress pill.
 
 Jobs can overlap (below). Each request reports to its own job and `GET /api/progress` shows the

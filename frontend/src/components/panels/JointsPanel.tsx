@@ -1,4 +1,5 @@
-import { Activity } from "lucide-react";
+import { Activity, Loader2 } from "lucide-react";
+import { isPlanning, PlanningNote } from "@/components/PlanningProgress";
 import { useMemo } from "react";
 import type { ProgramView } from "@/api/types";
 import { cn } from "@/lib/cn";
@@ -73,6 +74,14 @@ export function JointsPanel({ program }: { program: ProgramView }) {
   const robot = program.robot;
   const series = useMemo(() => jointSeries(robot), [robot]);
   const index = usePlayback((s) => s.index);
+  if (isPlanning(program))
+    return (
+      <PanelEmpty
+        icon={<Loader2 className="animate-spin text-accent" />}
+        title="Joint readout after the robot planning"
+        body={<PlanningNote what="the joints are known once every move has its pose" />}
+      />
+    );
   if (!robot || !series || !robot.model) {
     return (
       <PanelEmpty

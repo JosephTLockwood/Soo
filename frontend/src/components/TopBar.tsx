@@ -1,6 +1,6 @@
 import { Download, FileCode2, FileUp, FlaskConical, Monitor, Moon, Settings2, Sun } from "lucide-react";
 import { APP_ICON_URL, APP_NAME, APP_TAGLINE, PROJECT_NAME } from "@/brand";
-import { configLabel } from "@/lib/format";
+import { configLabel, formatElapsed } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import type { ThemeMode } from "@/theme";
 import { openProgram, setExportOpen, setThemeMode, useApp } from "@/store/app";
@@ -31,11 +31,6 @@ export function OutputClassPill() {
       </div>
     </Tooltip>
   );
-}
-
-function elapsed(s: number | undefined): string {
-  const t = Math.max(0, Math.floor(s ?? 0));
-  return `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
 }
 
 /** A ring that fills with the fraction done, or spins when the phase has no count. */
@@ -70,7 +65,7 @@ export function ProgressPill() {
   const busy = useApp((s) => s.busy);
   const p = useApp((s) => s.progress);
   if (!busy) return null;
-  const label = p?.label || busy.replace(/…$/, "");
+  const label = (p?.round && p.rounds ? `Round ${p.round}/${p.rounds} · ` : "") + (p?.label || busy.replace(/…$/, ""));
   const fraction = p?.fraction ?? null;
   const counted = fraction != null && p?.total ? `${(p.done ?? 0).toLocaleString()} of ${p.total.toLocaleString()}` : null;
   return (
@@ -92,7 +87,7 @@ export function ProgressPill() {
         <ProgressRing fraction={fraction} />
         <span className="truncate text-fg">{label}</span>
         {fraction != null && <span className="font-mono tabular-nums text-fg">{Math.floor(fraction * 100)}%</span>}
-        {p?.elapsed_s != null && <span className="font-mono tabular-nums text-muted">· {elapsed(p.elapsed_s)}</span>}
+        {p?.elapsed_s != null && <span className="font-mono tabular-nums text-muted">· {formatElapsed(p.elapsed_s)}</span>}
       </div>
     </Tooltip>
   );
