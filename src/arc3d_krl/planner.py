@@ -358,7 +358,7 @@ class _Planner:
             and how far below / above the start each joint goes on the way."""
             mv = cols[k]
             ra, rb_ = c_rot[ca], c_rot[cb]
-            n = rb.lin_sample_count(self.lengths[mv], rb.rotation_angle_deg(ra, rb_))
+            n = rb.lin_sample_count(self.lengths[mv], rb.rotation_angle_deg(ra, rb_), sc.ori_step_deg)
             e, _, r, fl = sc.lin_points(sc.starts_work[mv], sc.ends_work[mv], ra, rb_, n)
             qs, rch = sc.follow(e, r, fl, q[ca], branch)
             first = np.cumsum(n) - n
@@ -423,7 +423,7 @@ class _Planner:
                     (np.einsum("pij,cij->pc", c_rot[c_lo[k - 1]:c_lo[k - 1] + sizes[k - 1]], c_rot[c_lo[k]:c_lo[k] + sizes[k]]) - 1.0) / 2.0,
                     -1.0, 1.0)))
                 turn = turn_c[ca - c_lo[k - 1]][:, cb - c_lo[k]]
-                samples = np.maximum(1, np.maximum(math.ceil(self.lengths[mv] / rb.SAMPLE_MM - 1e-9), np.ceil(turn / rb.ORI_SAMPLE_DEG - 1e-9)))
+                samples = rb.lin_sample_count(self.lengths[mv], turn, sc.ori_step_deg)
                 e_hard = (big > 180.0) | (big / samples > rb.JOINT_FLIP_DEG) | (turn > MAX_LIN_TURN_DEG)
                 if k in tables:
                     fine, delta, below, above = tables[k]

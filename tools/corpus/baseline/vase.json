@@ -1,21 +1,21 @@
 {
  "part": "vase",
- "read_s": 7.4,
+ "read_s": 11.4,
  "up": "+Y",
  "turn": 45.0,
  "fits": true,
- "slice_s": 14.0,
+ "slice_s": 20.9,
  "slice_flags": {
   "SLICE_BEAD_OVERHANG": 101,
   "SLICE_NOT_DEPOSITED": 3
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 160.9,
- "moves": 77038,
+ "analysis_s": 162.1,
+ "moves": 76610,
  "planner": {
   "chains": 617,
   "regrips": 0,
-  "searches": 649,
+  "searches": 658,
   "no_pose_moves": 0,
   "check_disagrees_moves": 0
  },

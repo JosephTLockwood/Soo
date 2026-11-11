@@ -12,7 +12,7 @@
  },
  "max_tilt_deg": 45.0,
  "analysis_s": 17.0,
- "moves": 5714,
+ "moves": 5729,
  "planner": {
   "chains": 145,
   "regrips": 0,

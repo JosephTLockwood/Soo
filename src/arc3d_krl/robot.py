@@ -791,12 +791,43 @@ class AsBuilt:
         return hit, info, hit_bead, hit_text, stopped
 
 
-def lin_sample_count(length_mm, turn_deg):
-    """Samples a LIN is followed at: every SAMPLE_MM of path and every ORI_SAMPLE_DEG of torch turn
+def lin_sample_count(length_mm, turn_deg, ori_step_deg: float = ORI_SAMPLE_DEG):
+    """Samples a LIN is followed at: every SAMPLE_MM of path and every `ori_step_deg` of torch turn
     (a torch turning on the spot moves the wrist a long way over no path at all). The planner and
-    the check both use this, so they look at a move at the same points."""
+    the check both use this, with the cell's ori_sample_deg, so they look at a move at the same
+    points."""
     return np.maximum(1, np.maximum(np.ceil(np.asarray(length_mm) / SAMPLE_MM - 1e-9),
-                                    np.ceil(np.asarray(turn_deg) / ORI_SAMPLE_DEG - 1e-9))).astype(int)
+                                    np.ceil(np.asarray(turn_deg) / ori_step_deg - 1e-9))).astype(int)
+
+
+def ori_sample_deg(cfg: CellConfig) -> float:
+    """Torch turn per sample (deg) for this cell: ORI_SAMPLE_DEG, or less where the torch needs it.
+
+    The torch is rigid with the tool frame, so while the tool turns about the TCP a torch point
+    L mm from the TCP moves L x angle between two samples. At a sample an obstacle is seen within
+    radius + margin of a capsule (margin: [robot] collision_margin_mm against the cell, [process]
+    clearance_mm against the part, the smaller of those in use). Two samples leave no gap between
+    them, for an obstacle however thin, while the capsule moves at most 2 (radius + margin). So
+    the step is at most 2 (r + margin) / L for every torch capsule, L its end furthest from the
+    TCP. The mock cell's torch allows 18 deg and more, so it keeps 5; a long thin torch gets a
+    finer step instead of a gap a clamp or a thin wall could pass through."""
+    margins = []
+    if cfg.section("cell").usable and cfg.section("robot").usable:
+        margins.append(cfg.robot().collision_margin_mm)
+    if cfg.section("process").usable:
+        margins.append(cfg.process().clearance_mm)
+    caps = cfg.torch_capsules() or ()
+    if not margins or not caps:
+        return ORI_SAMPLE_DEG
+    fl = flange_to_internal(cfg)
+    _, tool_off = tool_in_internal_flange(cfg)
+    step = ORI_SAMPLE_DEG
+    for c in caps:
+        far = max(float(np.linalg.norm(fl @ np.array(c.a) - tool_off)), float(np.linalg.norm(fl @ np.array(c.b) - tool_off)))
+        cover = 2.0 * (c.radius + min(margins))
+        if far > 0 and cover > 0:
+            step = min(step, math.degrees(cover / far))
+    return step
 
 
 def rotation_angle_deg(a: np.ndarray, b: np.ndarray) -> np.ndarray:
@@ -840,6 +871,7 @@ class RobotScene:
         tool = float(np.linalg.norm(self.tool_off))
         wrist = abs(d.d6) + tool
         fore = math.hypot(d.d4, d.a3) + wrist
+        self.ori_step_deg = ori_sample_deg(cfg)  # torch turn per sample of a LIN (lin_sample_count)
         # how far the furthest point of the arm and torch can be from each axis (mm): the lever a
         # joint step moves it by
         self.lever_mm = np.array([abs(d.a1) + abs(d.a2) + fore, abs(d.a2) + fore, fore, wrist, wrist, wrist])
@@ -1025,7 +1057,8 @@ class _Checker:
         if len(distinct) > 1:
             turn[1:] = rotation_angle_deg(rots[start_of[1:]], rots[per_move[1:]])
         self.move_turn_deg = turn
-        n = lin_sample_count(lengths, turn)
+        self.ori_step_deg = ori_sample_deg(self.cfg)
+        n = lin_sample_count(lengths, turn, self.ori_step_deg)
         n[0] = 1  # the first move starts at the unknown robot pose: only its end is checked
         self.move_of = np.repeat(np.arange(len(moves)), n)
         first = np.repeat(np.cumsum(n) - n, n)
@@ -1233,7 +1266,7 @@ class _Checker:
             vmax = np.array(self.m.max_speed_deg_s)
             dt = np.where(self.spacing > 0, self.spacing / np.maximum(self.vel_mm_s, 1e-9), np.inf)
             speed = dq / dt[:, None]
-            turning = (self.move_turn_deg > np.maximum(self.lengths, 0.0) * ORI_SAMPLE_DEG / SAMPLE_MM)
+            turning = (self.move_turn_deg > np.maximum(self.lengths, 0.0) * self.ori_step_deg / SAMPLE_MM)
             turning[0] = False
             fast = both & ~flip & (speed > vmax).any(axis=1)
             skipped = np.unique(self.move_of[fast & turning[self.move_of]])

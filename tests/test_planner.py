@@ -261,3 +261,27 @@ def test_export_writes_the_plan_the_preview_showed_without_planning_again(cfg, t
     assert [m["src"] for m in v["krl"]["modules"]][0].split("PATH")[1] == r.krl.main.src.split("PATH")[1]
     convert_text(square("TX0 TY0 TZ1", side=30.0), "other.gcode", cfg, tmp_path)
     assert len(calls) == 1
+
+
+def test_torch_turn_sampling_follows_from_the_torch(cfg):
+    """While the tool turns about the TCP, a torch point L from the TCP moves L x angle between two
+    samples, and a capsule sees an obstacle within radius + margin: no gap between samples while
+    the step is at most 2 (r + margin) / L. The mock torch allows 18 deg and more, so it keeps the
+    5 deg step; a long thin torch gets a finer one (the planner and the check both use it), instead
+    of a gap that a thin obstacle could pass through."""
+    assert robot.ori_sample_deg(cfg) == robot.ORI_SAMPLE_DEG == 5.0
+    thin = parse_config(cfg.raw_text.replace(
+        '{ name = "nozzle", a = [51.85, 0.0, 251.45], b = [94.98, 0.0, 294.58], radius = 13.0 }',
+        '{ name = "nozzle", a = [51.85, 0.0, 251.45], b = [94.98, 0.0, 294.58], radius = 13.0 },\n'
+        '  { name = "probe", a = [0.0, 0.0, 0.0], b = [-300.0, 0.0, 0.0], radius = 4.0 }'))
+    step = robot.ori_sample_deg(thin)
+    # the probe's far end is 300 mm off the flange axis: about 460 mm from the TCP; covered 2 x (4 + 1) mm
+    assert 1.0 < step < 1.5 and step == pytest.approx(math.degrees(10.0 / math.hypot(306.6, 107.0 + 300.0)), rel=0.02)
+    assert robot.lin_sample_count(0.0, 90.0, step) > robot.lin_sample_count(0.0, 90.0) == 18
+    text = (ROOT / "examples" / "tilted_square.gcode").read_text()  # the torch turns on the spot at its corners
+    tp = build_toolpath_for(text, cfg)
+    coarse = robot.check_path(tp, plan(tp, cfg), cfg)
+    fine = robot.check_path(tp, plan(tp, thin), thin)
+    assert len(fine.view["samples"]) > len(coarse.view["samples"])
+    _, _, check = run(square("TX0.5 TY0 TZ0.866"), thin)  # the planner follows the same finer points
+    assert check.view["optimiser"]["check_disagrees_moves"] == 0

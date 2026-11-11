@@ -4,7 +4,7 @@
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 0.4,
+ "slice_s": 0.5,
  "slice_flags": {},
  "max_tilt_deg": 0.0,
  "analysis_s": 0.3,

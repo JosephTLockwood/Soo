@@ -30,7 +30,11 @@ An independent review of every subsystem, then:
      height from the team.
   3. (Not open: a regrip's joint targets come from `[robot]`, and production export already needs
      `[robot]` and `[speeds]` verified. Mock output carries them labelled, behind its HALT.)
-  4. Links can pass a thin obstacle between samples of a move that mostly turns the torch.
+  4. ✅ A move that turns the torch is sampled finely enough for the torch in use: the step follows
+     from each torch capsule's radius, the clearance and its distance from the TCP (at most
+     2 (r + margin) / L, never coarser than 5 deg). The mock torch needs no finer step (18 deg
+     would do); a long thin torch gets one. The arm's links are covered by their radii (148 mm
+     and more against a wrist travel of under 30 mm per sample).
   5. Slicer. ✅ A wall up to a bead and half a step-over thick is one centre-line bead (two perimeter
      beads laid up to 79 % too much, with no finding); the error is now at most a third either way,
      and what one bead leaves bare is reported. ✅ Lead/lag follows the travel direction at each

@@ -8,7 +8,7 @@
  "slice_flags": {},
  "max_tilt_deg": 0.0,
  "analysis_s": 1.9,
- "moves": 5473,
+ "moves": 5490,
  "planner": {
   "chains": null,
   "regrips": null,
