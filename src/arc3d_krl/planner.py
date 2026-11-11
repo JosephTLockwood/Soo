@@ -270,13 +270,13 @@ class _Planner:
                 ok &= (q[:, j] >= lo[j]) & (q[:, j] <= hi[j])
         return ok
 
-    def _coverage(self, cols: np.ndarray) -> np.ndarray:
+    def _coverage(self, cols: np.ndarray, only: int | None = None) -> np.ndarray:
         """Per configuration: how many of these moves have a candidate that is reachable, off the
-        wrist singularity and inside the joint limits."""
+        wrist singularity and inside the joint limits. only: just that configuration (the others 0)."""
         cidx = np.concatenate([np.arange(self.c_bounds[i], self.c_bounds[i + 1]) for i in cols])
         col = np.repeat(np.arange(len(cols)), [self.c_bounds[i + 1] - self.c_bounds[i] for i in cols])
         out = np.zeros(len(rb.BRANCHES), dtype=int)
-        for b in range(len(rb.BRANCHES)):
+        for b in range(len(rb.BRANCHES)) if only is None else (only,):
             q, reach = rb.inverse(self.m.dims, self.c_flange_rot[cidx], self.c_flange[cidx], b)
             ok = reach & (np.abs(q[:, 4]) >= self.m.wrist_singularity_deg) & self._inside_some_turn(q)
             out[b] = np.unique(col[ok]).size
@@ -539,19 +539,27 @@ class _Planner:
         for start, before, last in spans:
             progress.advance(before + 1)
             cols = np.arange(before + 1, last + 1) if start is None else np.arange(start, last + 1)
-            cover = self._coverage(cols)
-            order = [b for b in np.argsort(-cover, kind="stable") if cover[b] == cover.max()]
-            if prev is not None and prev.branch in order:
-                order.remove(prev.branch)
-                order.insert(0, prev.branch)
+            # The configurations that cover the most of these moves, the one the arm is in first.
+            # Where that one covers every move and its plan has nothing wrong, no other can do
+            # better and the others are not even surveyed (8 times the inverse kinematics).
             best: _Solution | None = None
-            for b in order:
-                sol = self._solve(cols, start is not None, int(b), prev)
-                searches += sol.searches
-                if best is None or sol.key < best.key:
-                    best = sol
-                if sol.prim == 0.0:
-                    break  # nothing wrong and no regrip: no other configuration can do better
+            if prev is not None and int(self._coverage(cols, prev.branch)[prev.branch]) == len(cols):
+                best = self._solve(cols, start is not None, prev.branch, prev)
+                searches += best.searches
+            if best is None or best.prim != 0.0:
+                cover = self._coverage(cols)
+                order = [b for b in np.argsort(-cover, kind="stable") if cover[b] == cover.max()]
+                if prev is not None and prev.branch in order:
+                    order.remove(prev.branch)
+                    if best is None:
+                        order.insert(0, prev.branch)
+                for b in order:
+                    sol = self._solve(cols, start is not None, int(b), prev)
+                    searches += sol.searches
+                    if best is None or sol.key < best.key:
+                        best = sol
+                    if sol.prim == 0.0:
+                        break  # nothing wrong and no regrip: no other configuration can do better
             assert best is not None
             first = 0
             begin = _End(best.branch, int(best.cand[0]), best.q[0])

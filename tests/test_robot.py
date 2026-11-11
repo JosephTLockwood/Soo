@@ -167,6 +167,24 @@ def test_segment_box_distance_matches_brute_force():
     assert np.abs(got - brute).max() < 0.05
 
 
+def test_segment_box_within_answers_as_the_distance_does():
+    """The early-exit test the planner uses gives the answer of segment_box_distance < limit:
+    short and long segments, far, near and through the box, limits from 0 up."""
+    rng = np.random.default_rng(5)
+    lo, hi = np.array([-40.0, -30.0, -20.0]), np.array([35.0, 45.0, 10.0])
+    a = rng.uniform(-150, 150, (4000, 3))
+    b = a + rng.normal(0, 1, (4000, 3)) * rng.choice([2.0, 20.0, 200.0], (4000, 1))
+    d = segment_box_distance(a, b, np.broadcast_to(lo, a.shape), np.broadcast_to(hi, a.shape))
+    for limit in (0.0, 0.5, 13.0, 68.0, 120.0):
+        got = robot.segment_box_within(a, b, lo, hi, limit)
+        want = d < limit
+        # equal, but for a distance within the search's own tolerance of the limit
+        differ = got != want
+        assert not differ.any() or np.abs(d[differ] - limit).max() < 1e-5, limit
+        assert want.any() and not want.all() or limit == 0.0
+    assert robot.segment_box_within(a[:0], b[:0], lo, hi, 5.0).shape == (0,)
+
+
 # --- path check through analyze ------------------------------------------------------------------
 
 

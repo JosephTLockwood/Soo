@@ -636,11 +636,9 @@ def torch_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel, e
             # chords sit inside the circle by r(1 - cos(pi/n)): grow the chord radius by that
             n_rim = NOZZLE_RIM_CHORDS
             sag = c.radius * (1.0 - math.cos(math.pi / n_rim))
-            for k in range(n_rim):
-                t0, t1 = 2 * math.pi * k / n_rim, 2 * math.pi * (k + 1) / n_rim
-                p0 = end + c.radius * (math.cos(t0) * v1 + math.sin(t0) * v2)
-                p1 = end + c.radius * (math.cos(t1) * v1 + math.sin(t1) * v2)
-                out.append((f"torch {c.name} rim", p0, p1, sag, cut))
+            ang = 2 * math.pi * np.arange(n_rim + 1) / n_rim
+            ring = end[None] + c.radius * (np.cos(ang)[:, None, None] * v1[None] + np.sin(ang)[:, None, None] * v2[None])
+            out += [(f"torch {c.name} rim", ring[k], ring[k + 1], sag, cut) for k in range(n_rim)]
         out.append((f"torch {c.name}", a, b, c.radius, ok))
     return out
 
@@ -669,32 +667,85 @@ def robot_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel):
     return segments + forearm_segments(fk, model) + torch_segments(fk, tcp, capsules, model, TORCH_TIP_EXCLUDED_MM)
 
 
+def segment_box_within(a: np.ndarray, b: np.ndarray, lo: np.ndarray, hi: np.ndarray, limit: float, iters: int = 40) -> np.ndarray:
+    """Whether segments a-b (K,3) come within `limit` of the box lo-hi: the answer
+    segment_box_distance(...) < limit gives, without finishing the search for the segments
+    already decided. The same golden-section search and the same bounds: at every step the best
+    distance seen is an upper bound of the minimum, and that less the bracket (the distance
+    changes by at most the segment's length over the whole parameter range) a lower one. A
+    segment is settled as soon as the upper bound is under the limit (within) or the lower bound
+    is not (clear); most are after the first step."""
+
+    def dist(a_, d_, t):
+        p = a_ + t[:, None] * d_
+        e = np.maximum(np.maximum(lo - p, 0.0), p - hi)
+        return np.sqrt((e * e).sum(axis=1))
+
+    k = a.shape[0]
+    out = np.zeros(k, dtype=bool)
+    if not k:
+        return out
+    ab = b - a
+    seg_len = np.linalg.norm(ab, axis=1)
+    ends = np.minimum(dist(a, ab, np.zeros(k)), dist(a, ab, np.ones(k)))
+    gr = (math.sqrt(5.0) - 1.0) / 2.0
+    out[ends < limit] = True
+    live = np.flatnonzero((ends >= limit) & (ends - seg_len < limit))  # the rest are clear: no point is nearer than ends - length
+    x0, x1 = np.zeros(live.size), np.ones(live.size)
+    low = np.zeros(live.size)
+    for _ in range(iters + 1):
+        if not live.size:
+            break
+        al, dl = a[live], ab[live]
+        c, d = x1 - gr * (x1 - x0), x0 + gr * (x1 - x0)
+        fc, fd = dist(al, dl, c), dist(al, dl, d)
+        left = fc < fd
+        x1 = np.where(left, d, x1)
+        x0 = np.where(left, x0, c)
+        best = np.minimum(np.minimum(fc, fd), ends[live])
+        low = best - (x1 - x0) * seg_len[live]
+        within = best < limit
+        out[live[within]] = True
+        go = ~within & (low < limit)  # the others are clear
+        live, x0, x1, low = live[go], x0[go], x1[go], low[go]
+    # still undecided after the last step: by the lower bound, as segment_box_distance does (it
+    # lowers its result by the remaining bracket, so it never misses a collision)
+    out[live] = np.maximum(low, 0.0) < limit
+    return out
+
+
 def cell_hits(boxes: list[CellBox], model: RobotModel, segments, valid: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Poses whose links come within their radius + collision_margin_mm of a [cell] box, and what hit."""
     margin = model.collision_margin_mm
     n = len(valid)
     hit = np.zeros(n, dtype=bool)
     what = np.full(n, "", dtype=object)
+    if not segments or not boxes:
+        return hit, what
+    # Prefilter, for all segments at once: a segment's bounding box, grown by its limit, must
+    # overlap the cell box (the distance between the two boxes is a lower bound of the true
+    # distance). Only the (box, segment) pairs with a pose that close are looked at one by one.
+    limits = np.array([r + margin for _, _, _, r, _ in segments])
+    seg_a = np.stack([a for _, a, _, _, _ in segments])  # (S, N, 3)
+    seg_b = np.stack([b for _, _, b, _, _ in segments])
+    seg_lo = np.minimum(seg_a, seg_b) - limits[:, None, None]
+    seg_hi = np.maximum(seg_a, seg_b) + limits[:, None, None]
+    live = np.stack([u for *_, u in segments]) & valid[None, :]
+    is_base = np.array([link == "base" for link, *_ in segments])
     for box in boxes:
+        progress.checkpoint()
         lo, hi = np.array(box.min_xyz), np.array(box.max_xyz)
+        near = live & np.all((seg_lo <= hi) & (seg_hi >= lo), axis=2)
         # The base stands on whatever box holds ROBROOT (the pedestal): not a collision.
-        under_base = bool(np.all(lo - margin <= 0.0) and np.all(0.0 <= hi + margin))
-        for link, a, b, r, usable in segments:
-            if link == "base" and under_base:
-                continue
-            progress.checkpoint()
-            limit = r + margin
-            # Prefilter: the segment's bounding box, grown by the limit, must overlap the box
-            # (the distance between the two boxes is a lower bound of the true distance).
-            near = np.all((np.minimum(a, b) - limit <= hi) & (np.maximum(a, b) + limit >= lo), axis=1)
-            cand = valid & near & usable
-            idx = np.flatnonzero(cand & ~hit)
+        if bool(np.all(lo - margin <= 0.0) and np.all(0.0 <= hi + margin)):
+            near[is_base] = False
+        for k in np.flatnonzero(near.any(axis=1)):
+            idx = np.flatnonzero(near[k] & ~hit)
             if not idx.size:
                 continue
-            d = segment_box_distance(a[idx], b[idx], np.broadcast_to(lo, (idx.size, 3)), np.broadcast_to(hi, (idx.size, 3)))
-            touched = idx[d < limit]
+            touched = idx[segment_box_within(seg_a[k, idx], seg_b[k, idx], lo, hi, float(limits[k]))]
             hit[touched] = True
-            what[touched] = f"{link} vs {box.name}"
+            what[touched] = f"{segments[k][0]} vs {box.name}"
     return hit, what
 
 
@@ -757,8 +808,22 @@ class AsBuilt:
         hit_bead: dict[int, dict[str, int]] = {}
         hit_text: dict[int, str] = {}
         stopped = ""
-        for link, a, b, r, usable in segments:
-            todo_all = idx_valid[usable[idx_valid]]
+        # Segments of one radius in a row (the chords of the nozzle's rim) share their step, limit
+        # and grid: they are tested together, as rows of (segment, pose).
+        groups: list[tuple[float, list]] = []
+        for seg in segments:
+            if groups and groups[-1][0] == seg[3]:
+                groups[-1][1].append(seg)
+            else:
+                groups.append((seg[3], [seg]))
+        for r, members in groups:
+            poses = [idx_valid[usable[idx_valid]] for *_, usable in members]
+            todo_all = np.concatenate(poses)
+            if not todo_all.size:
+                continue
+            a_all = np.concatenate([a[t] for (_, a, _, _, _), t in zip(members, poses)])
+            b_all = np.concatenate([b[t] for (_, _, b, _, _), t in zip(members, poses)])
+            link_of = np.repeat(np.arange(len(members)), [t.size for t in poses])
             # Points along the link every `step` mm (coarser for fat links), with half the spacing
             # added to the limit so a hit between two points is never missed.
             step = max(AS_BUILT_STEP_MM, r / AS_BUILT_STEP_PER_RADIUS)
@@ -769,16 +834,17 @@ class AsBuilt:
                 progress.checkpoint()
                 todo = todo_all[c0 : c0 + chunk]
                 thr = self.top_before[move_of[todo]] + limit
-                p, k, _ = band_points(a[todo], b[todo], thr, step)
+                p, k, _ = band_points(a_all[c0 : c0 + chunk], b_all[c0 : c0 + chunk], thr, step)
                 sample = todo[k]
                 if not len(p):
                     continue
                 link_grid = self.grid_for(limit)
                 pi, si, dist = link_grid.nearest_hits(p, move_of[sample], np.full(len(p), limit))
-                for i, seg, d in zip(sample[pi], si, dist):
+                for i, seg, d, row in zip(sample[pi], si, dist, k[pi] + c0):
                     gap = d - r  # link surface to bead surface
                     if not hit[i] or gap < closest[i]:
                         hit[i], closest[i] = True, gap
+                        link = members[int(link_of[row])][0]
                         info[int(i)] = f"{link} comes within {gap:.1f} mm of {self.bead_text(link_grid, int(seg))}"
                         hit_bead[int(i)] = self.bead_fields(link_grid, int(seg))
                         hit_text[int(i)] = self.bead_text(link_grid, int(seg))
