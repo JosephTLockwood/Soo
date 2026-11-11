@@ -194,3 +194,33 @@ def test_a_short_travel_through_an_earlier_bead_to_a_start_is_a_collision(mock_c
     issues = _issues(_run(mock_cfg, body))
     assert issues and all(i["severity"] == "error" for i in issues)
     assert any("travel TCP goes 0.5 mm into bead 1" in i["message"] for i in issues), [i["message"] for i in issues]
+
+
+def test_the_coarse_first_look_never_loses_a_hit(mock_cfg):
+    """A fat link is first compared with a few spheres that hold every bead piece, and only the
+    points near one go on to the pieces themselves. Every point with a bead within the limit must
+    be among them, and only beads deposited before the point count, as in the exact test."""
+    from arc3d_krl import robot
+    from arc3d_krl.toolpath import build_toolpath_for
+    from test_slicer import sliced, stl_binary, tube_tris
+
+    text = sliced(stl_binary(tube_tris(60, 48, 30))).text  # a ring of beads 120 mm across, 15 layers
+    moves = build_toolpath_for(text, mock_cfg).moves
+    ends = np.array([m.end for m in moves], dtype=float)
+    starts = np.array([m.start if m.start is not None else m.end for m in moves], dtype=float)
+    built = robot.AsBuilt(moves, starts, ends, mock_cfg.process())
+    rng = np.random.default_rng(11)
+    p = rng.uniform([-320, -320, -60], [320, 320, 320], (6000, 3))
+    order = rng.integers(0, len(moves), 6000)
+    used = 0
+    for limit in (15.3, 62.0, 170.0, 235.0):
+        fine_p, _, _ = built.grid_for(limit).nearest_hits(p, order, np.full(len(p), limit))
+        coarse = built.coarse_for(limit)
+        if coarse is None:  # a thin link: as many spheres as pieces, nothing to gain
+            continue
+        used += 1
+        near, _, _ = coarse.nearest_hits(p, order, np.full(len(p), limit))
+        assert set(fine_p.tolist()) <= set(near.tolist()), limit
+        assert fine_p.size and near.size < len(p), limit  # some hits, and the look does leave points out
+        assert coarse.a.shape[0] * 2 <= built.grid_for(limit).a.shape[0]
+    assert used >= 2

@@ -69,6 +69,11 @@ AS_BUILT_STEP_MM = 2.0  # point spacing along links for the as-built check
 AS_BUILT_TCP_STEP_MM = 1.0  # point spacing along travel moves
 MAX_GRID_PAIRS = 2_000_000  # point/segment pairs evaluated per batch (memory bound)
 GRID_CELL_PER_REACH = 1.0  # bead grid cell size / (half the bead width + query reach)
+# The first, coarse look of the as-built test (AsBuilt.coarse_for): the beads as spheres, one per
+# occupied cube of side reach / this. Not a safety value: any size gives the same answer (the
+# spheres hold every bead piece), only the time differs. Measured on 120 chains in the middle of
+# the vase lying on its side (2026-11-10): as-built test 18.6 s without, 6.1 s with 4 or with 6.
+COARSE_CUBES_PER_REACH = 6.0
 # The as-built check runs in chunks of samples along the path and stops early once the answer
 # is clear (the program already fails), and says so with an error. It does not stop on a clock:
 # the same program must give the same result on any computer; a long check shows its progress
@@ -760,6 +765,45 @@ class AsBuilt:
         tops = np.where(self.dep, np.maximum(starts_work[:, 2], ends_work[:, 2]), -np.inf)
         self.top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)[:-1]])
         self.grids: dict[float, BeadGrid] = {}
+        self.coarse: dict[float, BeadGrid | None] = {}
+
+    def coarse_for(self, reach: float) -> BeadGrid | None:
+        """The beads as a few spheres, for a first look with a fat link: a link point with no
+        sphere (of beads deposited before it) within `reach` has no bead piece within reach
+        either. Without this every point of the torch's neck (reach about 39 mm) is compared
+        with every bead piece in its grid cell, some 80 mm across: thousands on a densely
+        built part (82 % of the planning time of the vase lying on its side, 2026-11-10; with
+        it that whole analysis takes 670 s instead of 1490 s, with the same result).
+
+        One sphere per cube of side g that holds a point of a bead's centre line (points taken
+        every g/2 along it): centre the cube's, radius g sqrt(3)/2 (the cube) + g/4 (between two
+        points) + w/2 (the bead's half width, which also covers its half height), and the
+        earliest program position of the beads in it. None where that is no fewer spheres than
+        half the bead pieces (a thin link: nothing to gain)."""
+        key = round(reach, 1)
+        if key not in self.coarse:
+            d = self.dep
+            w, h = self.proc.bead_width_mm, self.proc.bead_height_mm
+            a = self.starts_work[d] - np.array([0.0, 0.0, h / 2.0])  # the slab's centre line (BeadGrid)
+            b = self.ends_work[d] - np.array([0.0, 0.0, h / 2.0])
+            order = np.flatnonzero(d)
+            g = key / COARSE_CUBES_PER_REACH
+            n = np.ceil(np.linalg.norm(b - a, axis=1) / (g / 2.0)).astype(np.int64) + 1
+            idx = np.repeat(np.arange(len(a)), n)
+            k = (np.arange(idx.size) - np.repeat(np.cumsum(n) - n, n))[:, None]
+            pts = a[idx] + (b - a)[idx] * (k / np.maximum(n[idx] - 1, 1)[:, None])
+            cubes = np.floor(pts / g).astype(np.int64)
+            keys = _cell_key(cubes)
+            by_key = np.lexsort((order[idx], keys))  # by cube, the earliest bead first
+            first = by_key[np.concatenate([[True], np.diff(keys[by_key]) != 0])] if len(keys) else by_key
+            grid = None
+            if 0 < first.size * 2 <= self.grid_for(key).a.shape[0]:
+                radius = g * math.sqrt(3.0) / 2.0 + g / 4.0 + w / 2.0
+                # BeadGrid lowers its segments by half the height it is given: raise the centres by it
+                centre = (cubes[first] + 0.5) * g + np.array([0.0, 0.0, radius])
+                grid = BeadGrid(centre, centre, order[idx][first], 2.0 * radius, 2.0 * radius, key)
+            self.coarse[key] = grid
+        return self.coarse[key]
 
     def grid_for(self, reach: float) -> BeadGrid:
         """A grid whose cells suit this query reach: one sized for the forearm's envelope would
@@ -838,6 +882,16 @@ class AsBuilt:
                 sample = todo[k]
                 if not len(p):
                     continue
+                coarse = self.coarse_for(limit)
+                if coarse is not None:  # only the points near a sphere can be near a bead
+                    near, _, _ = coarse.nearest_hits(p, move_of[sample], np.full(len(p), limit))
+                    p, k, sample = p[near], k[near], sample[near]
+                    if not len(p):
+                        if stop is not None:
+                            stopped = stop(hit)
+                        if stopped:
+                            break
+                        continue
                 link_grid = self.grid_for(limit)
                 pi, si, dist = link_grid.nearest_hits(p, move_of[sample], np.full(len(p), limit))
                 for i, seg, d, row in zip(sample[pi], si, dist, k[pi] + c0):

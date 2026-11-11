@@ -48,8 +48,13 @@ An independent review of every subsystem, then:
      any bead still gets its short bead; a layer without beads under more of the part is a
      warning (SLICE_EMPTY_LAYER). ✅ Suggest orientation ranks a part standing on a tip (a first
      layer no bead fits) below every orientation that can start.
-  6. Planner speed: Benchy 15 s (12 s before), the lying vase about 25 min with four jobs running.
-     Collision tests dominate; chains could be searched in parallel processes.
+  6. Planner speed. ✅ 24 % less analysis time on ten corpus parts and the vase lying on its side in
+     670 s instead of 1490 s (both measured with other jobs on the machine), all with identical
+     output: an early-exit cell test, the as-built test per group of segments and behind a coarse
+     first look (the beads as a few thousand spheres), the survey of all eight arm configurations
+     only where it is needed. Chains cannot simply be searched in parallel: each starts from the
+     posture the one before ended in. ⬜ What is left is spread out (following moves, the search
+     loop itself, building the torch's shapes); Rust only if these times are still too long.
   7. ✅ The torch turns into an overhang without a step (the slicer ramped to half the tilt and then
      stepped to the full one: most ROBOT_WELD_TURN warnings came from that, not from the planner).
      ⬜ The vase lying on its side keeps about 800 moves where the lean direction swings 20 deg and
