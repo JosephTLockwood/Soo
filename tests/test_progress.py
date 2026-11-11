@@ -196,6 +196,49 @@ def test_a_reslice_stops_the_running_robot_planning(monkeypatch):
     assert client.get("/api/progress", headers=H).json() == {"active": False}
 
 
+def test_saving_the_config_does_not_restart_the_robot_planning(monkeypatch, tmp_path):
+    """Save while a program is being planned: the file is written, and the planning goes on to
+    its end (before, the save parsed the same text into a new config object, which stopped the
+    planning and started it again from the beginning: minutes lost on a long part)."""
+    from arc3d_krl import analysis
+
+    session = Session(settings_path=None)
+    client = TestClient(create_app(session, TOKEN))
+    _drop(client, "&analyse=later")
+    planning, release, real = threading.Event(), threading.Event(), analysis.optimise_and_check
+    calls = []
+
+    def slow(*a):
+        calls.append(1)
+        planning.set()
+        while not release.is_set():  # reports as a long search does: a cancel would stop it here
+            progress.advance(0)
+            time.sleep(0.01)
+        return real(*a)
+
+    monkeypatch.setattr(analysis, "optimise_and_check", slow)
+    out = {}
+    t = threading.Thread(target=lambda: out.update(r=client.post("/api/program/analyse", headers=H)))
+    t.start()
+    assert planning.wait(10)
+    target = tmp_path / "cell.toml"
+    saver = threading.Thread(target=lambda: out.update(s=client.post("/api/config/save", json={"path": str(target)}, headers=H)))
+    saver.start()
+    deadline = time.monotonic() + 10
+    while not target.exists() and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert target.exists()  # saved at once, while the planning runs
+    time.sleep(0.3)
+    assert len(calls) == 1 and t.is_alive()  # the planning was not stopped and started again
+    release.set()
+    t.join(20)
+    saver.join(20)
+    assert not t.is_alive() and not saver.is_alive() and len(calls) == 1
+    assert out["r"].json()["program"]["analysis"] == "done"
+    saved = out["s"].json()
+    assert saved["program"]["analysis"] == "done" and saved["config"]["path"] == str(target) and not saved["config"]["dirty"]
+
+
 def test_a_failed_edit_lets_the_robot_planning_run_again(monkeypatch):
     """An edit stops the planning as it starts; when it fails (nothing changed), the planning
     starts again and its request answers with the full analysis."""

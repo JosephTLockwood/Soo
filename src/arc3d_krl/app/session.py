@@ -609,7 +609,10 @@ class Session:
 
     def _is_current(self, state: tuple[Program | None, CellConfig, int]) -> bool:
         program, cfg, epoch = state
-        return self.program is program and self.cfg is cfg and self._epoch == epoch
+        # The same config text is the same config: saving it to a file parses it into a new
+        # object, and that must not stop and restart a planning that is still valid.
+        same_cfg = self.cfg is cfg or self.cfg.sha256 == cfg.sha256
+        return self.program is program and same_cfg and self._epoch == epoch
 
     def _cached_view(self, key: tuple[str, str], robot_planning: bool) -> dict[str, Any] | None:
         if self._program_cache and self._program_cache[0] == key:

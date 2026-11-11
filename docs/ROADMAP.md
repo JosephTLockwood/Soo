@@ -55,7 +55,10 @@ An independent review of every subsystem, then:
   8. App. ✅ UI preferences (theme, panel height, open groups, export folder) are kept in the user's
      settings file: Soo.exe has a new port, so a new browser origin with empty storage, every
      launch. ✅ The playback bar wraps at 1280x800 instead of running under the title block.
-     ⬜ Saving the config during planning restarts it; the 48 MB view is re-sent on every edit.
+     ✅ Saving the config no longer stops and restarts a running planning (the same text is the
+     same config). ⬜ The whole view (48 MB on the largest part) is still sent with every
+     response; it only repeats unchanged content after a save or a pack change (every other
+     edit re-analyses the program anyway), about 0.6 s to write plus the browser's parse.
 - ✅ The end-to-end smoke test (17 checks) and the screenshot script (14 screens) run against the real
   back end.
 
