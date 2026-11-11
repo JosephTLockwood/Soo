@@ -241,13 +241,64 @@ def test_bodies_that_touch_are_sliced_as_their_union():
     tris = box_tris(-60, -10, 0, -40, 10, 60) + box_tris(40, -10, 0, 60, 10, 60) + box_tris(-60, -10, 60, 60, 10, 70)
     mesh = slicer.load_model("bridge.stl", stl_binary(tris))
     for z, area in ((30.0, 2 * 20 * 20), (65.0, 120 * 20)):
-        loops, broken = slicer.section(mesh.vertices, mesh.faces, z)
+        loops, broken, _ = slicer.section(mesh.vertices, mesh.faces, z)
         region = slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION)
         assert broken == 0 and slicer._area_mm2(region) == pytest.approx(area, rel=1e-3)
     lying = slicer.Plate(slicer.SliceSettings())
     lying.add_mesh("bridge.stl", "x", mesh).update({"up": "+Y"})  # the faces the bodies share now stand upright
     r = slicer.run(lying)
     assert "SLICE_OPEN_SECTION" not in codes(r) and r.stats["beads"] > 0
+
+
+def test_a_mesh_with_a_hole_is_closed_across_the_gap_not_dropped():
+    """A box with one side face missing: every section is an open outline of three sides. Before,
+    an open outline was left out, and with it the whole layer: nothing was welded there and the
+    next layers started in the air (the Stanford bunny lost 20 of its 75 layers that way). Now
+    the outline is closed straight across (here: exactly the missing side) and the finding says
+    how wide the gap was."""
+    tris = box_tris(0, 0, 0, 40, 30, 20)
+    open_box = [t for t in tris if not all(abs(v[0] - 40) < 1e-9 for v in t)]  # without the face at X = 40
+    assert len(open_box) == 10
+    v = np.array([c for t in open_box for c in t], dtype=float)
+    f = np.arange(len(v)).reshape(-1, 3)
+    v, inverse = np.unique(v, axis=0, return_inverse=True)
+    f = inverse.reshape(-1)[f]
+    loops, broken, gap = slicer.section(v, f, 7.0)
+    region = slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION)
+    assert broken == 1 and gap == pytest.approx(30.0) and slicer._area_mm2(region) == pytest.approx(1200.0, rel=1e-3)
+    # an outline cut by two holes: its two pieces join back in order
+    two = [t for t in tris if not all(abs(v[0] - 40) < 1e-9 for v in t) and not all(abs(v[0]) < 1e-9 for v in t)]
+    v = np.array([c for t in two for c in t], dtype=float)
+    v, inverse = np.unique(v, axis=0, return_inverse=True)
+    f = inverse.reshape(-1)[np.arange(len(inverse.reshape(-1))).reshape(-1, 3)]
+    loops, broken, gap = slicer.section(v, f, 7.0)
+    region = slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION)
+    assert broken == 2 and gap == pytest.approx(30.0) and slicer._area_mm2(region) == pytest.approx(1200.0, rel=1e-3)
+    # through the slicer: beads on every layer, and the warning
+    r = sliced(stl_binary(open_box))
+    assert "SLICE_OPEN_SECTION" in codes(r) and "SLICE_EMPTY_LAYER" not in codes(r)
+    assert any("gaps of up to 30.0 mm" in d.message for d in r.diagnostics)
+    assert not [ln for ln in r.text.splitlines() if ln.startswith("; layer ") and ln.endswith(", 0 bead(s)")]
+
+
+def test_a_neck_thinner_than_any_bead_is_still_welded():
+    """A part whose whole section in a layer is tiny (a 2.5 mm neck between two blocks): under
+    the noise threshold for uncovered area, so it got no bead, and the block above was welded
+    onto nothing. A part's only island always gets its short bead."""
+    tris = box_tris(-15, -15, 0, 15, 15, 10) + box_tris(-1.25, -1.25, 10, 1.25, 1.25, 14) + box_tris(-15, -15, 14, 15, 15, 24)
+    r = sliced(stl_binary(tris))
+    empty = [ln for ln in r.text.splitlines() if ln.startswith("; layer ") and ln.endswith(", 0 bead(s)")]
+    assert not empty and "SLICE_DOT" in codes(r) and "SLICE_EMPTY_LAYER" not in codes(r)
+
+
+def test_a_layer_without_beads_under_more_of_the_part_is_reported():
+    """Two blocks with a gap between them (nothing to slice in the gap): the layers there have
+    no bead and the finding says how far above the last deposit the next beads are."""
+    tris = box_tris(-15, -15, 0, 15, 15, 10) + box_tris(-15, -15, 14, 15, 15, 24)
+    r = sliced(stl_binary(tris))
+    hit = [d for d in r.diagnostics if d.code == "SLICE_EMPTY_LAYER"]
+    assert len(hit) == 1 and "4 mm above the last deposit" in hit[0].message and hit[0].severity.value == "warning"
+    assert "SLICE_EMPTY_LAYER" not in codes(sliced(BOX))
 
 
 def test_a_cut_through_mesh_vertices_keeps_the_layer():
@@ -259,7 +310,7 @@ def test_a_cut_through_mesh_vertices_keeps_the_layer():
     mesh = slicer.load_model("step.stl", stl_binary(tris))
     # a vertex on the plane counts as above it, so the cut at the shoulder is the one just below
     for z, area in ((5.0, 400.0), (5.0 + 1e-6, 100.0), (2.5, 400.0), (7.5, 100.0), (10.0, 100.0)):
-        loops, broken = slicer.section(mesh.vertices, mesh.faces, z)
+        loops, broken, _ = slicer.section(mesh.vertices, mesh.faces, z)
         region = slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION)
         assert broken == 0 and slicer._area_mm2(region) == pytest.approx(area, rel=1e-3), z
     # every vertex height of a faceted sphere: the same section as a hair below it
@@ -268,7 +319,7 @@ def test_a_cut_through_mesh_vertices_keeps_the_layer():
     v, f = np.asarray(ball.vertices, dtype=float), np.asarray(ball.faces)
 
     def area_at(z):
-        loops, broken = slicer.section(v, f, float(z))
+        loops, broken, _ = slicer.section(v, f, float(z))
         assert broken == 0, z
         return slicer._area_mm2(slicer._bool([slicer._to_int(lp) for lp in loops], None, slicer.pyclipper.CT_UNION))
 

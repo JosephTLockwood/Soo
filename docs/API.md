@@ -430,13 +430,13 @@ interface PlateView { settings: SliceSettings; bead: PlateBead; parts: PlatePart
 // its six up axes in six worker processes (slicer.SUGGEST_PARALLEL_ABOVE); same answer.
 interface OrientationCandidate { up: UpAxis; rotate_deg; rank; unsupported_mm2; worst_layer_mm2;
   overhang_layers; first_overhang_layer: number | null; height_mm; layers; footprint_mm: [x, y];
-  fits: boolean | null; current: boolean; error?: string }   // error: e.g. too many layers that way up
+  fits: boolean | null; first_layer_mm2: number; starts: boolean; current: boolean; error?: string }   // error: e.g. too many layers that way up
 interface OrientationSuggestion { part_id: string; candidates: OrientationCandidate[];
   volume_checked: boolean; max_overhang_deg: number }
 ```
 
 - What the slicer found is in `program.diagnostics` with `stage: "slice"` (listed first), codes
-  `SLICE_OVERHANG`, `SLICE_NOT_DEPOSITED`, `SLICE_THIN_WALL`, `SLICE_ONE_BEAD_WALL`, `SLICE_OPEN_SECTION`, `SLICE_MODEL`,
+  `SLICE_OVERHANG`, `SLICE_NOT_DEPOSITED`, `SLICE_THIN_WALL`, `SLICE_ONE_BEAD_WALL`, `SLICE_OPEN_SECTION`, `SLICE_EMPTY_LAYER`, `SLICE_MODEL`,
   `SLICE_HEIGHT`; `line` is the layer's comment line in the generated G-code. With the torch
   tilting: `SLICE_BEAD_OVERHANG` / `SLICE_NO_SUPPORT` once per bead (`line` = its M100), `SLICE_TILT`
   (info); with `[deposition]` unknown, `SLICE_TILT_OFF` (info) instead. Slicer findings are

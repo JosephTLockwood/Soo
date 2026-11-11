@@ -96,3 +96,22 @@ def test_suggest_orientation_in_worker_processes_ranks_the_same(monkeypatch):
     serial = slicer.suggest_orientation(part, slicer.SliceSettings(), volume)
     monkeypatch.setattr(slicer, "SUGGEST_PARALLEL_ABOVE", 0)
     assert slicer.suggest_orientation(part, slicer.SliceSettings(), volume) == serial
+
+
+def test_an_orientation_standing_on_a_tip_ranks_below_one_that_has_a_first_layer():
+    """A square pyramid on a small block. On the block (+Z up) the layers shrink: no overhang, and
+    a first layer to weld. On its tip (-Z up) the first layer is a point no bead fits, and the
+    part cannot start, however the overhangs above it score: it ranks below every candidate with
+    a weldable first layer. (The Utah teapot was suggested standing on its spout tip.)"""
+    import numpy as np
+
+    apex, b = np.array([0.0, 0.0, 44.0]), 20.0
+    base = [np.array(c, dtype=float) for c in ((-b, -b, 4), (b, -b, 4), (b, b, 4), (-b, b, 4))]
+    pyramid = [(base[i], base[(i + 1) % 4], apex) for i in range(4)] + [(base[0], base[2], base[1]), (base[0], base[3], base[2])]
+    part = part_of(stl_binary(box_tris(-b, -b, 0, b, b, 4) + pyramid))
+    ranked = slicer.suggest_orientation(part, slicer.SliceSettings())
+    on_tip = [c for c in ranked if c["up"] == "-Z"]
+    assert on_tip and all(not c["starts"] and c["first_layer_mm2"] < 9 for c in on_tip)
+    assert ranked[0]["up"] == "+Z" and ranked[0]["starts"] and ranked[0]["first_layer_mm2"] == pytest.approx(1600, rel=0.01)
+    started = [c["starts"] for c in ranked]
+    assert started == sorted(started, reverse=True)  # every candidate that can start, before any that cannot

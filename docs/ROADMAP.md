@@ -38,7 +38,12 @@ An independent review of every subsystem, then:
      is 0). ✅ Loops start on a straight side, every layer at a different place (half started at
      a corner). ⬜ Infill beads still start at one of four points on a constant section (two raster
      directions, two ends): spreading them means another raster rule, a process choice. ⬜ No
-     interpass dwell (a process value).
+     interpass dwell (a process value). ✅ A mesh with holes: the open outlines of a section are
+     closed straight across (before: left out, and whole layers with them: the Stanford bunny
+     lost 20 of 75 layers, with the layers above welded in the air). ✅ A neck or tip smaller than
+     any bead still gets its short bead; a layer without beads under more of the part is a
+     warning (SLICE_EMPTY_LAYER). ✅ Suggest orientation ranks a part standing on a tip (a first
+     layer no bead fits) below every orientation that can start.
   6. Planner speed: Benchy 15 s (12 s before), the lying vase about 25 min with four jobs running.
      Collision tests dominate; chains could be searched in parallel processes.
   7. A regrip that also changes the torch's orientation, so a large turn on a travel hop is a joint move

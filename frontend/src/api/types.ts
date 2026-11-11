@@ -187,6 +187,9 @@ export interface OrientationCandidate {
   height_mm: number;
   layers?: number;
   footprint_mm?: [number, number];
+  /** the first layer's section; `starts` false: too small for any bead (a part standing on a tip), ranked last */
+  first_layer_mm2?: number;
+  starts?: boolean;
   /** null: no [limits] work volume to check against */
   fits?: boolean | null;
   current?: boolean;

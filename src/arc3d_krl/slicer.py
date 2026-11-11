@@ -477,16 +477,18 @@ def _islands(paths) -> list[list]:
 
 
 def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, np.ndarray] | None = None
-            ) -> tuple[list[np.ndarray], int]:
+            ) -> tuple[list[np.ndarray], int, float]:
     """Closed XY loops where the plane at height z cuts an outward-oriented mesh, outer
-    boundaries counter-clockwise, simplified to SIMPLIFY_MM. Returns (loops, open chains that
-    could not be closed). fz_range: each face's (min z, max z), when slicing many layers."""
+    boundaries counter-clockwise, simplified to SIMPLIFY_MM. Where the mesh has a hole the cut
+    is an open outline: it is closed straight across the gap (each open end joined to the
+    nearest open start). Returns (loops, open outlines closed that way, the widest gap bridged
+    in mm). fz_range: each face's (min z, max z), when slicing many layers."""
     if fz_range is None:
         fz = v[:, 2][f]
         fz_range = (fz.min(axis=1), fz.max(axis=1))
     cand = f[(fz_range[0] < z) & (fz_range[1] >= z)]
     if not len(cand):
-        return [], 0
+        return [], 0, 0.0
     # A vertex exactly on the plane counts as above (as if nudged up), so every cut triangle has
     # one corner alone on its side and exactly two cut edges.
     above = v[:, 2] >= z
@@ -520,7 +522,7 @@ def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, 
     ends = keys[:, 1].tolist()
     used = np.zeros(len(keys), dtype=bool)
     chains: list[np.ndarray] = []
-    broken = 0
+    open_from: dict[int, list[int]] = {}  # open outlines (segment indices), by the mesh edge they start on
 
     def leaving(key: int) -> int | None:
         nxt = start.get(key)
@@ -543,18 +545,38 @@ def section(v: np.ndarray, f: np.ndarray, z: float, fz_range: tuple[np.ndarray, 
             chain.append(j)
             closed = ends[j] == home
         if not closed:
-            broken += 1
+            # Stuck at a hole in the mesh. A walk that began in the middle of an open outline
+            # ends where an earlier one began: one outline, joined here.
+            chain += open_from.pop(ends[chain[-1]], [])
+            open_from[home] = chain
             continue
         chains.append(np.vstack([pts[chain, 0], pts[chain[0], 0]]))
+    # Open outlines: every open end goes straight to the nearest open start (its own closes the
+    # loop). The segments keep their direction (material on the left), so the pieces of one
+    # outline cut by several holes join back in order.
+    broken, gap = len(open_from), 0.0
+    todo = [np.vstack([pts[c, 0], pts[c[-1], 1]]) for c in open_from.values()]
+    while todo:
+        line = todo.pop(0)
+        while True:
+            d_own = float(np.hypot(*(line[0] - line[-1])))
+            d_other = [float(np.hypot(*(o[0] - line[-1]))) for o in todo]
+            k = int(np.argmin(d_other)) if d_other else -1
+            if k < 0 or d_own <= d_other[k]:
+                gap = max(gap, d_own)
+                chains.append(np.vstack([line, line[:1]]))
+                break
+            gap = max(gap, d_other[k])
+            line = np.vstack([line, todo.pop(k)])
     # A fine mesh cuts into thousands of tiny segments: simplify here, before any polygon work
     # (all the loops of the layer in one go).
     if not chains:
-        return [], broken
+        return [], broken, gap
     sizes = np.array([len(c) for c in chains])
     ends = np.cumsum(sizes)
     keep = _simplify_keep(np.vstack(chains), SIMPLIFY_MM, ends - sizes, ends - 1)
     loops = [c[k][:-1] for c, k in zip(chains, np.split(keep, ends[:-1]))]
-    return [loop for loop in loops if len(loop) >= 3], broken
+    return [loop for loop in loops if len(loop) >= 3], broken, gap
 
 
 def _length(pts: np.ndarray) -> float:
@@ -823,14 +845,16 @@ def _nearest_on(line: np.ndarray, pts: np.ndarray) -> np.ndarray:
     return near[np.arange(len(pts)), k]
 
 
-def _dot(island: list, w: float) -> Bead | None:
+def _dot(island: list, w: float, whole: bool = False) -> Bead | None:
     """One short bead for an island no bead pattern fits in (narrower than the bead all round):
     through its centre along its long axis, as long as deposits the island's volume. A bead of
     width w deposits w x h per mm of travel and the island needs area x h, so the length is
     area / w (a 6 mm pillar with a 6 mm bead: 4.7 mm). None for slivers under 0.25 w^2, the
-    slicer's noise threshold for uncovered area."""
+    slicer's noise threshold for uncovered area, unless the island is the `whole` section in
+    this layer of a part with beads below (a neck, a tip): left out, what is above it would be
+    welded onto nothing."""
     area = _area_mm2(island)
-    if area < 0.25 * w * w:
+    if area < 0.25 * w * w and not whole:
         return None
     poly = shapely.Polygon(_to_mm(island[0]), [_to_mm(h) for h in island[1:]])
     c = np.array(poly.centroid.coords[0])
@@ -859,10 +883,11 @@ class Finding:
 
 
 def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, findings: list[Finding],
-                rings: list[bool] | None = None) -> list[Bead]:
+                rings: list[bool] | None = None, started: bool = False) -> list[Bead]:
     """Beads for one layer's islands. rings[i]: island i closes over open space (a roof or a
     bridge), so it is filled with concentric rings from its edge inward instead of zig-zag
-    infill: each ring is welded onto the side of the one before it."""
+    infill: each ring is welded onto the side of the one before it. started: the part has beads
+    in a layer below (a tiny section is then a neck or a tip of it, not a part too small to weld)."""
     w, s = st.bead_width_mm, st.step_over_mm
     beads: list[Bead] = []
     ang = math.radians(layer * st.seam_step_deg)
@@ -921,7 +946,7 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
                                     "Layers {layers}: walls down to about {value:.1f} mm thick, thinner than the bead, "
                                     "are written as one bead on their centre line (the deposit is wider than the model)"))
         if not mine:  # narrower than the bead all round (a pin, a strut): one short bead
-            dot = _dot(isl, w)
+            dot = _dot(isl, w, whole=started and len(islands) == 1)
             if dot is not None:
                 mine.append(dot)
                 findings.append(Finding("SLICE_DOT", Severity.INFO, layer, part, _area_mm2(isl),
@@ -1280,6 +1305,7 @@ def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Findin
     findings: list[Finding | BeadFlag] = []
     layers: list[Layer] = []
     prev: dict[str, list] = {}
+    welded: set[str] = set()  # parts with a bead so far
     reach = h * math.tan(math.radians(st.max_overhang_deg))
     tilting = deposition is not None and st.tilt_torch
     w = st.bead_width_mm
@@ -1290,11 +1316,12 @@ def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Findin
         beads: list[Bead] = []
         layer_region: list = []
         for part, v in placed:
-            loops, broken = section(v, part.mesh.faces, z_cut, fz_ranges[part.id])
+            loops, broken, gap = section(v, part.mesh.faces, z_cut, fz_ranges[part.id])
             if broken:
-                findings.append(Finding("SLICE_OPEN_SECTION", Severity.WARNING, i, part.name, broken,
-                                        "Layers {layers}: the section has {value:.0f} open outline(s) that were "
-                                        "left out (the mesh is not closed there)"))
+                findings.append(Finding("SLICE_OPEN_SECTION", Severity.WARNING, i, part.name, gap,
+                                        "Layers {layers}: the mesh has holes there. The open outlines of the section "
+                                        "were closed straight across, over gaps of up to {value:.1f} mm: check these "
+                                        "layers in the preview, or repair the model"))
             region_paths = _bool([_to_int(lp) for lp in loops], None, pyclipper.CT_UNION)
             islands = _islands(region_paths)
             below = prev.get(part.id)
@@ -1314,11 +1341,23 @@ def slice_plate(plate: Plate, deposition=None) -> tuple[list[Layer], list[Findin
                 # has material below there.)
                 grown = _offset(below, w)
                 rings = [_open_area(_bool(isl, grown, pyclipper.CT_DIFFERENCE)) > 0.25 * w * w for isl in islands]
-            mine = _plan_layer(islands, st, i, part.name, findings, rings)
+            mine = _plan_layer(islands, st, i, part.name, findings, rings, started=part.id in welded)
+            if mine:
+                welded.add(part.id)
             for b in mine:
                 b.part = part.name
             beads += mine
         layers.append(Layer(i, (i + 1) * h, beads, layer_region))
+    # A layer without a single bead under layers that have some: what comes next is welded
+    # above the last deposit, over a gap.
+    last = max((L.index for L in layers if L.beads), default=-1)
+    run = 0
+    for L in layers[:last + 1]:
+        run = 0 if L.beads else run + 1
+        if run:
+            findings.append(Finding("SLICE_EMPTY_LAYER", Severity.WARNING, L.index, "", run * h,
+                                    "Layers {layers}: no bead at all, with more of the part above: the next beads "
+                                    "are welded up to {value:g} mm above the last deposit"))
     _order(layers)
     # The overhang of every bead point is measured either way (the viewer's heat map); the torch
     # tilts and beads are flagged only with a usable [deposition] and tilt_torch on.
@@ -1381,7 +1420,7 @@ def overhang_profile(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> list[fl
     fz = v[:, 2][f]
     fz_range = (fz.min(axis=1), fz.max(axis=1))
     for i in range(n):
-        loops, _ = section(v, f, (i + 0.5) * h, fz_range)
+        loops, _, _ = section(v, f, (i + 0.5) * h, fz_range)
         region = _bool([_to_int(lp) for lp in loops], None, pyclipper.CT_UNION)
         over = _unsupported_mm2(region, below, reach) if below is not None and region else 0.0
         out.append(over if over > floor else 0.0)
@@ -1389,10 +1428,12 @@ def overhang_profile(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> list[fl
     return out
 
 
-def _profile_or_error(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> list[float] | str:
-    """overhang_profile, or the SliceError's message (also runs in a worker process)."""
+def _profile_or_error(v: np.ndarray, f: np.ndarray, st: SliceSettings) -> tuple[list[float], float] | str:
+    """overhang_profile and the first layer's section area (mm2), or the SliceError's message
+    (also runs in a worker process)."""
     try:
-        return overhang_profile(v, f, st)
+        loops, _, _ = section(v, f, 0.5 * st.layer_height_mm)
+        return overhang_profile(v, f, st), _area_mm2(_bool([_to_int(lp) for lp in loops], None, pyclipper.CT_UNION))
     except SliceError as exc:
         return str(exc)
 
@@ -1406,7 +1447,10 @@ def suggest_orientation(part: Part, st: SliceSettings,
     direction a turn about the vertical cannot change any overhang; turns only decide
     whether the footprint fits `volume` ((min xyz, max xyz) in the G-code frame: the
     [limits] work volume) and break ties (the part's current turn, then the smaller
-    footprint). A candidate that does not fit ranks below every one that does."""
+    footprint). A candidate that does not fit ranks below every one that does, and so does one
+    whose first layer is too small for any bead (under 0.25 x bead width^2, the slicer's
+    threshold for a feature it cannot weld): a part standing on a tip has nothing to start on,
+    however little it overhangs above."""
     st.validate()
     out: list[dict[str, Any]] = []
     placed = {up: replace(part, up=up, rotate_deg=0.0).placed() for up in UP_AXES}
@@ -1424,6 +1468,7 @@ def suggest_orientation(part: Part, st: SliceSettings,
         if isinstance(prof, str):
             out.append({"up": up, "rotate_deg": 0.0, "error": prof, "height_mm": round(height, 3)})
             continue
+        prof, base = prof
         total, worst = float(sum(prof)), float(max(prof))
         flagged = [i + 1 for i, a in enumerate(prof) if a > 0]
         mine = part.rotate_deg % 360.0
@@ -1439,13 +1484,14 @@ def suggest_orientation(part: Part, st: SliceSettings,
                 "overhang_layers": len(flagged), "first_overhang_layer": flagged[0] if flagged else None,
                 "height_mm": round(height, 3), "layers": len(prof),
                 "footprint_mm": [round(x1 - x0, 1), round(y1 - y0, 1)], "fits": fits,
+                "first_layer_mm2": round(base, 1), "starts": bool(base >= 0.25 * st.bead_width_mm ** 2),
                 "current": up == part.up and turn == mine,
             })
 
     def key(c: dict[str, Any]):
         if "error" in c:
-            return (2, math.inf, math.inf, math.inf, 1, math.inf)
-        return (0 if c["fits"] is not False else 1, round(c["unsupported_mm2"]), round(c["worst_layer_mm2"]),
+            return (2, 1, math.inf, math.inf, math.inf, 1, math.inf)
+        return (0 if c["fits"] is not False else 1, 0 if c["starts"] else 1, round(c["unsupported_mm2"]), round(c["worst_layer_mm2"]),
                 round(c["height_mm"], 1), 0 if c["current"] else 1, c["footprint_mm"][0] * c["footprint_mm"][1])
 
     out.sort(key=key)
