@@ -10,14 +10,11 @@ import { GcodePanel } from "./GcodePanel";
 import { JointsPanel } from "./JointsPanel";
 import { KrlPanel } from "./KrlPanel";
 import { ProblemsPanel } from "./ProblemsPanel";
+import { getPref, setPref } from "@/lib/prefs";
 
 function readHeight() {
-  try {
-    const v = Number(localStorage.getItem("arc3d.panelHeight"));
-    return Number.isFinite(v) && v >= 140 ? v : 300;
-  } catch {
-    return 300;
-  }
+  const v = Number(getPref("arc3d.panelHeight"));
+  return Number.isFinite(v) && v >= 140 ? v : 300;
 }
 
 export function BottomPanel({ program }: { program: ProgramView }) {
@@ -39,12 +36,8 @@ export function BottomPanel({ program }: { program: ProgramView }) {
     setHeight(Math.min(max, Math.max(140, drag.current.h + drag.current.y - e.clientY)));
   };
   const onUp = () => {
+    if (drag.current) setPref("arc3d.panelHeight", String(height));
     drag.current = null;
-    try {
-      localStorage.setItem("arc3d.panelHeight", String(height));
-    } catch {
-      /* ignore */
-    }
   };
 
   const errors = program.diagnostics.filter((d) => d.severity === "error").length;

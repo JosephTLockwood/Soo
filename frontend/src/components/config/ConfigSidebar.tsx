@@ -16,6 +16,7 @@ import { TorchPickerDialog, useTorchSource } from "./TorchPicker";
 import { parseNumber } from "./schema";
 import { SectionCard } from "./SectionCard";
 import { PlatePanel } from "./PlatePanel";
+import { getPref, setPref } from "@/lib/prefs";
 
 function SettingsCard({ config, open, onToggle }: { config: ConfigView; open: boolean; onToggle: () => void }) {
   const errors = useApp((s) => s.settingsErrors);
@@ -131,7 +132,7 @@ const GROUPS_KEY = "arc3d.sidebarGroups";
 function useGroups() {
   const [open, setOpen] = useState<Record<Group, boolean>>(() => {
     try {
-      return { plate: true, robot: true, cell: true, ...JSON.parse(localStorage.getItem(GROUPS_KEY) ?? "{}") };
+      return { plate: true, robot: true, cell: true, ...JSON.parse(getPref(GROUPS_KEY) ?? "{}") };
     } catch {
       return { plate: true, robot: true, cell: true };
     }
@@ -139,11 +140,7 @@ function useGroups() {
   const toggle = (g: Group) =>
     setOpen((o) => {
       const next = { ...o, [g]: !o[g] };
-      try {
-        localStorage.setItem(GROUPS_KEY, JSON.stringify(next));
-      } catch {
-        /* per-viewer convenience only */
-      }
+      setPref(GROUPS_KEY, JSON.stringify(next));
       return next;
     });
   return [open, toggle] as const;

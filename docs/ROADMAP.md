@@ -43,9 +43,10 @@ An independent review of every subsystem, then:
      Collision tests dominate; chains could be searched in parallel processes.
   7. A regrip that also changes the torch's orientation, so a large turn on a travel hop is a joint move
      at height instead of a swinging LIN; the 200 weld-turn warnings on the lying vase.
-  8. App: saving the config during planning restarts it; the 48 MB view is re-sent on every edit;
-     UI preferences are not kept between launches of Soo.exe; the playback bar overlaps the title
-     block at 1280x800.
+  8. App. ✅ UI preferences (theme, panel height, open groups, export folder) are kept in the user's
+     settings file: Soo.exe has a new port, so a new browser origin with empty storage, every
+     launch. ⬜ Saving the config during planning restarts it; the 48 MB view is re-sent on every
+     edit; the playback bar overlaps the title block at 1280x800.
 - ✅ The end-to-end smoke test (17 checks) and the screenshot script (14 screens) run against the real
   back end.
 

@@ -30,6 +30,22 @@ def client():
     return TestClient(create_app(Session(settings_path=None), TOKEN))
 
 
+def test_ui_prefs_are_kept_in_the_settings_file(tmp_path):
+    """Soo.exe serves the UI on a new port each launch, so the browser's own storage starts
+    empty: the theme, panel height and so on are kept by the back end."""
+    path = tmp_path / "settings.json"
+    c = TestClient(create_app(Session(settings_path=path), TOKEN))
+    assert c.get("/api/prefs", headers=H).json() == {"prefs": {}}
+    r = c.put("/api/prefs", json={"prefs": {"arc3d.themeMode": "dark", "arc3d.panelHeight": "420"}}, headers=H)
+    assert r.status_code == 200 and r.json()["prefs"]["arc3d.themeMode"] == "dark"
+    c.put("/api/prefs", json={"prefs": {"arc3d.panelHeight": None}}, headers=H)
+    again = TestClient(create_app(Session(settings_path=path), TOKEN))  # the next launch
+    assert again.get("/api/prefs", headers=H).json() == {"prefs": {"arc3d.themeMode": "dark"}}
+    for bad in ({"prefs": {"a b": "x"}}, {"prefs": {"k": 5}}, {"prefs": {"k": "x" * 3000}}, {"prefs": []}, {}):
+        assert c.put("/api/prefs", json=bad, headers=H).status_code == 422
+    assert c.get("/api/prefs").status_code == 401  # needs the token like everything else
+
+
 def _load_square(client):
     r = client.post("/api/program/text", json={"name": "square.gcode", "text": SQUARE.read_text()}, headers=H)
     assert r.status_code == 200

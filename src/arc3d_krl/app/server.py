@@ -107,6 +107,14 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         "errors": "File with errors",
     }
 
+    @app.get("/api/prefs")
+    def prefs_get():
+        return {"prefs": session.ui_prefs()}
+
+    @app.put("/api/prefs")
+    def prefs_put(body: dict = Body(...)):
+        return {"prefs": session.set_ui_prefs(_need(body, "prefs"))}
+
     @app.get("/api/examples")
     def example_list():
         return {

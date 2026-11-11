@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Field, Input, Segmented } from "@/components/ui/controls";
 import { SeverityIcon } from "@/components/ui/badges";
+import { getPref, setPref } from "@/lib/prefs";
 
 type Outcome =
   | { kind: "none" }
@@ -20,11 +21,7 @@ type Outcome =
   | { kind: "failed"; detail: string };
 
 function readOutDir(): string {
-  try {
-    return localStorage.getItem("arc3d.outDir") ?? "";
-  } catch {
-    return "";
-  }
+  return getPref("arc3d.outDir") ?? "";
 }
 
 export function ExportDialog() {
@@ -69,11 +66,7 @@ export function ExportDialog() {
     if (!api || !canExport) return;
     setBusy(true);
     setOutcome({ kind: "none" });
-    try {
-      localStorage.setItem("arc3d.outDir", outDir.trim());
-    } catch {
-      /* ignore */
-    }
+    setPref("arc3d.outDir", outDir.trim());
     try {
       const result = await api.exportKrl({ mode, out_dir: outDir.trim(), name });
       setOutcome({ kind: "written", result });

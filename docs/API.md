@@ -148,6 +148,8 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 |---|---|---|---|
 | GET | /api/health | – | `{app:"arc3d-krl", version, desktop: boolean}` |
 | GET | /api/session | – | `SessionView` |
+| GET | /api/prefs | – | `{prefs: {[key]: string}}`: the front end's per-user preferences (theme, panel height, ...), kept in the user's settings file |
+| PUT | /api/prefs | `{prefs: {[key]: string \| null}}` (merged; null forgets a key) | `{prefs}`; 422 for a bad key or value |
 | GET | /api/progress | – | `{active:false}` when idle, else `{active:true, phase, label, done, total, fraction, round, rounds, elapsed_s}`; answers while a job runs (see below) |
 | POST | /api/config/open | `{path}` | `SessionView` |
 | PUT | /api/config/sections/{name} | `{status, values, note, verified_by, verified_on}` | `SessionView` |

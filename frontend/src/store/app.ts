@@ -5,6 +5,7 @@ import { effectiveLayers, movesByLine } from "@/lib/geometry";
 import { buildTraceIndex, type TraceIndex } from "@/lib/trace";
 import { buildRobotIndex, type RobotIndex } from "@/lib/robot";
 import { resetPlayback } from "./playback";
+import { getPref, loadPrefs, setPref } from "@/lib/prefs";
 import { applyTheme, isThemeMode, onSystemThemeChange, resolveTheme, type ThemeMode, type ThemeName } from "@/theme";
 
 export type Tab = "problems" | "gcode" | "krl" | "checks" | "joints";
@@ -108,12 +109,8 @@ function readThemeMode(): ThemeMode {
   if (isThemeMode(q)) return q;
   if (q === "blueprint") return "light";
   if (q === "graphite") return "dark";
-  try {
-    const v = localStorage.getItem("arc3d.themeMode");
-    return isThemeMode(v) ? v : "system";
-  } catch {
-    return "system";
-  }
+  const v = getPref("arc3d.themeMode");
+  return isThemeMode(v) ? v : "system";
 }
 
 const startMode = readThemeMode();
@@ -269,6 +266,15 @@ export async function boot(a: Api) {
   try {
     const h = await a.health();
     set({ desktop: !!h.desktop, version: h.version });
+    // The stored preferences, before the UI that reads them is shown; the theme may differ from
+    // the first guess made before the back end answered.
+    await loadPrefs(a);
+    const mode = readThemeMode();
+    if (mode !== get().themeMode) {
+      const theme = resolveTheme(mode);
+      applyTheme(theme);
+      set({ themeMode: mode, theme });
+    }
     await requestSession(() => a.session());
     set({ boot: "ready" });
   } catch (e) {
@@ -662,11 +668,7 @@ export function cameraPreset(preset: CameraPreset) {
 export function setThemeMode(mode: ThemeMode) {
   const theme = resolveTheme(mode);
   applyTheme(theme);
-  try {
-    localStorage.setItem("arc3d.themeMode", mode);
-  } catch {
-    /* private mode */
-  }
+  setPref("arc3d.themeMode", mode);
   set({ themeMode: mode, theme });
 }
 

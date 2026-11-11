@@ -14,6 +14,7 @@ import datetime as dt
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 from dataclasses import dataclass
@@ -86,6 +87,11 @@ def _clean_text(field: str, value: Any, max_len: int = _MAX_TEXT) -> str:
     if len(text) > max_len:
         raise SessionError(422, f"{field} is longer than {max_len} characters")
     return text
+
+
+_PREF_KEY = re.compile(r"[A-Za-z0-9_.-]{1,64}")
+MAX_PREF_CHARS = 2000  # a folder path or a small JSON object
+MAX_PREFS = 64
 
 
 class SessionError(Exception):
@@ -184,6 +190,33 @@ class Session:
             self.settings_path.write_text(json.dumps(self.settings, indent=2), encoding="utf-8")
         except OSError:
             pass  # convenience only; never fails a request
+
+    # --- UI preferences --------------------------------------------------------
+    # Per-user conveniences of the front end (theme, panel height, open sidebar groups, last
+    # export folder). They live here, in the settings file, because Soo.exe serves the UI on a
+    # new port every launch: a new origin for the browser, so its own storage starts empty.
+    def ui_prefs(self) -> dict[str, str]:
+        p = self.settings.get("ui_prefs")
+        return dict(p) if isinstance(p, dict) else {}
+
+    def set_ui_prefs(self, changes: Any) -> dict[str, str]:
+        """Merge {key: text, or None to forget it}. Keys are short names, values short text."""
+        if not isinstance(changes, dict):
+            raise SessionError(422, "prefs must be an object of key: text (or null)")
+        prefs = self.ui_prefs()
+        for k, v in changes.items():
+            if not (isinstance(k, str) and _PREF_KEY.fullmatch(k)):
+                raise SessionError(422, f"preference key {k!r}: 1-64 letters, digits, '.', '_' or '-'")
+            if v is None:
+                prefs.pop(k, None)
+            elif isinstance(v, str) and len(v) <= MAX_PREF_CHARS:
+                prefs[k] = v
+            else:
+                raise SessionError(422, f"preference {k!r}: text of at most {MAX_PREF_CHARS} characters, or null")
+        if len(prefs) > MAX_PREFS:
+            raise SessionError(422, f"more than {MAX_PREFS} preferences")
+        self.remember(ui_prefs=prefs)
+        return prefs
 
     # --- config --------------------------------------------------------------
     def _set_config_text(self, text: str, path: Path | None) -> None:

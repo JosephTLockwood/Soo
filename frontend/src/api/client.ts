@@ -149,6 +149,9 @@ export function createApi(t: Transport) {
     health: () => t.request<Health>("GET", "/api/health"),
     session: () => t.request<SessionView>("GET", "/api/session"),
     progress: () => t.request<Progress>("GET", "/api/progress"),
+    /** per-user UI preferences, kept in the back end's settings file (lib/prefs.ts) */
+    prefs: () => t.request<{ prefs: Record<string, string> }>("GET", "/api/prefs"),
+    savePrefs: (prefs: Record<string, string | null>) => t.request<{ prefs: Record<string, string> }>("PUT", "/api/prefs", { prefs }),
     openConfig: (path: string) => t.request<SessionView>("POST", "/api/config/open", { path }),
     putSection: (name: string, update: SectionUpdate) =>
       t.request<SessionView>("PUT", `/api/config/sections/${encodeURIComponent(name)}`, update),
