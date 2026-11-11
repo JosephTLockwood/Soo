@@ -31,9 +31,14 @@ An independent review of every subsystem, then:
   3. (Not open: a regrip's joint targets come from `[robot]`, and production export already needs
      `[robot]` and `[speeds]` verified. Mock output carries them labelled, behind its HALT.)
   4. Links can pass a thin obstacle between samples of a move that mostly turns the torch.
-  5. Slicer: walls between about 1 and 2.3 bead widths are over-filled by up to 80 % with no finding;
-     lead/lag is applied to the wrong move (hidden while it is 0); seams land on corners and infill
-     starts stack on four points; no interpass dwell.
+  5. Slicer. ✅ A wall up to a bead and half a step-over thick is one centre-line bead (two perimeter
+     beads laid up to 79 % too much, with no finding); the error is now at most a third either way,
+     and what one bead leaves bare is reported. ✅ Lead/lag follows the travel direction at each
+     point (it was the next move's: across the travel at the end of every side; hidden while it
+     is 0). ✅ Loops start on a straight side, every layer at a different place (half started at
+     a corner). ⬜ Infill beads still start at one of four points on a constant section (two raster
+     directions, two ends): spreading them means another raster rule, a process choice. ⬜ No
+     interpass dwell (a process value).
   6. Planner speed: Benchy 15 s (12 s before), the lying vase about 25 min with four jobs running.
      Collision tests dominate; chains could be searched in parallel processes.
   7. A regrip that also changes the torch's orientation, so a large turn on a travel hop is a joint move

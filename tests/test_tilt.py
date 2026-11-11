@@ -144,10 +144,21 @@ def test_lead_lag_turns_the_torch_along_the_travel():
     b = layers[1].beads[0]
     assert b.axes is not None  # lead/lag applies on every bead, even a flat one
     seg = np.diff(b.pts, axis=0)
-    k = int(np.argmax(np.hypot(seg[:, 0], seg[:, 1])))
-    travel = np.r_[seg[k] / np.hypot(*seg[k]), 0.0]
-    # push: the wire leans ahead, so the axis (wire tip up the torch) leans back against the travel
-    assert float(b.axes[k] @ travel) == pytest.approx(-math.sin(math.radians(10.0)), abs=0.02)
+    unit = seg / np.hypot(*seg.T)[:, None]
+    lean = math.sin(math.radians(10.0))
+    checked = {"side": 0, "corner": 0}
+    for k in range(1, len(b.pts) - 1):
+        before, after = unit[k - 1], unit[k]
+        if before @ after > 0.999:  # inside a straight side: the axis the move ARRIVES with
+            # push: the wire leans ahead, so the axis (wire tip up the torch) leans back against the travel
+            assert float(b.axes[k, :2] @ before) == pytest.approx(-lean, abs=0.02)
+            assert abs(float(b.axes[k, 0] * before[1] - b.axes[k, 1] * before[0])) < 0.02  # and not sideways
+            checked["side"] += 1
+        elif abs(before @ after) < 0.01:  # a square corner: half way between the two directions
+            assert float(b.axes[k, :2] @ before) == pytest.approx(float(b.axes[k, :2] @ after), abs=0.02)
+            assert float(b.axes[k, :2] @ (before + after)) / math.sqrt(2) == pytest.approx(-lean, abs=0.02)
+            checked["corner"] += 1
+    assert checked["side"] >= 4 and checked["corner"] >= 3
 
 
 def test_max_tilt_below_the_horizontal_posture_keeps_the_flat_limit():

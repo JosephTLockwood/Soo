@@ -146,6 +146,12 @@ from memory of the KSS 8.x manuals, not checked against them or run:
   from the ArcTech Basic 3.8 manual or a program taught on the controller.
 - [ ] `BAS(#VEL_PTP,n)` then `PTP {A1 ..,A6 ..}`: the axis values come from Soo's `[robot]` model. Jog each
   axis and compare signs and zero positions (ARCHITECTURE items 12-13) before any regrip runs.
+- [ ] Slicer, infill: on a part with a constant section every infill bead starts at one of four points
+  (rows alternate 0/90 deg). Do the starts need spreading (rotate the raster a few degrees per layer,
+  or shift the rows), and is a dwell between layers wanted (interpass temperature)?
+- [ ] Slicer, walls between one and two beads thick: Soo welds one centre bead up to 8.1 mm (6 mm bead,
+  4.2 mm step-over) and two beads above. If the process can change the bead width (travel speed or
+  weave), say over what range and Soo can fit the bead to the wall instead.
 - [ ] Split programs: every part module starts with a `HALT` (one Start press per part). For production,
   would you rather have a flag set by the main module that a part tests, or no stop at all?
 - [ ] The same statement is the program's first motion (the posture at the first point, right after

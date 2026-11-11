@@ -1202,9 +1202,19 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
                 seg = np.diff(pts, axis=0)
             laps[0] += 1
         if lead:
+            # The travel direction at each point. A point's axis is where the torch is at the END of
+            # the move that arrives there, and the controller turns it evenly along the move: so
+            # a point between two moves gets the direction half way between them (on a curve, the
+            # tangent; at a corner, the torch turns through it), not the direction of the move
+            # that leaves it (with that, every move ended leaning along the next one: across the
+            # travel at a square corner).
+            unit = seg / np.maximum(np.hypot(*seg.T), 1e-12)[:, None] if len(seg) else np.array([[1.0, 0.0]])
             tang = np.zeros((n, 3))
-            tang[:-1, :2] = seg
-            tang[-1, :2] = seg[-1] if len(seg) else (1.0, 0.0)
+            tang[0, :2], tang[-1, :2] = unit[0], unit[-1]
+            if n > 2:
+                both = unit[:-1] + unit[1:]
+                back = np.hypot(*both.T) < 1e-6  # straight back on itself: the way it leaves
+                tang[1:-1, :2] = np.where(back[:, None], unit[1:], both)
             tang /= np.maximum(np.linalg.norm(tang, axis=1), 1e-12)[:, None]
             axes /= np.maximum(np.linalg.norm(axes, axis=1), 1e-12)[:, None]
             perp = tang - (tang * axes).sum(axis=1)[:, None] * axes
