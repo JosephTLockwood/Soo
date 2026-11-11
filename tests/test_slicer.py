@@ -168,6 +168,26 @@ def test_seams_move_round_the_part():
     assert len(set(starts)) > 2  # not every layer starts at the same corner
 
 
+@pytest.mark.parametrize("tris", [box_tris(0, 0, 0, 60, 40, 80), box_tris(0, 0, 0, 60, 20, 80) + box_tris(0, 20, 0, 20, 60, 80)],
+                         ids=["box", "L"])
+def test_loops_start_on_a_straight_side_and_never_twice_at_one_place(tris):
+    """A loop starts where the ray from the island's centre, 37 deg further round each layer,
+    crosses it. Before, it started at the point nearest to a seam outside the part: a corner for
+    most directions (20 of 40 layers on this box, each corner 5-7 times)."""
+    plate = slicer.Plate(slicer.SliceSettings())
+    plate.add("p.stl", stl_binary(tris))
+    layers, _, _ = slicer.slice_plate(plate)
+    loops = [b.pts for L in layers for b in L.beads if b.closed and b.kind == "perimeter"]
+    assert len(loops) == 40
+
+    def turn(pts):  # deg the loop turns at its start point
+        u, v = pts[0] - pts[-2], pts[1] - pts[0]
+        return abs(math.degrees(math.atan2(u[0] * v[1] - u[1] * v[0], u @ v)))
+
+    assert sum(turn(p) > 20 for p in loops) <= 1
+    assert len({tuple(np.round(p[0], 0)) for p in loops}) >= 39
+
+
 def test_thin_tube_wall_is_one_centre_line_bead():
     r = sliced(stl_binary(tube_tris(42, 38, 20)))  # 4 mm wall, 6 mm bead
     assert "SLICE_THIN_WALL" in codes(r)

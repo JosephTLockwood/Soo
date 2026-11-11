@@ -626,16 +626,40 @@ class Bead:
     limit: np.ndarray | None = None  # (k,) [deposition] overhang limit of each point's weld position, deg
 
 
-def _loop_from(path, seam: np.ndarray) -> np.ndarray:
-    """The closed loop `path` starting (and ending) at its point nearest to `seam`, which
-    may lie inside an edge: a start on a straight side, not always at a corner."""
+def _loop_from(path, seam: np.ndarray, origin: np.ndarray | None = None) -> np.ndarray:
+    """The closed loop `path` starting (and ending) where the ray from `origin` towards `seam`
+    last crosses it: a point inside an edge, wherever the ray happens to fall. Without an origin,
+    at its point nearest to `seam`. (The nearest point to a
+    seam outside a polygon is a vertex for most directions: on a box, half of all loops started
+    at a corner, each corner 5-7 times in 40 layers. Measured 2026-11-10.)"""
     pts = _to_mm(path)
     a, b = pts, np.roll(pts, -1, axis=0)
     ab = b - a
-    t = np.clip(((seam - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-12), 0.0, 1.0)
-    near = a + t[:, None] * ab
-    k = int(np.argmin(((near - seam) ** 2).sum(axis=1)))
-    start = near[k]
+    k, start = -1, None
+    if origin is not None:
+        d, oa = seam - origin, a - origin
+        den = d[0] * ab[:, 1] - d[1] * ab[:, 0]
+        ok = np.abs(den) > 1e-12
+        den = np.where(ok, den, 1.0)
+        u = (oa[:, 0] * ab[:, 1] - oa[:, 1] * ab[:, 0]) / den  # along the ray
+        v = (oa[:, 0] * d[1] - oa[:, 1] * d[0]) / den  # along the edge
+        ok &= (u >= 0) & (v >= 0) & (v <= 1)
+        if ok.any():
+            k = int(np.argmax(np.where(ok, u, -np.inf)))
+            start = a[k] + v[k] * ab[k]
+        else:
+            # The ray misses (the centre lies outside the loop, in the notch of an L): the same
+            # share of the way round the loop as the ray's direction is of a full turn.
+            seg = np.hypot(*ab.T)
+            along = (math.atan2(d[1], d[0]) % (2 * math.pi)) / (2 * math.pi) * seg.sum()
+            cum = np.concatenate([[0.0], np.cumsum(seg)])
+            k = min(int(np.searchsorted(cum, along, "right")) - 1, len(seg) - 1)
+            start = a[k] + (along - cum[k]) / max(seg[k], 1e-12) * ab[k]
+    if start is None:
+        t = np.clip(((seam - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-12), 0.0, 1.0)
+        near = a + t[:, None] * ab
+        k = int(np.argmin(((near - seam) ** 2).sum(axis=1)))
+        start = near[k]
     pts = np.roll(pts, -(k + 1), axis=0)  # pts[-1] is the edge's start, pts[0] its end
     if np.allclose(start, pts[0], atol=1e-6):
         return np.vstack([pts, pts[:1]])
@@ -724,7 +748,8 @@ def _cover(beads: list[Bead], w: float) -> list:
     return out
 
 
-def _thin_beads(left: list, w: float, seam: np.ndarray, t_max: float | None = None) -> tuple[list[Bead], float]:
+def _thin_beads(left: list, w: float, seam: np.ndarray, t_max: float | None = None,
+                origin: np.ndarray | None = None) -> tuple[list[Bead], float]:
     """Centre-line beads for the strips of `left` (what the other beads leave) that are
     thinner than a bead (than `t_max`, when given): rings get a closed loop, strips an open
     bead end to end. Returns the beads and the thinnest strip's thickness."""
@@ -748,7 +773,7 @@ def _thin_beads(left: list, w: float, seam: np.ndarray, t_max: float | None = No
                 continue
             if len(core) > 1:  # a ring: the middle of the core, 0.1 t in from its outer edge
                 mid = [p for p in _offset([core[0]], -0.1 * t) if len(p) >= 3]
-                beads.append(Bead(_loop_from(mid[0] if len(mid) == 1 else core[0], seam), True, "wall"))
+                beads.append(Bead(_loop_from(mid[0] if len(mid) == 1 else core[0], seam, origin), True, "wall"))
             else:  # a strip: between the two sides of its core, from one far end to the other
                 pts = _to_mm(core[0])
                 a = int(np.argmax(((pts - pts[0]) ** 2).sum(axis=1)))
@@ -859,7 +884,7 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
         # reported (SLICE_NOT_DEPOSITED).
         one_t = math.inf
         if st.perimeters > 0 and not ringed and not [p for p in _offset(isl, -(w / 2 + s / 4)) if len(p) >= 3]:
-            one, one_t = _thin_beads(isl, w, seam, w + s / 2)
+            one, one_t = _thin_beads(isl, w, seam, w + s / 2, centre)
             mine += one
             if one and one_t >= w:
                 findings.append(Finding("SLICE_ONE_BEAD_WALL", Severity.INFO, layer, part, one_t,
@@ -872,7 +897,7 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
             if not paths:
                 break
             kind = "perimeter" if k < st.perimeters else "ring"
-            mine += [Bead(_loop_from(path, seam), True, kind) for path in paths]
+            mine += [Bead(_loop_from(path, seam, centre), True, kind) for path in paths]
             k += 1
         if st.infill and not ringed and one_t == math.inf:
             inset = w / 2 if st.perimeters == 0 else w / 2 + (st.perimeters - 1) * s + s
@@ -885,7 +910,7 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
         # (a one-bead wall thicker than the bead: what the bead leaves at its two faces is not a strip of its own)
         reach = w if one_t == math.inf or one_t < w else w + s / 2
         for _ in range(3):  # branches of a thin outline are picked up on later passes
-            thin, t = _thin_beads(_bool(isl, _cover(mine, reach), pyclipper.CT_DIFFERENCE), w, seam)
+            thin, t = _thin_beads(_bool(isl, _cover(mine, reach), pyclipper.CT_DIFFERENCE), w, seam, origin=centre)
             if not thin:
                 break
             mine += thin
