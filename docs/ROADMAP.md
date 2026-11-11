@@ -70,8 +70,8 @@ An independent review of every subsystem, then:
      same config). ⬜ The whole view (48 MB on the largest part) is still sent with every
      response; it only repeats unchanged content after a save or a pack change (every other
      edit re-analyses the program anyway), about 0.6 s to write plus the browser's parse.
-- ✅ The end-to-end smoke test (17 checks) and the screenshot script (14 screens) run against the real
-  back end.
+- ✅ `Soo.exe` rebuilt from the final code; the end-to-end smoke test and the screenshot script
+  (14 screens) pass against the real back end.
 
 ## 1. Software I can finish now
 

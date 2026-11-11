@@ -1,15 +1,15 @@
 {
  "part": "anchor",
- "read_s": 5.1,
+ "read_s": 3.2,
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 2.4,
+ "slice_s": 2.0,
  "slice_flags": {
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 0.0,
- "analysis_s": 1.1,
+ "analysis_s": 1.0,
  "moves": 4663,
  "planner": {
   "chains": null,

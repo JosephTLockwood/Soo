@@ -1,31 +1,30 @@
 {
  "part": "vase_lying",
- "read_s": 11.6,
+ "read_s": 9.6,
  "up": "+Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 31.2,
+ "slice_s": 31.5,
  "slice_flags": {
   "SLICE_BEAD_OVERHANG": 101,
   "SLICE_NO_SUPPORT": 101,
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 1491.9,
- "moves": 51842,
+ "analysis_s": 587.5,
+ "moves": 55688,
  "planner": {
   "chains": 3078,
   "regrips": 0,
-  "searches": 4172,
+  "searches": 3354,
   "no_pose_moves": 0,
   "check_disagrees_moves": 0
  },
  "warnings": {
   "GC_SHORT_BEAD": 8,
-  "ROBOT_SINGULARITY": 7,
-  "ROBOT_JOINT_SPEED": 1,
-  "ROBOT_WELD_TURN": 200,
-  "DIAGNOSTICS_TRUNCATED": 1
+  "ROBOT_SINGULARITY": 8,
+  "ROBOT_JOINT_SPEED": 3,
+  "ROBOT_WELD_TURN": 29
  },
  "empty_layers": 0,
  "errors": 0,

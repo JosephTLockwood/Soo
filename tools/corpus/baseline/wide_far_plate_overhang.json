@@ -9,7 +9,7 @@
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 0.0,
- "analysis_s": 0.4,
+ "analysis_s": 0.3,
  "moves": 634,
  "planner": {
   "chains": null,

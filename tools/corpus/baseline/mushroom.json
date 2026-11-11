@@ -4,14 +4,14 @@
  "up": "-Z",
  "turn": 0.0,
  "fits": true,
- "slice_s": 0.8,
+ "slice_s": 0.7,
  "slice_flags": {
   "SLICE_NO_SUPPORT": 1,
   "SLICE_BEAD_OVERHANG": 1,
   "SLICE_NOT_DEPOSITED": 1
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 8.0,
+ "analysis_s": 5.1,
  "moves": 3420,
  "planner": {
   "chains": 110,

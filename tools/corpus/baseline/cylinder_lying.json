@@ -4,10 +4,10 @@
  "up": "+Y",
  "turn": 0.0,
  "fits": true,
- "slice_s": 1.1,
+ "slice_s": 1.0,
  "slice_flags": {},
  "max_tilt_deg": 0.0,
- "analysis_s": 1.9,
+ "analysis_s": 1.7,
  "moves": 5490,
  "planner": {
   "chains": null,

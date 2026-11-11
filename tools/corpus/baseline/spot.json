@@ -1,6 +1,6 @@
 {
  "part": "spot",
- "read_s": 0.0,
+ "read_s": 0.1,
  "up": "-Z",
  "turn": 0.0,
  "fits": true,
@@ -11,17 +11,17 @@
   "SLICE_NOT_DEPOSITED": 2
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 29.8,
- "moves": 8232,
+ "analysis_s": 20.9,
+ "moves": 8262,
  "planner": {
   "chains": 356,
   "regrips": 0,
-  "searches": 365,
+  "searches": 361,
   "no_pose_moves": 0,
   "check_disagrees_moves": 0
  },
  "warnings": {
-  "ROBOT_WELD_TURN": 2
+  "ROBOT_SINGULARITY": 1
  },
  "empty_layers": 0,
  "errors": 0,

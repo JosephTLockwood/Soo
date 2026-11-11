@@ -1,10 +1,10 @@
 {
  "part": "stanford-bunny",
- "read_s": 0.7,
+ "read_s": 0.6,
  "up": "-X",
  "turn": 0.0,
  "fits": true,
- "slice_s": 4.2,
+ "slice_s": 4.6,
  "slice_flags": {
   "SLICE_MODEL": 1,
   "SLICE_BEAD_OVERHANG": 49,
@@ -13,20 +13,18 @@
   "SLICE_OPEN_SECTION": 1
  },
  "max_tilt_deg": 45.0,
- "analysis_s": 45.1,
- "moves": 14413,
+ "analysis_s": 30.8,
+ "moves": 14451,
  "planner": {
   "chains": 456,
   "regrips": 0,
-  "searches": 481,
+  "searches": 465,
   "no_pose_moves": 0,
   "check_disagrees_moves": 0
  },
  "warnings": {
   "GC_SHORT_BEAD": 6,
-  "ROBOT_SINGULARITY": 1,
-  "ROBOT_JOINT_SPEED": 1,
-  "ROBOT_WELD_TURN": 6
+  "ROBOT_WELD_TURN": 1
  },
  "empty_layers": 0,
  "errors": 0,
