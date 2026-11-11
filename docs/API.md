@@ -434,7 +434,7 @@ interface OrientationSuggestion { part_id: string; candidates: OrientationCandid
 ```
 
 - What the slicer found is in `program.diagnostics` with `stage: "slice"` (listed first), codes
-  `SLICE_OVERHANG`, `SLICE_NOT_DEPOSITED`, `SLICE_THIN_WALL`, `SLICE_OPEN_SECTION`, `SLICE_MODEL`,
+  `SLICE_OVERHANG`, `SLICE_NOT_DEPOSITED`, `SLICE_THIN_WALL`, `SLICE_ONE_BEAD_WALL`, `SLICE_OPEN_SECTION`, `SLICE_MODEL`,
   `SLICE_HEIGHT`; `line` is the layer's comment line in the generated G-code. With the torch
   tilting: `SLICE_BEAD_OVERHANG` / `SLICE_NO_SUPPORT` once per bead (`line` = its M100), `SLICE_TILT`
   (info); with `[deposition]` unknown, `SLICE_TILT_OFF` (info) instead. Slicer findings are

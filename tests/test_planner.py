@@ -136,7 +136,9 @@ def test_sliced_ramp_passes_end_to_end_through_the_api():
     assert prog["robot"]["status"] == "checked" and prog["robot"]["optimiser"]["status"] == "optimised"
     lins = [ln for ln in prog["krl"]["modules"][0]["src"].splitlines() if ln.startswith("LIN")]
     abc = {ln.split(",A ")[1].split("}")[0] for ln in lins}
-    assert len(abc) > 3  # the orientation changes along the path
+    # the first layer vertical, the leaning wall above it at 45 deg (one straight bead a layer, on
+    # the wall's centre line: the same orientation from end to end)
+    assert len(abc) >= 2 and any("B 45.000" in x for x in abc)
 
 
 def test_analyze_and_export_agree(cfg, tmp_path):

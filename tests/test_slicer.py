@@ -176,6 +176,44 @@ def test_thin_tube_wall_is_one_centre_line_bead():
     assert np.allclose(radii, 40, atol=0.5)
 
 
+def fill_ratio(result, area_mm2, perimeter_mm, layers, w=6.0, s=4.2):
+    """Bead material laid against what the section holds. A bead in a field fills s x h per mm;
+    a section holds its area less (w - s) / 2 per mm of edge (the outer flank of an edge bead)."""
+    return result.stats["weld_length_mm"] * s / layers / (area_mm2 - (w - s) / 2 * perimeter_mm)
+
+
+@pytest.mark.parametrize("t", [6.5, 7.0, 8.0])
+def test_wall_a_little_thicker_than_the_bead_is_one_centre_line_bead(t):
+    """6 mm bead, 4.2 mm step-over. Two perimeter beads (one per face) lay 2 x 4.2 of width on
+    a wall that holds t - 1.8: 79 % too much at 6.5 mm, 35 % at 8 (before, with no finding). One
+    bead on the centre line is the nearer fit up to w + s/2 = 8.1 mm, and what it leaves at the
+    faces is reported."""
+    r = sliced(stl_binary(tube_tris(40, 40 - t, 20)))
+    assert r.stats["beads"] == 10 and "SLICE_ONE_BEAD_WALL" in codes(r)  # one loop a layer
+    radii = np.hypot(*np.array(g1_points(r.text)).T)
+    assert np.allclose(radii, 40 - t / 2, atol=0.3)  # on the centre line
+    ring_area, ring_edge = math.pi * (40**2 - (40 - t) ** 2), 2 * math.pi * (80 - t)
+    assert 0.6 < fill_ratio(r, ring_area, ring_edge, 10) < 1.0
+    if t >= 7:  # 0.5 mm and more left bare at each face
+        assert "SLICE_NOT_DEPOSITED" in codes(r)
+
+    r = sliced(stl_binary(box_tris(0, 0, 0, 80, t, 20)))  # a straight wall
+    assert r.stats["beads"] == 10 and "SLICE_ONE_BEAD_WALL" in codes(r)
+    pts = np.array([(float(m[1]), float(m[2])) for m in re.finditer(r"^G[01] X(\S+) Y(\S+)", r.text, re.MULTILINE)])
+    # the part sits centred on the plate: the bead runs along Y 0, half way between the faces,
+    # from 0.4 t inside one end to 0.4 t inside the other
+    assert np.abs(pts[:, 1]).max() < 0.05
+    assert pts[:, 0].min() == pytest.approx(-40 + 0.4 * t, abs=0.3) and pts[:, 0].max() == pytest.approx(40 - 0.4 * t, abs=0.3)
+
+
+@pytest.mark.parametrize("t", [8.5, 10.2, 12.0])
+def test_wall_of_two_beads_keeps_its_two_perimeters(t):
+    r = sliced(stl_binary(tube_tris(40, 40 - t, 20)))
+    assert r.stats["beads"] == 20 and "SLICE_ONE_BEAD_WALL" not in codes(r)
+    ring_area, ring_edge = math.pi * (40**2 - (40 - t) ** 2), 2 * math.pi * (80 - t)
+    assert 0.8 < fill_ratio(r, ring_area, ring_edge, 10) < 1.3
+
+
 def test_bodies_that_touch_are_sliced_as_their_union():
     """An STL of several solids sharing faces and edges (a bridge: two piers and a deck; an L of two
     boxes): at the shared edges the cut has several segments per mesh edge. Before, those chains

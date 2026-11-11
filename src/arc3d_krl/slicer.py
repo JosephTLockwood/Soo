@@ -724,38 +724,78 @@ def _cover(beads: list[Bead], w: float) -> list:
     return out
 
 
-def _thin_beads(left: list, w: float, seam: np.ndarray) -> tuple[list[Bead], float]:
+def _thin_beads(left: list, w: float, seam: np.ndarray, t_max: float | None = None) -> tuple[list[Bead], float]:
     """Centre-line beads for the strips of `left` (what the other beads leave) that are
-    thinner than a bead: rings get a closed loop, strips an open bead end to end.
-    Returns the beads and the thinnest strip's thickness."""
+    thinner than a bead (than `t_max`, when given): rings get a closed loop, strips an open
+    bead end to end. Returns the beads and the thinnest strip's thickness."""
     beads: list[Bead] = []
     t_min = math.inf
+    t_max = w if t_max is None else t_max
     for comp in _islands(_offset(_offset(left, -SLIVER_MM / 2), SLIVER_MM / 2)):
         area = _area_mm2(comp)
         perim = sum(_length(np.vstack([_to_mm(p), _to_mm(p)[:1]])) for p in comp)
         if perim <= 0 or area < 0.25 * w * w:
             continue
-        t = 2 * area / perim  # mean thickness of a long strip
-        if not 0.15 * w <= t < w or perim / 2 < 2 * w:
+        # Mean thickness. A ring (two edges, no ends): area = t x length, perimeter = 2 x length.
+        # A strip has its two ends in the perimeter too: for a rectangle L x t, P = 2 (L + t) and
+        # A = L t, so t = (P - sqrt(P^2 - 16 A)) / 4 (2A/P reads an 80 x 8 wall as 7.3).
+        t = 2 * area / perim if len(comp) > 1 else (perim - math.sqrt(max(perim * perim - 16 * area, 0.0))) / 4
+        if not 0.15 * w <= t < t_max or perim / 2 < 2 * w:
             continue
+        # The core: what is left 0.4 t in from every edge, a band 0.2 t wide round the centre line.
         for core in _islands(_offset(comp, -0.4 * t)):
             if len(core[0]) < 3:
                 continue
-            if len(core) > 1:  # a ring: the core's outer edge runs round the centre line
-                beads.append(Bead(_loop_from(core[0], seam), True, "wall"))
-            else:  # a strip: one side of its thin core, from one far end to the other
+            if len(core) > 1:  # a ring: the middle of the core, 0.1 t in from its outer edge
+                mid = [p for p in _offset([core[0]], -0.1 * t) if len(p) >= 3]
+                beads.append(Bead(_loop_from(mid[0] if len(mid) == 1 else core[0], seam), True, "wall"))
+            else:  # a strip: between the two sides of its core, from one far end to the other
                 pts = _to_mm(core[0])
                 a = int(np.argmax(((pts - pts[0]) ** 2).sum(axis=1)))
                 b = int(np.argmax(((pts - pts[a]) ** 2).sum(axis=1)))
                 pts = np.roll(pts, -a, axis=0)
                 b = (b - a) % len(pts)
-                one, other = pts[:b + 1], np.vstack([pts[b:], pts[:1]])
-                side = one if _length(one) <= _length(other) else other[::-1]
+                one, other = pts[:b + 1], np.vstack([pts[b:], pts[:1]])[::-1]  # both from end a to end b
+                side = _midline(one, other, 0.2 * t)
                 if _length(side) < w:
                     continue
                 beads.append(Bead(side, False, "wall"))
             t_min = min(t_min, t)
     return beads, t_min
+
+
+def _midline(one: np.ndarray, other: np.ndarray, across: float) -> np.ndarray:
+    """The line half way between the two sides of a thin band (both given from the same end to
+    the same other end, the band about `across` wide). Each point of one side is paired with
+    the nearest point of the other. At the two ends the sides run into each other and the
+    pairs collapse into the corner: those are dropped and the line runs straight on to where
+    the band ends."""
+    if _length(one) > _length(other):
+        one, other = other, one
+    one, _ = _resample(one, max(across / 2, 0.1))
+    near = _nearest_on(other, one)
+    gap = np.hypot(*(one - near).T)
+    keep = gap >= 0.75 * np.median(gap)
+    if keep.sum() < 2:
+        return (one + near) / 2
+    mid = ((one + near) / 2)[keep]
+    ends = []
+    for end, inner, corner in ((mid[0], mid[1], one[0]), (mid[-1], mid[-2], one[-1])):
+        u = end - inner
+        n = math.hypot(*u)
+        ends.append(end + u / n * max(0.0, float((corner - end) @ u) / n) if n > 0 else end)
+    return _simplify(np.vstack([ends[0], mid[1:-1], ends[1]]), 0.01)
+
+
+def _nearest_on(line: np.ndarray, pts: np.ndarray) -> np.ndarray:
+    """For every point of `pts`, the nearest point on the open polyline `line`."""
+    if len(line) < 2:
+        return np.repeat(line[:1], len(pts), axis=0)
+    a, ab = line[:-1], line[1:] - line[:-1]
+    t = np.clip(((pts[:, None, :] - a[None]) * ab[None]).sum(axis=2) / np.maximum((ab * ab).sum(axis=1), 1e-12)[None], 0.0, 1.0)
+    near = a[None] + t[:, :, None] * ab[None]
+    k = ((near - pts[:, None, :]) ** 2).sum(axis=2).argmin(axis=1)
+    return near[np.arange(len(pts)), k]
 
 
 def _dot(island: list, w: float) -> Bead | None:
@@ -809,24 +849,43 @@ def _plan_layer(islands: list[list], st: SliceSettings, layer: int, part: str, f
         seam = centre + direction * reach
         mine: list[Bead] = []
         ringed = bool(rings and rings[n_isl])
+        # A wall nowhere thicker than a bead and half a step-over gets one bead on its centre line.
+        # An edge bead fills s/2 beyond its centre on the inner side and w/2 on the outer, so n
+        # beads s apart fill a wall of w + (n - 1) s, and a wall t thick needs t - (w - s) of
+        # bead-in-a-field width (s each). Two perimeter beads (one per side) lay 2 s whatever
+        # the wall: up to 79 % too much at t just over w (measured on tubes and straight walls,
+        # 2026-11-10). One bead lays s. The two errors are equal at t - (w - s) = 1.5 s, that is
+        # t = w + s/2: below it one bead is the nearer fit. What it leaves at the faces is
+        # reported (SLICE_NOT_DEPOSITED).
+        one_t = math.inf
+        if st.perimeters > 0 and not ringed and not [p for p in _offset(isl, -(w / 2 + s / 4)) if len(p) >= 3]:
+            one, one_t = _thin_beads(isl, w, seam, w + s / 2)
+            mine += one
+            if one and one_t >= w:
+                findings.append(Finding("SLICE_ONE_BEAD_WALL", Severity.INFO, layer, part, one_t,
+                                        "Layers {layers}: walls up to about {value:.1f} mm thick, between one bead and "
+                                        "two side by side, are written as one bead on their centre line (the deposit "
+                                        "is narrower than the model; two beads would lay more than the wall holds)"))
         k = 0
-        while k < st.perimeters or (ringed and k < MAX_RINGS):
+        while one_t == math.inf and (k < st.perimeters or (ringed and k < MAX_RINGS)):
             paths = [p for p in _offset(isl, -(w / 2 + k * s)) if len(p) >= 3]
             if not paths:
                 break
             kind = "perimeter" if k < st.perimeters else "ring"
             mine += [Bead(_loop_from(path, seam), True, kind) for path in paths]
             k += 1
-        if st.infill and not ringed:
+        if st.infill and not ringed and one_t == math.inf:
             inset = w / 2 if st.perimeters == 0 else w / 2 + (st.perimeters - 1) * s + s
             region = _offset(isl, -inset)
             angle = st.infill_angle_deg + (90.0 if layer % 2 else 0.0)
             mine += [Bead(p, False, "infill") for p in _infill(region, s, angle)]
         # Walls and strips thinner than a bead get one bead on their centre line.
-        t_min = math.inf
-        thin_any = False
+        t_min = one_t if one_t < w else math.inf
+        thin_any = one_t < w
+        # (a one-bead wall thicker than the bead: what the bead leaves at its two faces is not a strip of its own)
+        reach = w if one_t == math.inf or one_t < w else w + s / 2
         for _ in range(3):  # branches of a thin outline are picked up on later passes
-            thin, t = _thin_beads(_bool(isl, _cover(mine, w), pyclipper.CT_DIFFERENCE), w, seam)
+            thin, t = _thin_beads(_bool(isl, _cover(mine, reach), pyclipper.CT_DIFFERENCE), w, seam)
             if not thin:
                 break
             mine += thin
@@ -1528,6 +1587,8 @@ def diagnostics(findings: list[Finding | BeadFlag], layer_line: dict[int, int], 
             per_layer[f.layer] = f.value
         elif f.code in ("SLICE_THIN_WALL", "SLICE_DOT"):  # smallest: "down to"
             per_layer[f.layer] = min(per_layer[f.layer], f.value)
+        elif f.code == "SLICE_ONE_BEAD_WALL":  # thickest: "up to"
+            per_layer[f.layer] = max(per_layer[f.layer], f.value)
         else:  # areas: several islands of one layer add up
             per_layer[f.layer] += f.value
     for (code, part, message, severity), per_layer in groups.items():
