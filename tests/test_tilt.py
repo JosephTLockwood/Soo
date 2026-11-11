@@ -363,3 +363,27 @@ def test_the_torch_turns_into_an_overhang_without_a_step():
         step = np.degrees(np.arccos(np.clip((b.axes[:-1] * b.axes[1:]).sum(axis=1), -1, 1)))
         worst = max(worst, float(step.max()))
     assert worst < 15.0, worst
+
+
+def test_the_torch_passes_through_vertical_where_the_open_side_changes():
+    """A straight wall bead whose support below lies to its right along the first half and to its
+    left along the second (a thin wall whose contour crosses the one below, as on a vase lying on
+    its side). It leans out one way, then the other; at the change it must be vertical. Before, it
+    was at the full tilt on both sides of the change: 90 deg between two points 2 mm apart."""
+    st = slicer.SliceSettings.for_bead(6.0, 2.0)
+    bead = slicer.Bead(np.array([[0.0, 0.0], [80.0, 0.0]]), False, "wall")
+
+    def box(x0, y0, x1, y1):
+        return slicer._to_int(np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]]))
+
+    below = [box(-10, -7, 40, -1), box(40, 1, 90, 7)]  # the bead runs 1 mm outside the edge of each
+    zone = [box(-20, -20, 100, 20)]
+    slicer._orient_layer([bead], below, zone, 5, st, MOCK, [])
+    assert bead.axes is not None
+    x, tilt = bead.pts[:, 0], tilt_of(bead)
+    lean_y = bead.axes[:, 1]
+    assert tilt[x < 20].min() > 40 and tilt[x > 60].min() > 40  # the full tilt away from the change
+    assert lean_y[x < 20].min() > 0.6 and lean_y[x > 60].max() < -0.6  # away from the support: to opposite sides
+    assert tilt[np.abs(x - 40) < 1.5].max() < 8  # vertical where the side changes
+    step = np.degrees(np.arccos(np.clip((bead.axes[:-1] * bead.axes[1:]).sum(axis=1), -1, 1)))
+    assert step.max() < 15, step.max()

@@ -57,9 +57,10 @@ An independent review of every subsystem, then:
      loop itself, building the torch's shapes); Rust only if these times are still too long.
   7. ✅ The torch turns into an overhang without a step (the slicer ramped to half the tilt and then
      stepped to the full one: most ROBOT_WELD_TURN warnings came from that, not from the planner).
-     ⬜ The vase lying on its side keeps about 800 moves where the lean direction swings 20 deg and
-     more (corners, and where the open side of a wall changes); a signed-tilt formulation was tried
-     and measured worse on the other parts, so it is not in. ⬜ A regrip that also changes the
+     ✅ Where the open side of a wall changes along a bead the torch passes through vertical (it
+     flipped by up to 90 deg between two points). ⬜ The vase lying on its side keeps about 500
+     moves with 20 deg and more of axis change (27 over 35 deg), at corners of the path.
+     ⬜ A regrip that also changes the
      torch's orientation, so a large turn on a travel hop is a joint move at height instead of a
      swinging LIN.
   8. App. ✅ UI preferences (theme, panel height, open groups, export folder) are kept in the user's

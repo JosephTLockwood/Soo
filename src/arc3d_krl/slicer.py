@@ -1043,26 +1043,25 @@ def _resample(pts: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
     return np.vstack(out), np.array(vertex)
 
 
-def _most_tilted(axes: np.ndarray, s: np.ndarray, half: float, closed: bool) -> np.ndarray:
-    """For every point, the axis (row of `axes`, unit vectors) leaning furthest from vertical
-    within +-half of arc length (wrapping on a loop); the nearest one where several lean alike."""
-    n = len(axes)
+def _most_tilted(values: np.ndarray, tilt: np.ndarray, s: np.ndarray, half: float, closed: bool) -> np.ndarray:
+    """For every point, the row of `values` of the point with the largest `tilt` within +-half of
+    arc length (wrapping on a loop); the nearest one where several tilt alike."""
+    n = len(values)
     if n < 3 or half <= 0:
-        return axes
+        return values
     total = s[-1]
     if closed and total > 0:  # first and last points are the same
-        vals = np.vstack([axes[:-1]] * 3)
+        vals, key = np.vstack([values[:-1]] * 3), np.tile(tilt[:-1], 3)
         ss = np.concatenate([s[:-1] - total, s[:-1], s[:-1] + total])
     else:
-        vals, ss = axes, s
+        vals, key, ss = values, tilt, s
     lo = np.searchsorted(ss, s - half, "left")
     hi = np.searchsorted(ss, s + half, "right")
     best = np.searchsorted(ss, s, "left")
     for d in range(int((hi - lo).max())):
         j = np.minimum(lo + d, len(vals) - 1)
-        zj, zb = vals[j, 2], vals[best, 2]
         nearer = np.abs(ss[j] - s) < np.abs(ss[best] - s)
-        take = (lo + d < hi) & ((zj < zb - 1e-12) | ((np.abs(zj - zb) <= 1e-12) & nearer))
+        take = (lo + d < hi) & ((key[j] > key[best] + 1e-12) | ((np.abs(key[j] - key[best]) <= 1e-12) & nearer))
         best = np.where(take, j, best)
     return vals[best]
 
@@ -1136,15 +1135,17 @@ def _target_tilt(alpha: np.ndarray, dep) -> np.ndarray:
     return np.where(past_flat & (tilt < FLAT_BELOW_DEG + 1.0), min(FLAT_BELOW_DEG + 1.0, dep.max_tilt_deg), tilt)
 
 
-def _side_directions(pts: np.ndarray, out_dir: np.ndarray, closed: bool, w: float) -> np.ndarray:
+def _side_directions(pts: np.ndarray, out_dir: np.ndarray, closed: bool, w: float) -> tuple[np.ndarray, np.ndarray | None]:
     """The direction a wall bead leans out over its overhang: across the bead's path (its tangent
     smoothed over +-w along the bead), on the side the nearest-edge directions `out_dir` point to
     taken over the whole bead. The nearest point of the jagged support edge jumps from point to
     point; the path turns only as much as the part does (a circle of radius r: 1/r rad per mm).
-    Zero where out_dir is zero (nothing overhangs there); out_dir where the path has no direction."""
+    Zero where out_dir is zero (nothing overhangs there); out_dir where the path has no direction.
+    Also returns the side per point (+1 / -1 of the across-path direction, 0 where nothing
+    overhangs), or None where the path has no direction somewhere."""
     seg = np.diff(pts, axis=0)
     if not len(seg) or not np.abs(out_dir).any():
-        return out_dir
+        return out_dir, None
     unit = seg / np.maximum(np.hypot(seg[:, 0], seg[:, 1]), 1e-12)[:, None]
     tang = np.zeros_like(pts)
     tang[:-1] += unit
@@ -1165,7 +1166,8 @@ def _side_directions(pts: np.ndarray, out_dir: np.ndarray, closed: bool, w: floa
     across = _smooth((perp * out_dir).sum(axis=1)[:, None], s, w, closed)[:, 0]
     whole = 1.0 if (perp * out_dir).sum() >= 0 else -1.0
     side = np.where(np.abs(across) > 1e-9, np.sign(across), whole)
-    return np.where((has & (size > 1e-6))[:, None], side[:, None] * perp, out_dir)
+    return (np.where((has & (size > 1e-6))[:, None], side[:, None] * perp, out_dir),
+            np.where(has, side, 0.0) if (size > 1e-6).all() else None)
 
 
 # Every other tilted closed loop runs the other way (_orient_layer). A torch tilted outward all round
@@ -1203,6 +1205,7 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
         n = len(pts)
         alpha = np.zeros(n)
         out_dir = np.zeros((n, 2))
+        side: np.ndarray | None = None  # which side of the path each point leans to (_side_directions)
         if zone_edges is not None:
             dz, _ = _signed_distance(pts, zone_edges)
             reaches = dz < w / 2  # the bead's footprint reaches into the model's overhang
@@ -1226,7 +1229,7 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
                     alpha[idx] = 90.0
                     so = pts[idx] - ns[touch]
                     out_dir[idx] = so / np.maximum(np.hypot(so[:, 0], so[:, 1]), 1e-9)[:, None]
-            out_dir = _side_directions(pts, out_dir, bead.closed, w)
+            out_dir, side = _side_directions(pts, out_dir, bead.closed, w)
         target = np.radians(_target_tilt(np.nan_to_num(alpha, nan=90.0), dep))
         if bead.kind in ("infill", "dot"):
             # Infill rows are welded onto the layer below; only walls (perimeters, thin walls, the
@@ -1245,10 +1248,20 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
         # the window). Averaging the axes alone ramped up to half the tilt and then stepped to
         # the full one at the edge of the overhang: 20 deg and more between two points 2 mm
         # apart, hundreds of times a part (measured on the corpus, 2026-11-10).
-        smooth = _smooth(_most_tilted(axes, s, w, bead.closed), s, w, bead.closed)
+        smooth = _smooth(_most_tilted(axes, target, s, w, bead.closed), s, w, bead.closed)
         horiz = np.hypot(smooth[:, 0], smooth[:, 1])
         direction = np.where(horiz[:, None] > 1e-9, smooth[:, :2] / np.maximum(horiz, 1e-12)[:, None], out_dir)
         tilt = np.maximum(np.arctan2(horiz, smooth[:, 2]), target)
+        if side is not None and (side > 0).any() and (side < 0).any():
+            # The open side changes along this bead (a thin wall whose contour crosses the one
+            # below: it leans out on one side, then on the other). There the torch has to pass
+            # through vertical: full tilt on both sides of the change flipped it by up to 90 deg
+            # between two points. The tilt as a signed amount across the path, ramped the same
+            # way, passes through zero where the side changes and keeps its value elsewhere; the
+            # torch never tilts more than that.
+            signed = target * side
+            signed = _smooth(_most_tilted(signed[:, None], target, s, w, bead.closed), s, w, bead.closed)[:, 0]
+            tilt = np.minimum(tilt, np.abs(signed))
         axes = np.column_stack([np.sin(tilt)[:, None] * direction, np.cos(tilt)])
         if laps is not None and ALTERNATE_TILTED_LOOPS and bead.closed and math.degrees(float(tilt.max())) >= TILT_MIN_DEG:
             if laps[0] % 2:  # the other way round, from the same start (a loop repeats it at the end)

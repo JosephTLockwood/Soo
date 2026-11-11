@@ -139,8 +139,12 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   then the average over ±w; never below what a point needs). Until 2026-11-10 the axes alone were
   averaged: a ramp to half the tilt, then a step to the full one at the edge of the overhang (20 deg
   and more between two points 2 mm apart: the vase 712 such moves -> 1, the 60 deg cone 61 -> 0, the
-  armadillo 131 -> 7). Still open: the vase lying on its side keeps 810 (the lean direction itself
-  swings at corners and where the open side changes). Then lead/lag about the travel. Points are written where the axis
+  armadillo 131 -> 7). Where the open side of a wall changes along a bead (a thin wall whose contour
+  crosses the one below: it leans out one way, then the other) the tilt is also held to the signed
+  amount across the path, ramped the same way, so the torch passes through vertical at the change
+  instead of flipping by up to 90 deg between two points (the vase lying on its side: moves over
+  35 deg 243 -> 27, over 20 deg 810 -> 506; the rest are corners of the path). Then lead/lag about
+  the travel. Points are written where the axis
   turned 5 deg (keeps the interpolated axis within 0.2 deg on a 15-45 deg wall; the robot check
   samples every 5 deg too).
 - **Loop direction** (2026-10-25): every other *tilted* closed loop runs the other way (counted across
