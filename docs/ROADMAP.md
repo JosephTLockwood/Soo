@@ -54,8 +54,8 @@ An independent review of every subsystem, then:
      at height instead of a swinging LIN; the 200 weld-turn warnings on the lying vase.
   8. App. ✅ UI preferences (theme, panel height, open groups, export folder) are kept in the user's
      settings file: Soo.exe has a new port, so a new browser origin with empty storage, every
-     launch. ⬜ Saving the config during planning restarts it; the 48 MB view is re-sent on every
-     edit; the playback bar overlaps the title block at 1280x800.
+     launch. ✅ The playback bar wraps at 1280x800 instead of running under the title block.
+     ⬜ Saving the config during planning restarts it; the 48 MB view is re-sent on every edit.
 - ✅ The end-to-end smoke test (17 checks) and the screenshot script (14 screens) run against the real
   back end.
 

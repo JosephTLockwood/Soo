@@ -75,7 +75,9 @@ export function PlaybackBar({ program }: { program: ProgramView }) {
   };
   const btn = "inline-flex size-7 items-center justify-center rounded text-muted hover:bg-hover hover:text-fg disabled:opacity-35 disabled:hover:bg-transparent";
   return (
-    <div className="overlay pointer-events-auto flex w-full items-center gap-2 px-2 py-1.5">
+    // Narrow windows (1280 wide: 528 px next to the title block): the bar wraps instead of
+    // running under the title block; the readout then sits on a second row, at the right.
+    <div className="overlay pointer-events-auto flex w-full flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1.5">
       <Tooltip content={playing ? "Pause" : "Play the robot along the path"} shortcut="Space">
         <button
           aria-label={playing ? "Pause" : "Play"}
@@ -128,7 +130,7 @@ export function PlaybackBar({ program }: { program: ProgramView }) {
         />
       </div>
       <AheadToggle />
-      <div className="w-[150px] shrink-0 text-right font-mono text-2xs leading-tight text-muted tnum">
+      <div className="ml-auto w-[150px] shrink-0 text-right font-mono text-2xs leading-tight text-muted tnum">
         <div>
           <span className="font-semibold text-fg">{line != null ? `L${line}` : "—"}</span> · {int(index + 1)}/{int(n)}
         </div>
