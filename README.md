@@ -44,7 +44,7 @@ written), `2` production blocked.
 ## Layout
 
 ```
-src/arc3d_krl/      converter: gcode → toolpath → plan → robot check → krl → export, analysis;
+src/arc3d_krl/      converter: gcode → toolpath → plan → posture planning + robot check → krl → export, analysis;
                     slicer.py makes that G-code from a STEP / STL part
 src/arc3d_krl/app/  FastAPI back end + desktop shell (pywebview)
 src/arc3d_krl/robots/  robot library: catalog.json, meshes/, KUKA's Apache-2.0 LICENSE (generated)
