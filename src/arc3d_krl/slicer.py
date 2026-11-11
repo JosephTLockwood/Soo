@@ -1043,6 +1043,30 @@ def _resample(pts: np.ndarray, step: float) -> tuple[np.ndarray, np.ndarray]:
     return np.vstack(out), np.array(vertex)
 
 
+def _most_tilted(axes: np.ndarray, s: np.ndarray, half: float, closed: bool) -> np.ndarray:
+    """For every point, the axis (row of `axes`, unit vectors) leaning furthest from vertical
+    within +-half of arc length (wrapping on a loop); the nearest one where several lean alike."""
+    n = len(axes)
+    if n < 3 or half <= 0:
+        return axes
+    total = s[-1]
+    if closed and total > 0:  # first and last points are the same
+        vals = np.vstack([axes[:-1]] * 3)
+        ss = np.concatenate([s[:-1] - total, s[:-1], s[:-1] + total])
+    else:
+        vals, ss = axes, s
+    lo = np.searchsorted(ss, s - half, "left")
+    hi = np.searchsorted(ss, s + half, "right")
+    best = np.searchsorted(ss, s, "left")
+    for d in range(int((hi - lo).max())):
+        j = np.minimum(lo + d, len(vals) - 1)
+        zj, zb = vals[j, 2], vals[best, 2]
+        nearer = np.abs(ss[j] - s) < np.abs(ss[best] - s)
+        take = (lo + d < hi) & ((zj < zb - 1e-12) | ((np.abs(zj - zb) <= 1e-12) & nearer))
+        best = np.where(take, j, best)
+    return vals[best]
+
+
 def _smooth(values: np.ndarray, s: np.ndarray, half: float, closed: bool) -> np.ndarray:
     """Moving average of rows of `values` over arc length s within +-half (wrapping on a loop)."""
     if len(values) < 3 or half <= 0:
@@ -1163,7 +1187,7 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
     the bead only touches the side of an earlier bead of this layer; NaN when it touches
     nothing. Only points whose bead reaches into `zone` (_overhang_zone; None on the first
     layer) can overhang at all. A wall bead's torch tilts across its path towards the open side
-    (_side_directions) by min(alpha, max_tilt_deg), smoothed along the bead over +-one bead width; an infill bead's stays
+    (_side_directions) by min(alpha, max_tilt_deg), ramped in over two bead widths before the overhang; an infill bead's stays
     vertical (it is measured and flagged all the same); lead/lag then turns it along the travel.
     Tilting does not remove gravity: alpha is checked against the limit of the weld position
     the torch ends up in. laps: tilted closed loops so far (ALTERNATE_TILTED_LOOPS), counted on."""
@@ -1213,10 +1237,15 @@ def _orient_layer(beads: list[Bead], below: list, zone: list | None, layer: int,
         axes = np.column_stack([np.sin(target)[:, None] * out_dir, np.cos(target)])
         seg = np.diff(pts, axis=0)
         s = np.concatenate([[0.0], np.cumsum(np.hypot(seg[:, 0], seg[:, 1]))])
-        # Smoothing turns the torch in gradually (it starts tilting before the overhang does) but
-        # never leaves a point less tilted than it needs: the direction comes from the average,
-        # the tilt is the larger of the average's and the point's own.
-        smooth = _smooth(axes, s, w, bead.closed)
+        # The torch turns in gradually: it starts tilting two bead widths before the overhang does
+        # and is at the full tilt where the overhang starts. Each point first takes the most tilted
+        # axis within one bead width of it, then the average over one bead width either side: a
+        # straight ramp with no step, and no point less tilted than it needs (the tilt is still
+        # the larger of the average's and the point's own, for where the direction turns within
+        # the window). Averaging the axes alone ramped up to half the tilt and then stepped to
+        # the full one at the edge of the overhang: 20 deg and more between two points 2 mm
+        # apart, hundreds of times a part (measured on the corpus, 2026-11-10).
+        smooth = _smooth(_most_tilted(axes, s, w, bead.closed), s, w, bead.closed)
         horiz = np.hypot(smooth[:, 0], smooth[:, 1])
         direction = np.where(horiz[:, None] > 1e-9, smooth[:, :2] / np.maximum(horiz, 1e-12)[:, None], out_dir)
         tilt = np.maximum(np.arctan2(horiz, smooth[:, 2]), target)

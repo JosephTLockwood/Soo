@@ -134,8 +134,13 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   (31 deg). A wall bead leans **across its path** towards the open side (`_side_directions`: the
   path's tangent smoothed over ±w turns only as much as the part does; the nearest point of the
   jagged support edge jumped from point to point). **Infill stays vertical** (welded onto the layer
-  below; its overhang is still measured and flagged). Smoothed over ±one bead width along the bead,
-  never below what a point needs; then lead/lag about the travel. Points are written where the axis
+  below; its overhang is still measured and flagged). The tilt ramps in over the two bead widths
+  before an overhang and is full where it starts (each point takes the most tilted axis within ±w,
+  then the average over ±w; never below what a point needs). Until 2026-11-10 the axes alone were
+  averaged: a ramp to half the tilt, then a step to the full one at the edge of the overhang (20 deg
+  and more between two points 2 mm apart: the vase 712 such moves -> 1, the 60 deg cone 61 -> 0, the
+  armadillo 131 -> 7). Still open: the vase lying on its side keeps 810 (the lean direction itself
+  swings at corners and where the open side changes). Then lead/lag about the travel. Points are written where the axis
   turned 5 deg (keeps the interpolated axis within 0.2 deg on a 15-45 deg wall; the robot check
   samples every 5 deg too).
 - **Loop direction** (2026-10-25): every other *tilted* closed loop runs the other way (counted across

@@ -318,3 +318,48 @@ def test_a_thin_wall_that_leans_tilts_the_torch_over_the_overhang_all_round(lean
             towards += int((bead.axes[tilted, 0] > 0).sum())
             away += int((bead.axes[tilted, 0] <= 0).sum())
     assert towards > 100 and away == 0, (towards, away)
+
+
+def half_flared_tube(r=40.0, t=4.0, h=24.0, n=120):
+    """A thin-walled tube whose wall flares out over half its circumference (up to 45 deg at the
+    middle of that half, less towards its ends) and stands vertical over the other half: along
+    each layer's bead the overhang grows past the flat limit, where the torch has to start
+    tilting (0 to 31 deg at once), and falls below it again."""
+    def ring(z, inner):
+        out = []
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            flare = z * max(0.0, math.sin(a))  # 45 deg at its middle: out by as much as up
+            rad = r + flare - (t if inner else 0.0)
+            out.append(np.array([rad * math.cos(a), rad * math.sin(a), z]))
+        return out
+
+    tris = []
+    levels = np.linspace(0.0, h, 13)
+    for z0, z1 in zip(levels[:-1], levels[1:]):
+        o0, o1, i0, i1 = ring(z0, False), ring(z1, False), ring(z0, True), ring(z1, True)
+        for k in range(n):
+            j = (k + 1) % n
+            tris += [(o0[k], o0[j], o1[j]), (o0[k], o1[j], o1[k]), (i0[k], i1[j], i0[j]), (i0[k], i1[k], i1[j])]
+    ob, ib, ot, it = ring(0.0, False), ring(0.0, True), ring(h, False), ring(h, True)
+    for k in range(n):
+        j = (k + 1) % n
+        tris += [(ob[k], ib[j], ob[j]), (ob[k], ib[k], ib[j]), (ot[k], ot[j], it[j]), (ot[k], it[j], it[k])]
+    return stl_binary(tris)
+
+
+def test_the_torch_turns_into_an_overhang_without_a_step():
+    """Where an overhang starts part way along a bead, the torch is at the full tilt there and
+    has turned in evenly over the two bead widths before it. Before, it ramped up to half the
+    tilt and then stepped to the full one at the edge of the overhang: 20 deg and more between
+    two points 2 mm apart, hundreds of times on a corpus part."""
+    _, layers, _, _ = slice_file(half_flared_tube())
+    beads = [b for L in layers[3:] for b in L.beads if b.axes is not None]
+    assert beads
+    worst = 0.0
+    for b in beads:
+        tilt = tilt_of(b)
+        assert tilt.max() > 40 and tilt.min() < 1  # the flared half leans, the far side of the vertical half does not
+        step = np.degrees(np.arccos(np.clip((b.axes[:-1] * b.axes[1:]).sum(axis=1), -1, 1)))
+        worst = max(worst, float(step.max()))
+    assert worst < 15.0, worst

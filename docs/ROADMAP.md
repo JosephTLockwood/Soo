@@ -50,8 +50,13 @@ An independent review of every subsystem, then:
      layer no bead fits) below every orientation that can start.
   6. Planner speed: Benchy 15 s (12 s before), the lying vase about 25 min with four jobs running.
      Collision tests dominate; chains could be searched in parallel processes.
-  7. A regrip that also changes the torch's orientation, so a large turn on a travel hop is a joint move
-     at height instead of a swinging LIN; the 200 weld-turn warnings on the lying vase.
+  7. ✅ The torch turns into an overhang without a step (the slicer ramped to half the tilt and then
+     stepped to the full one: most ROBOT_WELD_TURN warnings came from that, not from the planner).
+     ⬜ The vase lying on its side keeps about 800 moves where the lean direction swings 20 deg and
+     more (corners, and where the open side of a wall changes); a signed-tilt formulation was tried
+     and measured worse on the other parts, so it is not in. ⬜ A regrip that also changes the
+     torch's orientation, so a large turn on a travel hop is a joint move at height instead of a
+     swinging LIN.
   8. App. ✅ UI preferences (theme, panel height, open groups, export folder) are kept in the user's
      settings file: Soo.exe has a new port, so a new browser origin with empty storage, every
      launch. ✅ The playback bar wraps at 1280x800 instead of running under the title block.
