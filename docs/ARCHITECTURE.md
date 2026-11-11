@@ -147,7 +147,27 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 - **Features narrower than the bead** (2026-10-25): an island no loop, strip or infill fits in (a pin,
   a strut) gets one short bead through its centre along its long axis, area / bead width long (its
   volume: a 6 mm pillar with a 6 mm bead, 4.7 mm), torch vertical, SLICE_DOT (info). Not a dwell
-  with the arc on: that timing is not designed. Slivers under 0.25 w² are left out as before.
+  with the arc on: that timing is not designed. Slivers under 0.25 w² are left out as before,
+  except where one is a part's whole section in a layer above its first beads (a neck, a tip:
+  2026-11-10): left out, what is above would be welded onto nothing.
+- **Walls between one and two beads** (2026-11-10): a bead in a field fills its step-over s per mm,
+  an edge bead w/2 on its outer side, so a wall t thick holds t - (w - s) of bead width and n beads
+  fill w + (n - 1) s. A perimeter on each face laid 2 s whatever the wall: 79 % too much at 6.5 mm
+  (6 mm bead, 4.2 mm step-over), with no finding. An island nowhere thicker than w + s/2 (where one
+  bead's shortfall equals two beads' excess) is now one bead on its centre line, SLICE_ONE_BEAD_WALL
+  (info), and what it leaves at the faces is SLICE_NOT_DEPOSITED. The worst error is a third either
+  way. Centre-line beads run on the centre line (rings: the middle of the core; strips: half way
+  between the core's sides, straight on to its ends); a strip's thickness counts its two ends
+  ((P - sqrt(P² - 16 A)) / 4, not 2A/P).
+- **Seams** (2026-11-10): a loop starts where the ray from the island's centre, 37 deg further round
+  each layer, crosses it (where the ray misses, the same share of the way round the loop). Before:
+  the loop's nearest point to a seam outside the part, a vertex for most directions (half of all
+  loops on a box started at a corner, each corner 5-7 times in 40 layers).
+- **Lead/lag direction** (2026-11-10): the travel direction at a point is half way between the move
+  that arrives and the one that leaves (the tangent on a curve), since the controller turns the
+  torch evenly along each move to the axis written at its end.
+- **Layers without beads** (2026-11-10): SLICE_EMPTY_LAYER (warning) where a layer has none under
+  layers that have some.
 - **Tiny loops** (2026-10-25, measured, no rule added): a leaning torch on a loop a few mm round
   precesses a full turn in that loop. On the test corpus (15 generated shapes, 6 open test models,
   the reference parts) no robot error fell on a tilted loop shorter than 57 mm (3 bead-width
@@ -171,6 +191,12 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   with several cut segments. `section()` keeps them all; every body's cut is closed, so any chaining
   gives the same winding number and the non-zero union is the union of the bodies. Before, those
   chains broke and the whole section was dropped.
+- **Meshes with holes** (2026-11-10): where the mesh is open the cut is an open outline. Each open end
+  is joined straight to the nearest open start (its own closes the loop; the pieces of one outline cut
+  by several holes join back in order), with SLICE_OPEN_SECTION (warning) giving the widest gap.
+  Before, an open outline was left out, usually with the whole layer (the Stanford bunny: 20 of 75).
+- **Suggest orientation** ranks a candidate whose first layer is under 0.25 w² (no bead fits: a part
+  standing on a tip) below every candidate that can start (2026-11-10).
 
 ## Robot check (v1.1)
 
@@ -357,7 +383,8 @@ configuration per program, up to 16 plan / check / ban "repair rounds").
   A1/A2/A4/A6 representation (+-360) inside the joint limits; a move with `TR` or the constant
   `[orientation]` has one turn.
 - **One motion model** (`robot.RobotScene`): a move between two postures is followed at the points the
-  robot check samples (`robot.lin_sample_count`: every 5 mm and every 5 deg of torch turn), with the
+  robot check samples (`robot.lin_sample_count`: every 5 mm and every 5 deg of torch turn, or less
+  where the torch needs it: at most 2 (r + margin) / L for each torch capsule, `robot.ori_sample_deg`), with the
   orientation turned the shortest way and the joints followed from the start posture: reachable, off
   the wrist singularity, no joint step over 90 deg, inside the limits, no `[cell]` or as-built collision,
   and arriving at the planned posture, not a whole turn away. The search first takes two postures as
