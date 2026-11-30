@@ -63,6 +63,8 @@ G-code text
   └─ robot.py      KR 6 R1840-2 arc HW kinematics (FK + analytic IK, 8 branches) and the
                    robot check of the planned path: reach, joint limits, wrist singularity,
                    configuration change, joint speed, capsule-vs-box collisions ([robot], [cell])
+  └─ planner.py    posture planning per chain of moves (the turn about the wire, the arm's
+                   configuration, regrips between beads), then that robot check on the result
   └─ krl.py        emit .src/.dat per module (mock only today), with a trace map
                    (module, KRL line) → G-code line
   └─ export.py     mode gate (mock / production), report.json + report.md + config copy
@@ -219,10 +221,11 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   KUKA's own descriptions agree with `JOINT_SIGN` (A1/A4/A6 negative about their axes).
   That supports item 12 below but doesn't replace jogging A1 + on the cell.
 - Every LIN is sampled at ≤ 5 mm; the first move (from the unknown start pose) only at its
-  end. One configuration branch is used for the **whole** program, chosen at the first point
-  as the one nearest `[robot] home_joints` (or 0,-90,90,0,45,0): a KUKA LIN cannot change
-  configuration, and ARC3D writes only LINs. A point only another branch can reach is a
-  `config_change` error. A4/A6 (and A1/A2) are unwrapped along the path within their limits.
+  end. The check itself follows one configuration branch along a run of LINs, starting from
+  the one nearest `[robot] home_joints` (or 0,-90,90,0,45,0): a KUKA LIN cannot change
+  configuration, and a point only another branch can reach is a `config_change` error. Since
+  2026-11-10 the posture planning (below) chooses the branch per chain of moves and joins chains
+  with PTP regrips, so a program is no longer held to one branch. A4/A6 (and A1/A2) are unwrapped along the path within their limits.
 - Errors: unreachable, joint limit, |A5| < `wrist_singularity_deg`, joint flip > 90° between
   samples (shoulder singularity), configuration change, collision. Warnings: |A5| <
   `wrist_warning_deg`, joint speed above `max_speed_deg_s` (only when given; estimated from
@@ -248,7 +251,7 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
   material are generated, and they're looked up in a uniform 3D grid (built only when some
   point needs it; long beads are split into cell-sized pieces), so the cost stays small
   (100k moves, 50 layers: about 5 s for the whole analysis). The check runs in chunks and stops
-  with an error (`ROBOT_AS_BUILT_INCOMPLETE`) after collisions on 10 moves or 10 s.
+  with an error (`ROBOT_AS_BUILT_INCOMPLETE`) after collisions on 10 moves (no time limit).
 - The whole robot check refuses paths needing more than 2,000,000 samples (10 km of path):
   `ROBOT_PATH_TOO_LONG`, an error. Points are spaced 2 mm
   (TCP 1 mm), and half that spacing is added to the clearance so no contact is missed.
@@ -256,8 +259,9 @@ values in the mock config, unknown in the template) and *Tilt the torch* on, the
 - Known gaps, listed in every report: guarding walls not modelled; fixtures, clamps and
   the substrate are not modelled (the part only through the as-built check).
 - Errors block export (`stage_failed: "robot"`) only when `[robot]` is mock or verified.
-  With `[robot]` unknown the check reports NOT CHECKED and blocks nothing. KRL output is
-  unchanged by the check (no joint values, no S/T).
+  With `[robot]` unknown the check reports NOT CHECKED and blocks nothing. The postures the
+  planning chose go into the KRL as joint targets (the first point, and every regrip) when
+  `[speeds] regrip_axis_percent` is set; no S/T is written.
 
 ## KRL choices (v1)
 
@@ -423,6 +427,8 @@ configuration per program, up to 16 plan / check / ban "repair rounds").
   arm goes, not only what the report says. Check them in the simulator before any regrip runs.
 - **Measured** (mock cell, the G-code of the 2026-10-25 baseline, three runs side by side): all 23
   corpus and reference parts 0 robot errors in one pass; the upright vase 98 s (302-441 s before).
+  The current baseline (2026-11-10, `tools/corpus/baseline/`, re-sliced with the tilt ramp) is 25
+  runs with 0 robot errors; the upright vase takes 155 s there.
 - **Not done yet**: a regrip that also changes the tool's orientation (today the posture changes at
   one pose, and the turn to the next bead's orientation is a LIN); the cone around the requested axis;
   searching chains in parallel processes.

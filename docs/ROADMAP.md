@@ -160,7 +160,9 @@ An independent review of every subsystem, then:
 - ✅ **Research: how others plan the turn about the tool axis** (2026-10-25, docs/RESEARCH_POSE_PLANNING.md):
   Soo's graph search is the standard method (Descartes, Zhang et al. RA-L 2021, Malhan et al. T-ASE 2023);
   north star Zhang 2021 (BSD code): orientation cone only at failing waypoints, swept-volume edges.
-- ⬜ **Arm configuration change at travel moves** (to decide; measured 2026-10-25: PTP unwinding at every
+- ✅ **Arm configuration change at travel moves** (done 2026-11-10 as regrips, section 0: a lift, a PTP
+  and a lower between beads; the lying vase now plans with 0 errors. The rest of this item is the note as
+  it stood before; measured 2026-10-25: PTP unwinding at every
   travel move removes the lying vase's A6 errors but needs a higher travel lift: 39 -> 44 errors as is): one configuration (S/T) per program today, as a
   LIN cannot change it. A PTP at a travel move could switch the wrist where a part needs it (the lying 45°
   cone held A4 near its limit). Changes the KRL output.

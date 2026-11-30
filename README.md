@@ -27,7 +27,9 @@ Front-end development: `python -m arc3d_krl.app --dev` (API on 127.0.0.1:8765, t
 plus `npm run dev` in `frontend/`. See `frontend/README.md`.
 
 Build the single-file app: `powershell -ExecutionPolicy Bypass -File scripts\build_app.ps1`
-(installs, builds the front end, runs all tests, then PyInstaller → `dist\Soo.exe`).
+(installs, builds the front end, runs the Python tests, then PyInstaller → `dist\Soo.exe`).
+The front-end tests are separate: `npm test` in `frontend/`. To drive the real UI against a
+running app: `dist\Soo.exe --dev --port 8765`, then `node scripts\e2e_smoke.mjs`.
 
 ## Command line
 
@@ -66,8 +68,8 @@ In the sidebar's **Robot** group, **Change robot…** fills in the kinematics, j
 limits and joint speeds from a list: 43 KUKA 6-axis models (KR AGILUS, KR CYBERTECH incl. the
 arc-welding KR 8 R1440-2 / R2100-2 arc HW, KR IONTEC, KR QUANTEC, KR FORTEC, LBR iisy) plus
 the cell's own KR 6 R1840-2 arc HW (dims from the cell CAD matching KUKA's datasheet, limits
-and speeds from the datasheet; not in KUKA's ROS set, so no meshes). Where KUKA
-provides meshes, the 3D view draws the real robot instead of the capsule stand-in. A chosen
+and speeds from the datasheet; not in KUKA's ROS set, so its meshes come from the cell CAD).
+Where an entry has meshes, the 3D view draws the real robot instead of the capsule stand-in. A chosen
 robot is still **Mock**: its limits are KUKA's nominal ranges, not the controller's software
 limits (see `docs/MAKING_CONFIG_REAL.md`).
 
@@ -105,7 +107,9 @@ Output goes to `build\packs\` (not committed). Format, recipes and the full list
 ## Supported G-code (for now)
 
 `G0 G1 G2 G3 G4 G17 G20 G21 G90 G94`, `M2 M30`, words `X Y Z I J F P N`, plus the
-configured deposition markers (`M100`/`M101` while testing). Everything else is an error
+configured deposition markers (`M100`/`M101` while testing) and Soo's own tool-orientation
+words on `G0`/`G1` lines: `TX TY TZ` (the tool axis, a unit vector in the work frame) and `TR`
+(the turn about it). Soo's slicer writes them, so every sliced `_source.gcode` has them. Everything else is an error
 with a line number and a reason, including `G18`/`G19`, `G91`, `A/B/C`, `E`, `S` and
 spindle codes.
 
@@ -135,7 +139,9 @@ spindle codes.
   included): reading stops with an error at the line that crosses that.
 
 `examples/` has `square.gcode` (the brief), `two_layer_arcs.gcode` (two layers with
-arcs) and `errors.gcode` (deliberate mistakes, one per marked line).
+arcs), `errors.gcode` (deliberate mistakes, one per marked line), `tilted_square.gcode` (tool
+axis words), the test parts `round_tube`, `square_tube`, `cone` and `cone_point`, and STL models
+in `parts/`. The app's start screen offers the G-code ones except the two squares.
 
 Changing the golden KRL: run `$env:UPDATE_GOLDEN=1; python -m pytest -k golden` (then
 `Remove-Item Env:UPDATE_GOLDEN`), and read the

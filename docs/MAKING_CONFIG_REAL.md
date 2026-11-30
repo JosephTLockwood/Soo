@@ -11,8 +11,10 @@ below; later steps depend on earlier ones (the BASE needs a calibrated TCP, and 
 
 ## 0. Set up a real config file in Soo
 
-1. In Soo: **Open config** → `config/cell.template.toml` (every section `unknown`), or keep
-   the mock and use **Save as** to make a copy (e.g. `config/cell_lssu.toml`).
+1. In Soo: **Open config…** (the folder icon in the Cell config header) →
+   `config/cell.template.toml` from the source checkout (every section `unknown`), or keep
+   the mock and use **Save as…** to make a copy (e.g. `config/cell_lssu.toml`). With only
+   `Soo.exe` there is no template file: use **Save as…**.
 2. Fill sections in as values become available. A filled-in but unmeasured value stays
    **Mock**. Only a value measured or confirmed on the real cell becomes **Verified**.
 3. Marking a section Verified asks who verified it and when. A verified section is locked:
@@ -36,9 +38,10 @@ below; later steps depend on earlier ones (the BASE needs a calibrated TCP, and 
 
 | Section | Source | Who |
 |---|---|---|
-| **Robot model** | Start with **Change robot…** in the sidebar's Robot group (or **Choose from library…** in this section) and pick the installed model (check the type plate; our cell's KR 6 R1840-2 arc HW is the "ARC3D cell" entry: dims from the cell CAD matching KUKA datasheet 0000-355-822 V3.1, limits and speeds from that datasheet, no 3D meshes because KUKA's ROS set doesn't include it). That fills in dims, joint limits and speeds and keeps the section **Mock**. Then confirm before setting Verified: dimensions against the KUKA datasheet or iiQWorks.Sim's robot model (and `docs/cell_cad_findings.md` §8); **joint limits against the controller's software limits ($SOFTN_END / $SOFTP_END)**, which can be tighter than the library's nominal ranges, so edit them to match; max joint speeds against the datasheet. Editing the dims after choosing turns off the robot meshes in the 3D view (they would no longer fit). Also confirm the A1/A4/A6 sign conventions against the smartPAD readout (jog A1 +, see which way it turns). | Team plus KUKA documentation |
+| **Robot model** | Start with **Change robot…** in the sidebar's Robot group (or **Choose from library…** in this section) and pick the installed model (check the type plate; our cell's KR 6 R1840-2 arc HW is the "ARC3D cell" entry: dims from the cell CAD matching KUKA datasheet 0000-355-822 V3.1, limits and speeds from that datasheet, 3D meshes from the cell CAD because KUKA's ROS set doesn't include it). That fills in dims, joint limits and speeds and keeps the section **Mock**. Then confirm before setting Verified: dimensions against the KUKA datasheet or iiQWorks.Sim's robot model (and `docs/cell_cad_findings.md` §8); **joint limits against the controller's software limits ($SOFTN_END / $SOFTP_END)**, which can be tighter than the library's nominal ranges, so edit them to match; max joint speeds against the datasheet. Editing the dims after choosing turns off the robot meshes in the 3D view (they would no longer fit). Also confirm the A1/A4/A6 sign conventions against the smartPAD readout (jog A1 +, see which way it turns). | Team plus KUKA documentation |
 | **Deposition markers** | The NX post owner confirms which codes mark deposition start and stop. Verify by running a real NX file through Soo. | NX / CAM lead |
-| **Speeds** | The qualified weld procedure's travel speed range (weld min/max) plus the team's chosen travel speeds. | Welding lead |
+| **Speeds** | The qualified weld procedure's travel speed range (weld min/max) plus the team's chosen travel speeds. Also `regrip_axis_percent` (1-100, % of the axis speeds for the joint moves Soo adds: the first point's posture and regrips between beads). It has no field in the app and is not in the template: add it to the `[speeds]` section of the `.toml` in a text editor. Without it a program that needs a regrip cannot be exported. | Welding lead, team |
+| **Torch angles and overhang** | `[deposition]`: the largest torch tilt, the lead/lag angle and the steepest overhang per weld position (flat, horizontal, vertical-up, overhead), from the weld procedure. Unknown: the slicer keeps the torch vertical. | Welding lead |
 | **Bead size** | Lay test beads with the qualified parameters and measure width and height with calipers. Set clearance as the team prefers. | Welding lead |
 | **Work volume** | The usable plate area and maximum build height, in work-frame coordinates. | Team |
 | **Weld interface** | Stays **Mock** until the KUKA ↔ Fronius interface is decided and Soo's production weld output exists (see ROADMAP.md). | Team / sponsor |

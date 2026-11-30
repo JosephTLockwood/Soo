@@ -107,10 +107,10 @@ the slicer"). Its limits are example values until these are answered:
   `C_DIS`/`C_VEL` with `$ORI_TYPE`; any option package)? Soo writes exact-stop LINs today.
 - [ ] Contact-tip-to-work distance and the real nozzle diameter: the robot check models the nozzle as a
   13 mm capsule 17 mm above the wire tip, and a tilted nozzle's rim comes close to fresh metal.
-- [ ] **Changing the arm configuration between beads** (added 2026-10-25): Soo plans a whole program in one
-  configuration (S/T), since a LIN cannot change it. A PTP at a travel move could switch the wrist where a
-  part needs it (the lying 45° cone held A4 within 15° of its limit for whole layers). OK to add PTP
-  configuration changes to the KRL, and with what approach / retract height?
+- [ ] **Changing the arm configuration between beads** (added 2026-10-25, updated 2026-11-30): since
+  2026-11-10 Soo does this where a part needs it, with a regrip between beads: a lift (0-400 mm), a PTP to
+  the new posture and a lower, at `[speeds] regrip_axis_percent` of the axis speeds (section 7). Is a PTP
+  between beads acceptable in the KRL, and with what retract height and axis speed?
 - [ ] **Allowed deviation of the torch axis** (added 2026-10-25): the published planners (docs/RESEARCH_POSE_PLANNING.md)
   avoid collisions by tilting the tool axis a little, only where needed, within a cone. For GMAW that angle changes the
   bead, so it must come from the weld procedure: how many degrees may the torch axis deviate from the slicer's axis?
@@ -119,7 +119,8 @@ the slicer"). Its limits are example values until these are answered:
   travel is wanted, at what height above the part may the torch travel?
 - [ ] **Tilt near the table** (added 2026-10-25): the upright vase needed no limit (the planner finds turns
   that keep the forearm clear), but the vase lying on its side leans 45° at table level over long stretches
-  and the forearm meets the table again and again (23 collisions). Should Soo cap the tilt within some height
+  and the forearm met the table again and again (23 collisions on 2026-10-25; with the regrips of 2026-11-10
+  it plans with 0 errors, in about 10 minutes and with 29 weld-turn warnings). Should Soo cap the tilt within some height
   of the table (and flag the overhang instead), or is "stand the part up" (Suggest orientation) enough?
 - [ ] Orientation speed (`$VEL.ORI1/2`, section 2) also decides whether a leaning torch on a small loop
   (it turns a full turn about the vertical in a loop a few mm round) slows the weld travel down.

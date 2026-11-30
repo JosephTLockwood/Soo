@@ -26,7 +26,7 @@ interface Diagnostic {
   message: string;         // human reason
   line: number | null;     // 1-based G-code line, null if not line-specific
   text: string | null;     // the source line text
-  stage?: "config" | "gcode" | "plan";
+  stage?: "config" | "slice" | "gcode" | "plan" | "robot";
 }
 
 interface ConfigSection {
@@ -94,7 +94,7 @@ interface ProgramView {
   text: string;            // full G-code text (for the source viewer)
   line_count: number;
   ok: boolean;             // true = no errors in any stage, mock export possible
-  stage_failed: null | "config" | "gcode" | "plan";
+  stage_failed: null | "config" | "slice" | "gcode" | "plan" | "robot";
   analysis: "done" | "pending";  // pending: read and planned, robot planning not run yet (see Progress)
   diagnostics: Diagnostic[];
   moves: Move[];           // best effort: on G-code errors, the moves parsed before/around them
@@ -113,7 +113,9 @@ interface ProgramView {
   production_blockers: string[];
 }
 
-interface SessionView { config: ConfigView; program: ProgramView | null }
+interface SessionView { config: ConfigView; program: ProgramView | null;
+                        plate: PlateView | null;            // the parts being sliced, see "Parts from CAD"
+                        robot_preview: RobotPreview | null } // the robot at rest, for the view with no program (see frontend/src/api/types.ts)
 ```
 
 ### Section values (what the config editor shows)
@@ -127,7 +129,7 @@ interface SessionView { config: ConfigView; program: ProgramView | null }
 | work_frame | `frame: {x,y,z,a,b,c}` |
 | orientation | `a, b, c: number` |
 | home | `axes: {a1..a6}` |
-| speeds | `weld_min_m_s, weld_max_m_s, travel_m_s, travel_max_m_s: number` |
+| speeds | `weld_min_m_s, weld_max_m_s, travel_m_s, travel_max_m_s: number`; optional `regrip_axis_percent` (1-100, % of the axis speeds for the KRL's joint moves; the config editor has no field for it yet) |
 | limits | `work_volume_min: Vec3`, `work_volume_max: Vec3` |
 | weld | `interface: "mock" \| "unknown"` |
 | deposition | `max_tilt_deg` (0-90), `lead_lag_deg` (-45..45, + = push), `overhang_limit_deg: {flat, horizontal, vertical_up, overhead}` (0-90) |
@@ -150,6 +152,8 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 | GET | /api/session | – | `SessionView` |
 | GET | /api/prefs | – | `{prefs: {[key]: string}}`: the front end's per-user preferences (theme, panel height, ...), kept in the user's settings file |
 | PUT | /api/prefs | `{prefs: {[key]: string \| null}}` (merged; null forgets a key) | `{prefs}`; 422 for a bad key or value |
+| GET | /api/examples | – | `{examples: {name, title}[]}`: the start screen's built-in G-code examples |
+| GET | /api/examples/{name} | – | `{name, text}`; 404 for a name not in that list |
 | GET | /api/progress | – | `{active:false}` when idle, else `{active:true, phase, label, done, total, fraction, round, rounds, elapsed_s}`; answers while a job runs (see below) |
 | POST | /api/config/open | `{path}` | `SessionView` |
 | PUT | /api/config/sections/{name} | `{status, values, note, verified_by, verified_on}` | `SessionView` |
@@ -181,8 +185,10 @@ Errors: `{detail: string, diagnostics?: Diagnostic[]}` with
 - 401 bad/missing token
 - 404 file not found
 - 409 production blocked: `{status:"blocked", reasons: string[]}`
+- 413 an uploaded part model over 200 MB
 - 422 invalid input / config that won't validate (session unchanged) / export with errors:
   `{status:"errors", diagnostics}`
+- 500 a native dialog that failed to open
 - 501 dialogs or reveal when not running as the desktop app (browser dev mode)
 
 A program with G-code errors is **not** an HTTP error: `POST /api/program/*` returns 200
@@ -194,13 +200,11 @@ Requests that change or rebuild the session (every non-GET, and GET /api/session
 The work reports where it is and `GET /api/progress` reads it from another thread, so the UI can
 poll it (every 400 ms) while its own request is still running. `phase` is one of `read` (the
 model file; no count), `slice` (layers), `plan` (reading the program back, planning, KRL
-preview), `poses` (preparing, then one search pass per repair round: `label` says which pass)
+preview), `poses` (preparing, then the posture search: `label` says which step)
 and `check` (the robot check's steps). `fraction` is `done / total` within the phase, or null
-when the phase has no count; `elapsed_s` is since the job started. The robot planning searches and
-checks in repair rounds until one passes, at most `rounds` (16) of them: `round` is the current one
-(null before the first and outside the planning). The phases restart in every round, so `fraction`
-is per phase; how far the planning is overall is the round count (the number of rounds needed is
-not known in advance: Benchy 1, the upright vase 6). The UI shows the Soo Locks
+when the phase has no count; `elapsed_s` is since the job started. `round` and `rounds` are always
+null since the chain planner of 2026-11-10: it searches once, with no repair rounds (the fields
+remain for older clients). The UI shows the Soo Locks
 loader while a part is read and sliced, then this in the top bar's progress pill.
 
 Jobs can overlap (below). Each request reports to its own job and `GET /api/progress` shows the
@@ -223,7 +227,8 @@ So the app imports with `analyse: "later"`:
 
 Any request that replaces the program or the config (Apply on the hint, another slice setting,
 a config edit, another file) while an analysis runs stops that analysis at its next progress
-report (every 256 moves of a search pass, every step of the robot check) and is not held up by it.
+report (every chain of the posture search, every chunk of the collision tests, every step of the
+robot check) and is not held up by it.
 The stopped request answers 200 with the session as it is then: the new program, `analysis:
 "pending"`; the request that made the change answers with the new program analysed. Analyses
 never run two at a time; a request that needs the same analysis another one is running waits
@@ -245,6 +250,7 @@ interface RobotSample {
   flange_x: Vec3;          // unit vector out of the flange face (work frame)
   flange_z: Vec3;          // unit vector, flange Z (work frame)
   ok: boolean;             // false if this sample has an issue
+  regrip?: "lift" | "ptp" | "lower";   // samples of a regrip (the arm changing posture between beads)
 }
 
 interface RobotIssue {
@@ -258,10 +264,7 @@ interface RobotIssue {
   joints?: number[];
   bead?: number;           // as-built collisions: the bead that was hit
   layer?: number;          // ...and its layer index
-  consequence_of?: { move: number; line: number };  // joint limit errors only: they follow from that move without
-                           // a workable pose (the check counts A4/A6 whole turns away from the plan after it);
-                           // still errors, the message says so
-}
+}                          // (consequence_of is no longer produced: the chain planner of 2026-11-10 replaced it)
 
 interface RobotView {
   status: "checked" | "not_checked";
@@ -287,13 +290,18 @@ interface RobotView {
   cell: { name: string; min: Vec3; max: Vec3 }[];   // simplified cell boxes, converted to the work frame (config [cell] is in ROBROOT)
   cell_mesh_url: string | null;     // display mesh of the cell pack [cell] pack_id names (ROBROOT mm, place it with
                                     // base_in_work); "/cell-assets/<id>/<file>?v=<rev>"; display only, not checked
-  optimiser?: {                     // only when the G-code leaves the turn about the wire free (TX TY TZ, no TR)
-    status: "optimised" | "not_run"; reason?: string; free_moves: number; turn_step_deg; branch; rounds;
+  optimiser?: {                     // the posture planning's result
+    status: "optimised" | "fixed" | "not_run";   // fixed: every turn about the wire was given (TR), only the arm's posture was chosen
+    reason?: string; free_moves: number; turn_step_deg; candidates: number; branch;
+    rounds: 1;                      // always 1 (no repair rounds)
+    chains: number; regrips: number; searches: number;
     moved_from_configured_turn; min_abs_a5_deg; configured_turn_min_abs_a5_deg; configured_turn_infeasible_moves;
     tightest_joint: string; tightest_margin_deg; max_turn_step_deg; tradeoffs: string[];
     no_pose: { move: number; line: number; reason: string }[];   // ROBOT_POSE_INFEASIBLE errors: no turn passes,
-                                    // or no pair of poses joins the move to the one before
-    consequence_errors: number }    // joint limit issues marked consequence_of
+                                    // or no pair of postures joins the move to the one before; the first 100
+    no_pose_moves: number;          // how many there are in all
+    check_disagrees_moves: number;  // moves the search held fine and the check fails (ROBOT_PLAN_MISMATCH); 0 is expected
+    consequence_errors: 0 }         // always 0, no longer produced
 }
 ```
 
@@ -301,8 +309,10 @@ Robot issues are also listed in `diagnostics` with `stage: "robot"`. Errors (unr
 joint limit, wrist singularity, configuration change mid-LIN, collision) set `ok: false` and
 `stage_failed: "robot"`, so even mock export is refused. `checks.reachability` etc. say
 `passed (nominal model, NOT VERIFIED)` when the model status is mock.
-Check keys added by the robot check: `reachability`, `joint_limits`, `singularities`,
-`collisions`, `joint_speed` (`NOT CHECKED` until `[robot] max_speed_deg_s` is set).
+Check keys added by the robot check: `reachability` (also joint limits and configuration
+changes; there is no `joint_limits` key), `singularities`, `collisions`, `as_built_collisions`,
+`joint_speed` (`NOT CHECKED` until `[robot] max_speed_deg_s` is set). `weld_io` is always
+`MOCK (no I/O switched)` today.
 `as_built_collisions` covers the torch, forearm and wrist, and travel TCP clearance, against beads
 already deposited (`NOT CHECKED` while `[process]` is unknown). The export report JSON has
 `robot.known_gaps` (things the check does not model: guarding walls, fixtures/clamps/substrate,

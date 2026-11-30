@@ -158,14 +158,14 @@ budget = 4000
 mode = "wire_tip"                    # the free end of the one thin rod in the file (the modelled wire)
 wire_part = "260911_181116"          # optional: the rod's product name
 torch_axis = "+X"                    # tool +X along the wire (KUKA's usual convention)
-# mode = "given"
-# frame = { x = 306.6, y = 0, z = 107, a = 0, b = -45, c = 0 }
+# mode = "given"                     # KUKA's $FLANGE frame (Z out of the flange); written to the pack as given
+# frame = { x = 107, y = 0, z = 306.6, a = 0, b = -45, c = 0 }
 
 [capsules]
 mode = "auto"                        # 2-3 capsules fitted along the torch, labelled auto
 count = 3
 # mode = "given"
-# list = [{ name = "body", a = [0, 0, 0], b = [100, 0, 0], radius = 58 }, ...]
+# list = [{ name = "body", a = [0, 0, 0], b = [0, 0, 100], radius = 58 }, ...]   # $FLANGE frame too
 ```
 
 `torch_in_flange` says where the STEP's own frame sits in the flange frame (flange frame: origin
@@ -290,6 +290,7 @@ that link's frame.
 
 | key | type | |
 |---|---|---|
+| `flange_convention` | `"kuka"` | required: `tcp` and `capsules` are in KUKA's $FLANGE frame (Z out of the flange); anything else is refused |
 | `tcp` | `{x, y, z, a, b, c}`, flange frame, mm / KUKA ABC deg | required; within 2000 mm |
 | `torch_axis` | `"+X"`…`"-Z"`: the tool axis along the wire | required |
 | `capsules` | 1–8 × `{name, a: [x,y,z], b: [x,y,z], radius}`, flange frame | optional (none: centre line) |
@@ -340,9 +341,10 @@ that link's frame.
  "created": "2026-10-21",
  "created_by": {"tool": "tools/make_pack.py", "version": "0.2.0"},
  "torch": {
-  "tcp": {"x": 306.6, "y": 0.0, "z": 107.0, "a": 0.0, "b": -45.0, "c": 0.0},
+  "flange_convention": "kuka",
+  "tcp": {"x": 107.0, "y": 0.0, "z": 306.6, "a": 0.0, "b": -45.0, "c": 0.0},
   "torch_axis": "+X",
-  "capsules": [{"name": "body", "a": [0, 0, 0], "b": [100, 0, 0], "radius": 58}],
+  "capsules": [{"name": "body", "a": [0, 0, 0], "b": [0, 0, 100], "radius": 58}],
   "meshes": {"file": "visual.glb"}
  }
 }

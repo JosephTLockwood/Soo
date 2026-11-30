@@ -28,18 +28,38 @@ overrides it.
 
 | Area | What it is |
 |---|---|
-| **Top bar** | Open (G-code, or a STEP / STL part to slice), open/save the cell config, Export. The orange **MOCK · UNVERIFIED** label is always there on purpose. While Soo works, a **progress pill** shows what it is doing (reading, slicing, planning, choosing torch poses, robot check), how far it is when that is counted, and for how long; hover it for details. You can keep looking around meanwhile. |
+| **Top bar** | Open… (G-code, or a STEP / STL part to slice), Export and the theme switch. The orange **MOCK · OFFLINE-GENERATED · UNVERIFIED** label is always there on purpose. While Soo works, a **progress pill** shows what it is doing (reading, slicing, planning, choosing torch poses, robot check), how far it is when that is counted, and for how long; hover it for details. You can keep looking around meanwhile. |
 | **Left: Parts & slicing** | Only when the program was sliced from parts: each part's placement, and the bead and layer settings (see "Start from a part"). |
-| **Left: Cell config** | Every machine value Soo uses, each with a status (see below). |
-| **Centre: 3D view** | The path. **Orange** = welding, **blue** = travel, **dashed grey** = rapid. Green/red dots = arc on/off. Drag to rotate, right-drag to pan, wheel to zoom; Iso / Top / Front / Fit, Persp / Ortho. The layer slider shows the part up to a layer, or one layer alone. |
+| **Left: Robot** | The robot and torch in use (**Change robot…**, **Change torch…**) and the joint angles A1–A6 at the point shown. |
+| **Left: Cell config** | Every machine value Soo uses, each with a status (see below). The three icons in its header are **Open config…**, **Save** and **Save as…**. Below the sections are the conversion settings: assume mm when the file has no units, arc chord tolerance, dwell P units, and the most motions per KRL module. |
+| **Centre: 3D view** | The path. **Orange** = welding, **blue** = travel, **dashed grey** = rapid. A green ring = arc on, a red dot = arc off. Drag to rotate, right-drag to pan, wheel to zoom; Iso / Top / Front / Fit / Cell, Persp / Ortho. **Robot** shows the arm on the path (see "Robot simulation"). The layer slider shows the part up to a layer, or one layer alone. |
 | **Title block** | Program name, PASSED or number of errors, moves, beads, layers, weld and travel length, estimated time. |
-| **Bottom tabs** | **Problems** (errors and warnings, each with its G-code line), **G-code** (the file, with problem lines marked), **KRL preview** (what will be exported), **Checks & report**. |
+| **Bottom tabs** | **Problems** (errors and warnings, each with its G-code line), **G-code** (the file, with problem lines marked), **KRL preview** (what will be exported), **Checks & report**, **Joints** (A1–A6 along the path). |
 
 Click a move in 3D to jump to its G-code line, or click a line to find its move.
 
+### Keys
+
+| Key | Does |
+|---|---|
+| Ctrl+O | Open a G-code file or a part |
+| Ctrl+S / Ctrl+Shift+S | Save the cell config / save it under a new name |
+| Ctrl+E | Export (when a program is loaded) |
+| 1 / 2 / 3 / 4 / F | Iso / Top / Front / Cell / Fit |
+| O | Perspective / orthographic |
+| R | Robot on / off |
+| Space | Play / pause the robot along the path (robot shown) |
+| Esc | Clear the selection |
+
+The single-letter keys work when you are not typing in a field and no dialog is open.
+
+With no program loaded, the start screen offers built-in examples: Round tube, Square tube,
+Cone, Pointed cone, Two layers with arcs, and File with errors (deliberate mistakes).
+
 ## Typical session
 
-1. **Open the G-code** (Open…, Ctrl+O, or drag the file onto the window). Or drop a STEP / STL
+1. **Open the G-code** (Open…, Ctrl+O, or drag the file onto the window; the Open dialog lists
+   `.gcode`, `.nc`, `.ngc`, `.tap` and `.txt`). Or drop a STEP / STL
    part and let Soo slice it (next section).
 2. **Read the Problems tab.** Every error names its line and why. Fix the G-code or the NX
    post and reopen; Soo never guesses or quietly skips a line it doesn't understand.
@@ -100,8 +120,9 @@ program to try a part:
    one before. Every bead steeper than the limit for its weld position is listed under Problems
    (*beyond the [deposition] limit … needs support, another build direction or a positioner*), and so is
    every bead with nothing to weld onto. Tilting the torch does not remove gravity. With the section
-   unknown the torch stays vertical and Problems says so. The test parts in `examples/parts/` (ramps at
-   30, 45 and 60 deg, a hollow cube) show each case.
+   unknown the torch stays vertical and Problems says so. The test parts in `examples/parts/` of the
+   source checkout (ramps at 30, 45 and 60 deg, a hollow cube) show each case; they are not shipped
+   beside `Soo.exe`.
 4. **Read the Problems tab.** The slicer's findings are listed first, tagged SLICE, each
    pointing at the first layer it affects:
    - *overhangs the layer below*: model area with nothing underneath to weld onto;
@@ -110,7 +131,12 @@ program to try a part:
      but the bead is wider than the model there;
    - *too small for any bead pattern … one short bead each* (info): a pin or strut narrower than
      the bead all round gets one short bead through its centre, as long as deposits its volume;
-   - *the mesh is not closed*: an STL with holes; sections there may be incomplete.
+   - *the mesh is not closed*: an STL with holes; sections there may be incomplete. Where a
+     layer's outline is left open by such a hole, Soo closes it straight across and says so
+     (SLICE_OPEN_SECTION, a warning);
+   - SLICE_ONE_BEAD_WALL (info): a wall between one and two beads thick is written as one bead;
+   - SLICE_EMPTY_LAYER (a warning): a layer with no bead at all although more of the part lies
+     above it.
 
 The bead settings are **example values, not a qualified weld procedure**. A sliced program's
 export also writes the G-code (`<name>_source.gcode`) next to the KRL, and the report lists the
@@ -120,15 +146,16 @@ STEP files carry their unit and are read in mm. STL has no unit and is read as m
 closed solids; a STEP of surfaces only is refused. An STL of several solids that touch or overlap
 is sliced as their union.
 
-**Example: the vase.** `vase.step` is saved Y-up, so it arrives lying on its side and the hint
-offers to stand it up (+Y up, turned 45°) about 25 s after the drop (Soo.exe, 2026-10-25). Apply
-it: standing, it is 77,026 moves, about 10 s to slice again, then 5-7 minutes of robot planning,
-shown by the progress pill. Its foot flares out right
+**Example: the vase.** The team's `vase.step` (not in the repo) is saved Y-up, so it arrives lying
+on its side and the hint offers to stand it up (+Y up, turned 45°) once it is read and sliced, in
+under a minute. Apply it: standing, it is about 80,000 moves, about 20 s to slice again, then 2-3
+minutes of robot planning, shown by the progress pill. Its foot flares out right
 at the table, so the torch leans the full 45° there; the planner finds turns of the torch that keep
 the forearm clear of the table, and the robot check passes with no errors (mock cell). Lying on its
-side, it has far more leaning loops and the planner cannot avoid every problem (39 robot errors:
-the forearm meets the table at a 45° lean, and A6 runs out of turns across the leaning loops):
-Problems lists them by line. Standing it up is the better choice, as the hint said.
+side it also passes with no robot errors, but it has far more leaning loops: the planning takes
+about 10 minutes and Problems lists about 30 weld-turn warnings (ROBOT_WELD_TURN). Standing it up
+is the better choice, as the hint said. (Times and counts: the corpus baseline of 2026-11-10 on the
+development computer, `tools/corpus/baseline/`; expect other times on yours.)
 
 ## Cell config and the three statuses
 
@@ -140,16 +167,28 @@ Problems lists them by line. Standing it up is the better choice, as the hint sa
 
 Sections include the deposition markers, the torch TCP (measured on the robot, not taken
 from the catalogue), tool load, the table BASE frame, where the G-code origin sits on the
-table, torch orientation, speeds, the allowed work volume, the weld interface, the robot
-model, the cell geometry and the bead size.
+table, torch orientation, the home position, speeds, the allowed work volume, the weld
+interface, the robot model, the cell geometry, the bead size, and the torch angles and
+overhang limits.
 
 **Marking something verified** opens a confirmation: who verified it, the date, and a
 confirmation that it was measured on the real cell. A verified value is locked; to change it,
 set it back to Mock first (or verify the new value again).
 
 The built-in config ("Mock example") has CAD-based example values. For the real cell, open
-`config/cell.template.toml` (everything unknown), fill it in as values are measured, and
-save it under a new name. Soo reopens the last config you used.
+`config/cell.template.toml` from the source checkout (everything unknown), fill it in as values
+are measured, and save it under a new name. With only `Soo.exe`, use **Save as…** on the built-in
+config instead and edit the copy. Soo reopens the last config you used.
+
+Two settings have no field in the app yet and are set by editing the `.toml` in a text editor
+(then **Open config…** again):
+
+- `[speeds] regrip_axis_percent` (1-100): the speed of the joint moves Soo adds, as a % of the
+  axis speeds. The built-in config has 10; the template does not have the key. Without it the
+  KRL does not set the arm's posture at the first point, and a program that needs a regrip (see
+  "Robot simulation") is an error.
+- `[krl] bead_motion = "spline"`: write each bead as a spline block instead of LINs (the default
+  is `"lin"`).
 
 ## Reading the report
 
@@ -173,18 +212,31 @@ the arm and torch don't hit the table, pedestal, reamer or the part printed so f
 dimensions are measured from the cell CAD and **not yet verified** against KUKA's data, so
 treat a "passed" as a good sign, not proof. KUKA's own simulator remains the reference.
 
+**Robot** above the 3D view (or the R key) shows and hides the arm. With it shown, the bar under
+the view plays the program: play / pause (Space), speed 1× / 5× / 25×, jump to the previous or
+next robot issue, a slider along the path, and **Ahead: Faint / Hidden** for the part of the path
+not yet welded. The Robot group on the left shows A1–A6 at that point.
+
 When the program gives the torch a tool axis but not its turn about the wire (Soo's slicer does
 this for tilted beads), Soo **chooses the turn** for every move so the wrist stays away from its
 singularity, the joints stay inside their limits and nothing collides; the Problems tab lists what
 it traded off, and every move for which no turn works is an error at its line.
 
-Reading the robot messages after such a move:
+Soo also chooses the arm's posture per run of moves. Where the arm has to change posture between
+two beads it adds a **regrip** after the travel move: a lift, a joint move (PTP) and a lower. The
+KRL's first motion is a joint move to the posture the check found for the first point. Both need
+`[speeds] regrip_axis_percent` (see "Cell config"). These joint targets come from the robot
+model, so check them in the simulator before any of it runs.
 
-- After a move with no workable turn, the arm can end up a whole turn of A6 (or A4) away from
-  where Soo planned it, and a long run of later moves then fails with "A6 outside its limits".
-  Those stay errors (the robot really would stop there), but the message says **"follows from
-  L…"**, so you know to fix that one line first. A run that starts at the bad move itself says
-  "Only L… fails on its own".
+Reading the robot messages:
+
+- **ROBOT_POSE_INFEASIBLE** (an error): no turn about the wire gives a posture that passes, at
+  the line or run of lines it names (L… or L…-L…). Change the tool axis (the slicer's tilt), the
+  part's place or the cell.
+- **ROBOT_REGRIP_SPEED** (an error): the program needs a regrip and `[speeds]
+  regrip_axis_percent` is not set.
+- **ROBOT_REGRIP_INFEASIBLE** (an error): the arm has to change posture after the line named
+  and no lift lets it.
 - **ROBOT_WELD_TURN** (a warning): the torch has to turn more than 35° about the wire inside a bead
   because no smaller turn works there. The arm can do it; check what it does to the bead.
 - **Joint speed** warnings are estimates from `$VEL.CP` (the path speed). They ignore acceleration
@@ -229,7 +281,7 @@ along with the `.toml`.
 | "G0 rapid while deposition is ON" | A bead wasn't closed with `M101` before a rapid. |
 | "E values … never imply welding" | The file comes from a 3D-printer slicer, not the NX post. |
 | An unknown M-code | Ask the NX post owner what it is for; Soo won't guess. |
-| Export button disabled | There are errors; see the Problems tab. |
+| Export button disabled | There are errors (see the Problems tab), the robot planning is still running (wait for the progress pill), or no folder is chosen yet. |
 | "Production export blocked" | Expected for now; the reasons are the remaining to-do list. |
 
 ## Words
