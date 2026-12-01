@@ -38,6 +38,7 @@ pub struct Grid {
 }
 
 impl Grid {
+    /// From arrays lib.rs::grid_from has checked (equal lengths, seg inside, keys sorted, finite).
     #[allow(clippy::too_many_arguments)]
     pub fn new(a: Vec<V3>, u: Vec<V3>, v: Vec<V3>, len: Vec<f64>, order: Vec<i64>, r: f64, half_flat: f64, cell: f64,
                keys: &[i64], seg: &[i64]) -> Grid {

@@ -16,6 +16,10 @@ numpy = "0.30"
 # sin/cos in pure Rust: the same bits on every computer (the platform's C library may differ)
 libm = "0.2"
 
+[build-dependencies]
+# build.rs: the hash of this source compiled in (SOURCE_HASH), so a stale build is not used
+sha2 = "0.11"
+
 # No target-cpu and no fast-math: plain IEEE double arithmetic without fused multiply-add, so the
 # kernel gives the same result on any x86-64 computer.
 [profile.release]

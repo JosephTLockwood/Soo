@@ -29,7 +29,10 @@ _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00")
 
 
 def _sha(obj) -> str:
-    """Fingerprint of a view: everything but the time of day the KRL header was written."""
+    """Fingerprint of a view: everything but the time of day the KRL header was written and which
+    implementation (numpy or the Rust kernel) planned it."""
+    if isinstance(obj, dict) and isinstance(obj.get("robot"), dict):
+        obj = {**obj, "robot": {k: v for k, v in obj["robot"].items() if k != "implementation"}}
     return hashlib.sha256(_STAMP.sub("<generated_at>", json.dumps(obj, sort_keys=True, default=str)).encode()).hexdigest()
 
 

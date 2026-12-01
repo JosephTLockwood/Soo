@@ -111,6 +111,7 @@ def plan_and_check(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> tuple[
     a usable [robot] (or without motion) this is exactly robot.check_path. The plan carries the
     joints the check found at the first point (Plan.start_joints)."""
     plan, check = _plan_and_check(toolpath, planned, cfg)
+    check.view.setdefault("implementation", kernel.describe(None))  # the search did not run (or was not kept)
     q = check.move_joints
     if q is not None and len(q) and np.isfinite(q[0]).all():
         plan = replace(plan, start_joints=tuple(float(v) for v in q[0]))
@@ -176,6 +177,68 @@ class _Solution:
     @property
     def key(self) -> tuple[float, float]:
         return (self.prim, self.sec)
+
+
+def chain_dp_numpy(s_bounds, s_q, s_cl, s_hard, s_sec, prim0, sec0, sizes, turns, length, in_bead, vmax, lo, hi, tables,
+                   consts) -> tuple[np.ndarray, np.ndarray, np.ndarray, float, float]:
+    """The dynamic programme of _Planner._solve: the cheapest sequence of states along the columns
+    (moves) of a chain, cost compared as (prim, sec). The reference implementation; kernel.chain_dp
+    is the same in Rust, with the same arguments, and must give the same result to the bit
+    (tests/test_kernel.py).
+
+    s_bounds: first state of each column and one past the last; s_q (states, 6) joints; s_cl the
+    candidate of each state, counted within its column; s_hard, s_sec per state; prim0, sec0 the
+    first column's costs; sizes candidates per column; turns[k] (k >= 1) the torch turn (deg)
+    between the candidates of columns k - 1 and k; length, in_bead per column; vmax, lo, hi per
+    joint; tables {column: (fine, delta, below, above)} of followed pairs; consts (HARD, WARN,
+    MAX_LIN_TURN_DEG, MAX_WELD_TURN_DEG, ARRIVE_DEG, SAMPLE_MM, JOINT_FLIP_DEG, torch turn per
+    sample, W_MOTION). Returns (state per column, edge_bad, weld_turn, prim, sec)."""
+    hard, warn, max_lin, max_weld, arrive, sample_mm, flip, ori_step, w_motion = consts
+    assert sample_mm == rb.SAMPLE_MM  # lin_sample_count's own
+    n_cols = len(sizes)
+    back: list[np.ndarray] = [np.zeros(0, dtype=int)] * n_cols
+    bad_in: list[np.ndarray] = [np.zeros(0, dtype=bool)] * n_cols
+    turn_in: list[np.ndarray] = [np.zeros(0)] * n_cols
+    prim, sec = np.asarray(prim0, dtype=float), np.asarray(sec0, dtype=float)
+    for k in range(1, n_cols):
+        p0, p1, b0, b1 = s_bounds[k - 1], s_bounds[k], s_bounds[k], s_bounds[k + 1]
+        qa, qb = s_q[p0:p1], s_q[b0:b1]
+        ca, cb = s_cl[p0:p1], s_cl[b0:b1]
+        dq = np.abs(qb[None, :, :] - qa[:, None, :])
+        big = dq.max(axis=2)
+        turn = turns[k][ca][:, cb]
+        samples = rb.lin_sample_count(length[k], turn, ori_step)
+        e_hard = (big > 180.0) | (big / samples > flip) | (turn > max_lin)
+        if k in tables:
+            fine, delta, below, above = tables[k]
+            ia, ib = ca[:, None], cb[None, :]
+            qa_, qb_ = qa[:, None, :], qb[None, :, :]
+            joined = (fine[ia, ib] & (np.abs(qb_ - qa_ - delta[ia, ib]).max(axis=-1) < arrive)
+                      & np.all((qa_ + below[ia, ib] >= lo) & (qa_ + above[ia, ib] <= hi), axis=-1))
+            e_hard |= ~joined
+        weld = in_bead[k] & (turn > max_weld)
+        e_prim = hard * e_hard + warn * weld
+        e_sec = w_motion * (dq / vmax).sum(axis=2)
+        tp = prim[:, None] + e_prim
+        best = tp.min(axis=0)
+        ts = np.where(tp == best, sec[:, None] + e_sec, np.inf)
+        arg = np.argmin(ts, axis=0)
+        cur = np.arange(b1 - b0)
+        back[k], bad_in[k], turn_in[k] = arg, e_hard[arg, cur], np.where(weld[arg, cur], turn[arg, cur], 0.0)
+        prim = best + hard * s_hard[b0:b1]
+        sec = ts[arg, cur] + s_sec[b0:b1]
+    order = np.lexsort((sec, prim))
+    last = int(order[0])
+    path = np.zeros(n_cols, dtype=np.int64)
+    edge_bad = np.zeros(n_cols, dtype=bool)
+    weld_turn = np.zeros(n_cols)
+    prim_total, sec_total = float(prim[last]), float(sec[last])
+    for k in range(n_cols - 1, -1, -1):
+        path[k] = s_bounds[k] + last
+        if k:
+            edge_bad[k], weld_turn[k] = bad_in[k][last], turn_in[k][last]
+            last = int(back[k][last])
+    return path, edge_bad, weld_turn, prim_total, sec_total
 
 
 class _Planner:
@@ -407,12 +470,13 @@ class _Planner:
                 (np.einsum("pij,cij->pc", c_rot[c_lo[k - 1]:c_lo[k - 1] + sizes[k - 1]], c_rot[c_lo[k]:c_lo[k] + sizes[k]]) - 1.0) / 2.0,
                 -1.0, 1.0)))
 
-        use_kernel = kernel.ACTIVE
-        if use_kernel:  # what the dynamic programme reads and no search changes
-            dp_turns = [np.zeros(0)] + [turn_between(k) for k in range(1, n_cols)]
-            dp_cl = s_c - c_lo[c_col[s_c]]
-            dp_consts = (HARD, WARN, MAX_LIN_TURN_DEG, MAX_WELD_TURN_DEG, ARRIVE_DEG, rb.SAMPLE_MM, rb.JOINT_FLIP_DEG,
-                         sc.ori_step_deg, W_MOTION)
+        # what the dynamic programme reads and no search changes
+        dp_turns = [np.zeros(0)] + [turn_between(k) for k in range(1, n_cols)]
+        dp_cl = s_c - c_lo[c_col[s_c]]
+        dp_consts = (HARD, WARN, MAX_LIN_TURN_DEG, MAX_WELD_TURN_DEG, ARRIVE_DEG, rb.SAMPLE_MM, rb.JOINT_FLIP_DEG,
+                     sc.ori_step_deg, W_MOTION)
+        # the numpy loop (chain_dp_numpy, the reference) or the same in Rust: the same result to the bit
+        dp = kernel.chain_dp if kernel.ACTIVE else chain_dp_numpy
         while True:
             searches += 1
             progress.checkpoint()
@@ -423,47 +487,9 @@ class _Planner:
             sec = s_sec[a0:a1].copy() if not has_start else np.zeros(a1 - a0)
             if prev is None:  # the program's first posture: near the reference posture (HOME), as the arm comes from there
                 sec = sec + W_MOTION * (np.abs(s_q[a0:a1] - self.ref) / self.vmax).sum(axis=1)
-            if use_kernel:  # the loop below, in Rust (kernel.py): the same result to the bit
-                path[:], edge_bad[:], weld_turn[:], prim_total, sec_total = kernel.chain_dp(
-                    s_bounds, s_q, dp_cl, s_hard, s_sec, prim, sec, sizes, dp_turns, self.lengths[cols], self.in_bead[cols],
-                    self.vmax, lo, hi, tables, dp_consts)
-            else:
-                back: list[np.ndarray] = [np.zeros(0, dtype=int)] * n_cols
-                bad_in: list[np.ndarray] = [np.zeros(0, dtype=bool)] * n_cols
-                turn_in: list[np.ndarray] = [np.zeros(0)] * n_cols
-                for k in range(1, n_cols):
-                    p0, p1, b0, b1 = s_bounds[k - 1], s_bounds[k], s_bounds[k], s_bounds[k + 1]
-                    mv = int(cols[k])
-                    qa, qb = s_q[p0:p1], s_q[b0:b1]
-                    ca, cb = s_c[p0:p1], s_c[b0:b1]
-                    dq = np.abs(qb[None, :, :] - qa[:, None, :])
-                    big = dq.max(axis=2)
-                    turn = turn_between(k)[ca - c_lo[k - 1]][:, cb - c_lo[k]]
-                    samples = rb.lin_sample_count(self.lengths[mv], turn, sc.ori_step_deg)
-                    e_hard = (big > 180.0) | (big / samples > rb.JOINT_FLIP_DEG) | (turn > MAX_LIN_TURN_DEG)
-                    if k in tables:
-                        fine, delta, below, above = tables[k]
-                        ia, ib = (ca - c_lo[k - 1])[:, None], (cb - c_lo[k])[None, :]
-                        e_hard |= ~joined(fine[ia, ib], delta[ia, ib], below[ia, ib], above[ia, ib], qa[:, None, :], qb[None, :, :])
-                    weld = self.in_bead[mv] & (turn > MAX_WELD_TURN_DEG)
-                    e_prim = HARD * e_hard + WARN * weld
-                    e_sec = W_MOTION * (dq / self.vmax).sum(axis=2)
-                    tp = prim[:, None] + e_prim
-                    best = tp.min(axis=0)
-                    ts = np.where(tp == best, sec[:, None] + e_sec, np.inf)
-                    arg = np.argmin(ts, axis=0)
-                    cur = np.arange(b1 - b0)
-                    back[k], bad_in[k], turn_in[k] = arg, e_hard[arg, cur], np.where(weld[arg, cur], turn[arg, cur], 0.0)
-                    prim = best + HARD * s_hard[b0:b1]
-                    sec = ts[arg, cur] + s_sec[b0:b1]
-                order = np.lexsort((sec, prim))
-                last = int(order[0])
-                prim_total, sec_total = float(prim[last]), float(sec[last])
-                for k in range(n_cols - 1, -1, -1):
-                    path[k] = s_bounds[k] + last
-                    if k:
-                        edge_bad[k], weld_turn[k] = bad_in[k][last], turn_in[k][last]
-                        last = int(back[k][last])
+            path[:], edge_bad[:], weld_turn[:], prim_total, sec_total = dp(
+                s_bounds, s_q, dp_cl, s_hard, s_sec, prim, sec, sizes, dp_turns, self.lengths[cols], self.in_bead[cols],
+                self.vmax, lo, hi, tables, dp_consts)
             if searches >= MAX_SEARCHES:
                 break
             # --- test what the search chose: the part as built, then the moves followed ---
@@ -606,6 +632,7 @@ class _Planner:
             moves.append(p)
         plan = replace(self.plan, moves=moves, branch=chains[0].branch, reference_joints=chains[0].start_joints, chains=chains)
         check = rb.check_path(self.tp, plan, self.cfg)
+        check.view["implementation"] = kernel.describe(kernel.ACTIVE)
         self._report(check, chosen, chosen_q, node_bad, edge_bad, weld_turn, why, chains, regrips, regrip_fail, searches)
         return plan, check
 

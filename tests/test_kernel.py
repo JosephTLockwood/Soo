@@ -286,7 +286,9 @@ def test_search_is_the_reference_to_the_bit(name, monkeypatch):
                 assert np.array_equal(getattr(g, field), getattr(r, field)), field
         assert got_plan == ref_plan
         assert np.array_equal(got_check.move_joints, ref_check.move_joints, equal_nan=True)
-        assert got_check.view == ref_check.view
+        strip = lambda v: {k: x for k, x in v.items() if k != "implementation"}  # noqa: E731 (which one planned)
+        assert strip(got_check.view) == strip(ref_check.view)
+        assert got_check.view["implementation"]["posture_search"].startswith("rust" if mode == "kernel" else "numpy") or mode == "dp"
         assert [(d.severity, d.code, d.message) for d in got_check.diagnostics] == [
             (d.severity, d.code, d.message) for d in ref_check.diagnostics]
 
@@ -305,6 +307,7 @@ def test_the_followed_pair_tables_reach_the_kernel(monkeypatch):
 
 def view(text, cfg, name):
     v = analyze(text, cfg, name=name)
+    v["robot"].pop("implementation", None)  # says which implementation planned: the one thing that differs
     return json.loads(re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+00:00", "<generated_at>", json.dumps(v, default=str)))
 
 

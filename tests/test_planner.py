@@ -113,7 +113,8 @@ def test_files_without_free_turns_are_checked_exactly_as_before(cfg):
     # the same plan, plus the joints the check found at the first point
     assert new_plan.moves is pl.moves and not new_plan.chains
     assert np.allclose(new_plan.start_joints, check.move_joints[0])
-    assert check.view == robot.check_path(tp, pl, cfg).view
+    assert {k: v for k, v in check.view.items() if k != "implementation"} == robot.check_path(tp, pl, cfg).view
+    assert check.view["implementation"]["posture_search"].startswith("not run")
 
 
 def test_unknown_robot_leaves_the_turn_as_configured(cfg):

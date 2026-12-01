@@ -18,7 +18,16 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Changes whenever a function's arguments or meaning change: kernel.py refuses another version.
-const API_VERSION: u32 = 1;
+const API_VERSION: u32 = 2;
+
+/// Every float the kernel reads must be finite: NaN compares false, so a NaN joint would read as
+/// "no collision" (numpy's reference raises or flags it instead). Refused, never passed.
+fn finite(what: &str, xs: &[f64]) -> PyResult<()> {
+    match xs.iter().position(|x| !x.is_finite()) {
+        None => Ok(()),
+        Some(i) => Err(PyValueError::new_err(format!("{what}: entry {i} is {} (not finite)", xs[i]))),
+    }
+}
 
 fn rows3(x: &PyReadonlyArray2<f64>) -> PyResult<Vec<V3>> {
     let s = x.as_slice()?;
@@ -43,8 +52,28 @@ type GridArrays<'py> = (
 
 fn grid_from(obj: &Bound<'_, PyAny>) -> PyResult<Grid> {
     let (a, u, v, len, order, r, half_flat, cell, keys, seg): GridArrays = obj.extract()?;
-    Ok(Grid::new(rows3(&a)?, rows3(&u)?, rows3(&v)?, len.as_slice()?.to_vec(), order.as_slice()?.to_vec(), r, half_flat,
-                 cell, keys.as_slice()?, seg.as_slice()?))
+    let (a, u, v) = (rows3(&a)?, rows3(&u)?, rows3(&v)?);
+    let (len, order, keys, seg) = (len.as_slice()?, order.as_slice()?, keys.as_slice()?, seg.as_slice()?);
+    let n = a.len();
+    let bad = |what: &str| Err(PyValueError::new_err(format!("bead grid: {what}")));
+    if u.len() != n || v.len() != n || len.len() != n || order.len() != n {
+        return bad("a, u, v, len and order of different lengths");
+    }
+    if keys.len() != seg.len() || keys.windows(2).any(|w| w[0] > w[1]) {
+        return bad("keys and seg of different lengths, or keys not sorted");
+    }
+    if seg.iter().any(|&s| s < 0 || s as usize >= n) {
+        return bad("a segment index outside the segments");
+    }
+    for (what, x) in [("a", &a), ("u", &u), ("v", &v)] {
+        finite(&format!("bead grid {what}"), x.as_flattened())?;
+    }
+    finite("bead grid len", len)?;
+    finite("bead grid r, half_flat, cell", &[r, half_flat, cell])?;
+    if cell <= 0.0 {
+        return bad("cell size not positive");
+    }
+    Ok(Grid::new(a, u, v, len.to_vec(), order.to_vec(), r, half_flat, cell, keys, seg))
 }
 
 type GridPair = Arc<(Option<Grid>, Grid)>;
@@ -118,6 +147,9 @@ fn given(n: usize, pose: PyReadonlyArray1<i64>, slot: PyReadonlyArray1<i64>, a: 
          r: PyReadonlyArray1<f64>, ok: PyReadonlyArray1<bool>) -> PyResult<Given> {
     let (pose, slot, r, ok) = (pose.as_slice()?, slot.as_slice()?, r.as_slice()?, ok.as_slice()?);
     let (a, b) = (rows3(&a)?, rows3(&b)?);
+    finite("segment a", a.as_flattened())?;
+    finite("segment b", b.as_flattened())?;
+    finite("segment radius", r)?;
     let k = pose.len();
     if [slot.len(), r.len(), ok.len(), a.len(), b.len()].iter().any(|&l| l != k) {
         return Err(PyValueError::new_err("segment arrays of different lengths"));
@@ -176,6 +208,12 @@ impl Scene {
         if q.shape()[1] != 6 || mv.len() != q.shape()[0] {
             return Err(PyValueError::new_err("expected q (N, 6) and move_of (N,)"));
         }
+        finite("joints q", qs)?;
+        if built && self.has_built {
+            for &p in mv {
+                top_of(&self.top_before, p)?; // every position, not only those the cell test lets through
+            }
+        }
         let Scene { m, top_before, has_built, grid_fn, grids, segs } = self;
         let mut out = Hits::new(mv.len());
         let mut get = |limit: f64| fetch_grids(py, grid_fn, grids, limit);
@@ -210,6 +248,7 @@ impl Scene {
         -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>,
                      Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>)> {
         let qs = q.as_slice()?;
+        finite("joints q", qs)?;
         let (mut pose, mut slot, mut a, mut b, mut r, mut ok) = (vec![], vec![], vec![], vec![], vec![], vec![]);
         let mut segs = Vec::new();
         for i in 0..q.shape()[0] {
@@ -281,6 +320,9 @@ impl Scene {
 fn segment_box_within<'py>(py: Python<'py>, a: PyReadonlyArray2<'py, f64>, b: PyReadonlyArray2<'py, f64>, lo: V3, hi: V3, limit: f64,
                            iters: usize) -> PyResult<Bound<'py, PyArray1<bool>>> {
     let (a, b) = (rows3(&a)?, rows3(&b)?);
+    finite("segment a", a.as_flattened())?;
+    finite("segment b", b.as_flattened())?;
+    finite("box and limit", &[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2], limit])?;
     if a.len() != b.len() {
         return Err(PyValueError::new_err("a and b of different lengths"));
     }
@@ -307,6 +349,10 @@ fn chain_dp<'py>(py: Python<'py>, s_bounds: PyReadonlyArray1<'py, i64>, s_q: PyR
         turn: turn.as_slice()?, turn_off: turn_off.as_slice()?, length: length.as_slice()?, in_bead: in_bead.as_slice()?,
         vmax: vmax.as_slice()?, lo: lo.as_slice()?, hi: hi.as_slice()?,
     };
+    for (what, xs) in [("s_q", inp.s_q), ("s_sec", inp.s_sec), ("prim0", inp.prim0), ("sec0", inp.sec0), ("turn", inp.turn),
+                       ("length", inp.length), ("vmax", inp.vmax), ("lo", inp.lo), ("hi", inp.hi), ("consts", &consts[..])] {
+        finite(&format!("chain_dp {what}"), xs)?;
+    }
     let n_cols = inp.sizes.len();
     let n_states = inp.s_cl.len();
     let bad = |what: &str| Err(PyValueError::new_err(format!("chain_dp: {what}")));
@@ -342,6 +388,9 @@ fn chain_dp<'py>(py: Python<'py>, s_bounds: PyReadonlyArray1<'py, i64>, s_q: PyR
             return bad("a table for a column that has no move into it");
         }
         let pairs = (inp.sizes[k - 1] * inp.sizes[k]) as usize;
+        for x in [&t.1, &t.2, &t.3] {
+            finite("chain_dp table", x.as_slice()?)?;
+        }
         if t.0.as_slice()?.len() != pairs || [&t.1, &t.2, &t.3].iter().any(|x| x.as_slice().map_or(true, |s| s.len() != 6 * pairs)) {
             return bad("a table of the wrong shape");
         }
@@ -360,9 +409,18 @@ fn chain_dp<'py>(py: Python<'py>, s_bounds: PyReadonlyArray1<'py, i64>, s_q: PyR
         out.prim, out.sec))
 }
 
+/// For tests of the error path only: a Rust panic, as a bug in the kernel would raise it.
+#[pyfunction]
+fn _panic_for_test(msg: &str) {
+    panic!("{msg}");
+}
+
 #[pymodule]
 fn arc3d_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("API_VERSION", API_VERSION)?;
+    // build.rs: the hash of the source this module was built from (kernel.py checks it)
+    m.add("SOURCE_HASH", env!("ARC3D_KERNEL_SOURCE"))?;
+    m.add_function(wrap_pyfunction!(_panic_for_test, m)?)?;
     m.add_class::<Scene>()?;
     m.add_function(wrap_pyfunction!(segment_box_within, m)?)?;
     m.add_function(wrap_pyfunction!(chain_dp, m)?)?;

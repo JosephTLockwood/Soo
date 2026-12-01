@@ -82,6 +82,10 @@ AS_BUILT_CHUNK = 256  # samples per chunk
 AS_BUILT_STEP_PER_RADIUS = 10.0  # link point spacing is at most radius / this
 AS_BUILT_MAX_COLLIDING_MOVES = 10
 JOINT_FLIP_DEG = 90.0  # a joint moving more than this between samples <= 5 mm apart is a flip
+# Steps of the golden-section search for the nearest point of a segment to a [cell] box
+# (segment_box_within; the kernel takes it from here). Each step narrows the bracket to 0.618 of
+# itself: after 40, 4e-9 of the segment's length; what is left is subtracted, never ignored.
+BOX_SEARCH_ITERS = 40
 DEFAULT_REFERENCE = (0.0, -90.0, 90.0, 0.0, 45.0, 0.0)
 _UNWRAP = [0, 1, 3, 5]  # joints whose IK value is an angle modulo 360 (a list: numpy fancy index)
 
@@ -246,7 +250,7 @@ def _nearest_turn(values: np.ndarray, reference: np.ndarray) -> np.ndarray:
 # --- geometry for collisions ----------------------------------------------------------------
 
 
-def segment_box_distance(a: np.ndarray, b: np.ndarray, lo: np.ndarray, hi: np.ndarray, iters: int = 40) -> np.ndarray:
+def segment_box_distance(a: np.ndarray, b: np.ndarray, lo: np.ndarray, hi: np.ndarray, iters: int = BOX_SEARCH_ITERS) -> np.ndarray:
     """Minimum distance between segments a-b (K,3) and axis-aligned boxes lo-hi (K,3).
 
     Distance to a convex box along a segment is convex in the segment parameter, so a
@@ -672,7 +676,8 @@ def robot_segments(fk: FkResult, tcp: np.ndarray, capsules, model: RobotModel):
     return segments + forearm_segments(fk, model) + torch_segments(fk, tcp, capsules, model, TORCH_TIP_EXCLUDED_MM)
 
 
-def segment_box_within(a: np.ndarray, b: np.ndarray, lo: np.ndarray, hi: np.ndarray, limit: float, iters: int = 40) -> np.ndarray:
+def segment_box_within(a: np.ndarray, b: np.ndarray, lo: np.ndarray, hi: np.ndarray, limit: float,
+                       iters: int = BOX_SEARCH_ITERS) -> np.ndarray:
     """Whether segments a-b (K,3) come within `limit` of the box lo-hi: the answer
     segment_box_distance(...) < limit gives, without finishing the search for the segments
     already decided. The same golden-section search and the same bounds: at every step the best
@@ -968,7 +973,9 @@ class RobotScene:
     [cell] boxes and the part as built. The pose planner and the regrip check both test postures
     through it, so a posture means the same thing to both."""
 
-    def __init__(self, cfg: CellConfig, moves):
+    def __init__(self, cfg: CellConfig, moves, use_kernel: bool = True):
+        """use_kernel=False: always the numpy reference (the robot check and the moves to HOME, so
+        that whatever the kernel decides in the search is tested again by the reference)."""
         self.cfg, self.m, self.moves = cfg, cfg.robot(), moves
         self.limits = np.array(self.m.joint_limits_deg)
         base = cfg.frame("base")
@@ -999,7 +1006,7 @@ class RobotScene:
         # how far the furthest point of the arm and torch can be from each axis (mm): the lever a
         # joint step moves it by
         self.lever_mm = np.array([abs(d.a1) + abs(d.a2) + fore, abs(d.a2) + fore, fore, wrist, wrist, wrist])
-        self.kernel = kernel.scene(self)  # collide / built_hits in Rust, or None: the code below (kernel.py)
+        self.kernel = kernel.scene(self) if use_kernel else None  # collide / built_hits in Rust, or None: the code below
 
     def flange_rot(self, pose_rot_base: np.ndarray) -> np.ndarray:
         """Flange rotations (ROBROOT) of tool rotations given in BASE."""
@@ -1234,7 +1241,7 @@ def home_moves(cfg: CellConfig, plan: Plan, check: RobotCheck) -> tuple[HomeMove
     if cfg.speeds().regrip_axis_percent is None:
         return skip("[speeds] regrip_axis_percent is not set: the joint move has no speed")
     moves = [p.move for p in plan.moves]
-    scene = RobotScene(cfg, moves)
+    scene = RobotScene(cfg, moves, use_kernel=False)  # part of the check: the numpy reference
     work = cfg.frame("work_frame")
     samples: list[dict[str, Any]] = check.view["samples"]
     last = len(moves) - 1
@@ -1734,7 +1741,7 @@ class _Checker:
         todo = [i for i, p in enumerate(self.plan.moves) if p.regrip is not None]
         if not todo:
             return
-        scene = RobotScene(self.cfg, self.moves)
+        scene = RobotScene(self.cfg, self.moves, use_kernel=False)  # the check: the numpy reference
         base_rot, _ = _frame_matrix(self.cfg.frame("base"))
         last = np.r_[np.flatnonzero(np.diff(self.move_of)), self.move_of.size - 1]
         for i in todo:
