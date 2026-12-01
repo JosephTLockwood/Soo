@@ -11,7 +11,8 @@ import {
   eventPoints,
   fitView,
   layerVisible,
-  moveVisible,
+  moveVisibleAt,
+  movesOfBead,
   pickSegment,
   segmentsForMoves,
   boundsOfPoints,
@@ -193,15 +194,16 @@ function PathLines({ program, filter, grow }: { program: ProgramView; filter: Pa
   const invalidate = useThree((s) => s.invalidate);
   const weldRef = useRef<LineSegments2 | null>(null);
   const plate = useApp((s) => s.session?.plate);
-  const heat = useApp((s) => s.view.heatMap) && !!plate?.overhang?.lines.length;
+  const overhang = plate?.overhang; // the same table while the slice is the same, whatever else the session changes
+  const heat = useApp((s) => s.view.heatMap) && !!overhang?.length;
   const geo = useMemo(() => {
     const zr = program.bounds ? { min: program.bounds.min[2], max: program.bounds.max[2] } : undefined;
     return buildPathGeometry(program.moves, d.eff, filter, zr);
   }, [program, d.eff, filter]);
   // overhang heat map: the weld segments take the slicer's per-line colours (material colour white)
   const heatCols = useMemo(
-    () => (heat ? heatColors(geo.weld.moveIds, program.moves, overhangByLine(plate)) : null),
-    [heat, geo, program, plate],
+    () => (heat ? heatColors(geo.weld.moveIds, program.moves, overhangByLine(overhang)) : null),
+    [heat, geo, program, overhang],
   );
   useEffect(() => {
     useHover.getState().setPickSet(geo.pick);
@@ -212,8 +214,8 @@ function PathLines({ program, filter, grow }: { program: ProgramView; filter: Pa
       const obj = weldRef.current;
       if (!obj) return;
       const g = obj.geometry as LineSegmentsGeometry & { instanceCount: number };
-      const sample = program.robot?.samples[index];
-      g.instanceCount = grow && sample ? countUpTo(geo.weld.moveIds, sample.move) : geo.weld.count;
+      const move = program.robot?.samples.moveOf(index) ?? -1;
+      g.instanceCount = grow && move >= 0 ? countUpTo(geo.weld.moveIds, move) : geo.weld.count;
       invalidate();
     };
     apply(usePlayback.getState().index);
@@ -249,7 +251,7 @@ function ToolAxisTicks({ program, filter, size }: { program: ProgramView; filter
   const pal = usePalette();
   const d = derive(program);
   const pos = useMemo(
-    () => toolAxisTicks(program.moves, (m) => moveVisible(m, d.eff[m.id], filter), size),
+    () => toolAxisTicks(program.moves, (id) => moveVisibleAt(program.moves, id, d.eff[id], filter), size),
     [program, d.eff, filter, size],
   );
   if (!pos.length) return null;
@@ -261,13 +263,11 @@ function HitBead({ program }: { program: ProgramView }) {
   const pal = usePalette();
   const d = derive(program);
   const bead = usePlayback((st) => {
-    const s = program.robot?.samples[st.index];
-    return s ? (d.robot.collisionBeadByMove.get(s.move) ?? null) : null;
+    return d.robot.collisionBeadByMove.get(program.robot?.samples.moveOf(st.index) ?? -1) ?? null;
   });
   const pos = useMemo(() => {
     if (bead == null) return null;
-    const ids = program.moves.filter((m) => m.deposit && m.bead === bead).map((m) => m.id);
-    return segmentsForMoves(program.moves, ids);
+    return segmentsForMoves(program.moves, movesOfBead(program.moves, bead));
   }, [program, bead]);
   if (!pos || !pos.length) return null;
   return <FatSegments positions={pos} color={pal.off} width={pal.lines.weld + 2.5} depthTest={false} renderOrder={9} />;
@@ -395,9 +395,10 @@ function TorchIndicator({ program, size }: { program: ProgramView; size: number 
   const d = derive(program);
   const tip = useMemo<Vec3 | null>(() => {
     const ids = sel.moveId != null ? [sel.moveId] : sel.line != null ? d.byLine.get(sel.line) : undefined;
-    if (ids?.length) return program.moves[ids[ids.length - 1]].end;
-    const first = program.moves.find((m) => m.deposit && m.start);
-    return first?.start ?? null;
+    const moves = program.moves;
+    if (ids?.length) return moves.get(ids[ids.length - 1])?.end ?? null;
+    for (let i = 0; i < moves.length; i++) if (moves.deposit[i] === 1 && moves.hasStart(i)) return moves.get(i)!.start;
+    return null;
   }, [program, sel, d]);
   if (!axis || !tip) return null;
   const a = new THREE.Vector3(...axis).normalize();
@@ -463,7 +464,7 @@ function Picker({ program }: { program: ProgramView }) {
       run();
       const id = useHover.getState().id;
       if (id != null) {
-        select(program.moves[id].line, "viewport", id);
+        select(program.moves.line[id], "viewport", id);
         if (useApp.getState().view.showRobot && program.robot?.samples.length) {
           const i = nearestSampleForMove(derive(program).robot.firstSampleOfMove, id);
           if (i >= 0) {
@@ -575,7 +576,7 @@ function IssueTicks({ program, size }: { program: ProgramView; size: number }) {
     const err: number[] = [];
     const warn: number[] = [];
     d.robot.issueSamples.forEach((idx, k) => {
-      const tcp = program.robot!.samples[idx]?.points[5];
+      const tcp = idx >= 0 && idx < program.robot!.samples.length ? program.robot!.samples.tcp(idx) : undefined;
       if (!tcp) return;
       (d.robot.issueSeverity[k] === "error" ? err : warn).push(tcp[0], tcp[1], tcp[2], tcp[0], tcp[1], tcp[2] + size);
     });
@@ -607,7 +608,7 @@ export function Scene({ program, reserveLeft = 0 }: { program: ProgramView; rese
   const robotBase: Vec3 | null = rb ? [rb.x, rb.y, rb.z] : program.scene.robot_base_in_work;
   const cellBox = unionBounds(partBox, vol, robotBase ? { min: robotBase, max: [robotBase[0], robotBase[1], robotBase[2] + 150] } : null) ?? partBox;
   const robotOn = robotDrawn(program, view.showRobot);
-  const isoBox = (robotOn && unionBounds(partBox, boundsOfPoints(program.robot!.samples[0].points))) || partBox;
+  const isoBox = (robotOn && unionBounds(partBox, boundsOfPoints(program.robot!.samples.get(0)!.points))) || partBox;
   const cellBoxes = program.robot?.cell ?? [];
   const ext = Math.max(partBox.max[0] - partBox.min[0], partBox.max[1] - partBox.min[1], partBox.max[2] - partBox.min[2]);
   const glyph = Math.min(50, Math.max(5, ext * 0.18));

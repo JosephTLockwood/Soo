@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import type { Diagnostic, ProgramView } from "@/api/types";
 import { cn } from "@/lib/cn";
-import { categoryOf } from "@/lib/geometry";
+import { categoryAt } from "@/lib/geometry";
 import { derive, select, useApp } from "@/store/app";
 import { SeverityIcon } from "@/components/ui/badges";
 import { CodeView, type CodeViewHandle } from "./CodeView";
@@ -25,10 +25,11 @@ const KIND_BAR: Record<number, string> = {
 
 function lineKinds(p: ProgramView): Uint8Array {
   const out = new Uint8Array(p.line_count + 2);
-  for (const m of p.moves) {
-    if (out[m.line]) continue;
-    const c = categoryOf(m);
-    out[m.line] = c === "weld" ? K.Weld : c === "travel" ? K.Travel : K.Rapid;
+  for (let i = 0; i < p.moves.length; i++) {
+    const line = p.moves.line[i];
+    if (out[line]) continue;
+    const c = categoryAt(p.moves, i);
+    out[line] = c === "weld" ? K.Weld : c === "travel" ? K.Travel : K.Rapid;
   }
   for (const e of p.events) {
     if (e.kind === "deposit_on") out[e.line] = K.On;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RobotPreview } from "@/api/types";
+import { SampleTable } from "@/api/tables";
 import { buildRobotIndex } from "./robot";
 import { hasPreview, previewProgram, robotDrawn } from "./preview";
 
@@ -20,7 +21,7 @@ const PREVIEW: RobotPreview = {
   },
   base_in_work: { x: -1179.6, y: 406.4, z: -419.1, a: 0, b: 0, c: 0 },
   home_joints: [0, -90, 90, 0, 0, 0],
-  samples: [
+  samples: SampleTable.from([
     {
       move: 0,
       s: 0,
@@ -30,7 +31,7 @@ const PREVIEW: RobotPreview = {
       flange_z: [0, 0, 1],
       ok: true,
     },
-  ],
+  ]),
   issues: [],
   summary: { min_abs_a5_deg: null, joint_ranges_used_deg: null, branch: null, as_built: "not_checked" },
   cell: [{ name: "Pedestal", min: [-1486, 102, -889], max: [-876, 711, -419] }],
@@ -43,14 +44,14 @@ describe("start screen: the robot at HOME", () => {
     expect(hasPreview(PREVIEW)).toBe(true);
     expect(hasPreview(null)).toBe(false);
     expect(hasPreview(undefined)).toBe(false);
-    expect(hasPreview({ ...PREVIEW, samples: [] })).toBe(false);
+    expect(hasPreview({ ...PREVIEW, samples: SampleTable.from([]) })).toBe(false);
     expect(hasPreview({ ...PREVIEW, model: null })).toBe(false);
     expect(hasPreview({ ...PREVIEW, status: "not_checked" })).toBe(false);
   });
 
   it("becomes an empty program whose robot is the preview, with the table outline", () => {
     const p = previewProgram(PREVIEW);
-    expect(p.moves).toEqual([]);
+    expect(p.moves.length).toBe(0);
     expect(p.robot).toBe(PREVIEW);
     expect(p.scene.work_volume).toEqual(PREVIEW.work_volume);
     expect(p.scene.robot_base_in_work).toEqual([-1179.6, 406.4, -419.1]);

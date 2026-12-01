@@ -15,6 +15,15 @@ GOLDEN = Path(__file__).resolve().parent / "golden"
 
 MARKERS = Markers(("M", 100.0), ("M", 101.0))
 
+
+def api_view(client, response, headers):
+    """The session of an API response as Session.view() made it: its tables (moves, robot samples,
+    KRL trace, overhang) and long texts read back from /api/buffers (docs/API.md "Binary view data")."""
+    from arc3d_krl.app.buffers import unpack_view
+
+    assert response.status_code == 200, response.text
+    return unpack_view(response.json(), lambda digest: client.get(f"/api/buffers/{digest}", headers=headers).content)
+
 # Wraps a body in the minimum header/footer so error tests stay short.
 HEADER = "G21\nG90\nG0 X10 Y10 Z5\n"
 

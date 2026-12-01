@@ -5,11 +5,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from arc3d_krl.app import toml_writer
-from arc3d_krl.app.buffers import unpack_view
 from arc3d_krl.app.server import create_app
 from arc3d_krl.app.session import Session
 
-from conftest import MOCK_CONFIG, SQUARE
+from conftest import MOCK_CONFIG, SQUARE, api_view
 
 TOKEN = "test-token"
 H = {"X-Arc3d-Token": TOKEN}
@@ -48,9 +47,7 @@ def test_ui_prefs_are_kept_in_the_settings_file(tmp_path):
 
 
 def _view(client, response):
-    """The session of a response with its tables and long texts read back (the moves, the robot
-    samples, the KRL: docs/API.md "Binary view data"), as Session.view() made it."""
-    return unpack_view(response.json(), lambda digest: client.get(f"/api/buffers/{digest}", headers=H).content)
+    return api_view(client, response, H)
 
 
 def _load_square(client):

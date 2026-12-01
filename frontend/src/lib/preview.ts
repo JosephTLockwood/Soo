@@ -1,6 +1,7 @@
 // The robot at HOME before a program is loaded (SessionView.robot_preview): turned into a
 // ProgramView with no motion, so the 3D view draws it with the same components as a program.
 import type { ProgramView, RobotPreview } from "@/api/types";
+import { MoveTable } from "@/api/tables";
 
 /** A preview the start screen can draw: one sample, a robot model and a place in the work frame. */
 export function hasPreview(p: RobotPreview | null | undefined): p is RobotPreview {
@@ -19,7 +20,7 @@ export function previewProgram(p: RobotPreview): ProgramView {
     ok: true,
     stage_failed: null,
     diagnostics: [],
-    moves: [],
+    moves: MoveTable.from([]),
     events: [],
     layers: [],
     stats: { moves: 0, beads: 0, layers: 0, weld_length_mm: 0, travel_length_mm: 0, est_time_s: null },

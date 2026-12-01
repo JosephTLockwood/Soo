@@ -1,4 +1,5 @@
 import type { Bounds, Move, ProcessEvent, Vec3 } from "@/api/types";
+import type { MoveTable } from "@/api/tables";
 
 export type Category = "weld" | "travel" | "rapid";
 
@@ -8,24 +9,28 @@ export function categoryOf(m: Pick<Move, "deposit" | "kind">): Category {
   return m.kind === "rapid" ? "rapid" : "travel";
 }
 
+/** categoryOf for row i of the move table. */
+export function categoryAt(moves: MoveTable, i: number): Category {
+  return moves.deposit[i] === 1 ? "weld" : moves.isRapid(i) ? "rapid" : "travel";
+}
+
 /**
  * Layer used for filtering. Deposit moves use their own layer. Non-deposit moves have
  * layer=null in the contract, so they are attached to the layer of the NEXT deposit move
  * (the travel that leads into it); trailing moves after the last bead use the previous one.
  * Returns -1 for every move when the program has no deposit moves at all.
  */
-export function effectiveLayers(moves: readonly Pick<Move, "layer">[]): Int32Array {
+export function effectiveLayers(moves: Pick<MoveTable, "layer" | "length">): Int32Array {
+  const layer = moves.layer; // negative = none
   const out = new Int32Array(moves.length).fill(-1);
   let next = -1;
   for (let i = moves.length - 1; i >= 0; i--) {
-    const l = moves[i].layer;
-    if (l != null) next = l;
+    if (layer[i] >= 0) next = layer[i];
     out[i] = next;
   }
   let prev = -1;
   for (let i = 0; i < moves.length; i++) {
-    const l = moves[i].layer;
-    if (l != null) prev = l;
+    if (layer[i] >= 0) prev = layer[i];
     else if (out[i] === -1) out[i] = prev;
   }
   return out;
@@ -53,6 +58,13 @@ export function moveVisible(m: Pick<Move, "deposit" | "kind" | "start">, eff: nu
   const cat = categoryOf(m);
   if (cat === "travel" && !f.showTravel) return false;
   if (cat === "rapid" && !f.showRapids) return false;
+  return layerVisible(eff, f);
+}
+
+/** moveVisible for row i of the move table. */
+export function moveVisibleAt(moves: MoveTable, i: number, eff: number, f: PathFilter): boolean {
+  if (!moves.hasStart(i)) return false;
+  if (moves.deposit[i] !== 1 && (moves.isRapid(i) ? !f.showRapids : !f.showTravel)) return false;
   return layerVisible(eff, f);
 }
 
@@ -92,17 +104,16 @@ function shrink(b: SegmentBuffer): SegmentBuffer {
   };
 }
 
-function push(b: SegmentBuffer, m: Move) {
-  const s = m.start!;
-  const e = m.end;
+function push(b: SegmentBuffer, moves: MoveTable, i: number) {
   const o = b.count * 6;
-  b.positions[o] = s[0];
-  b.positions[o + 1] = s[1];
-  b.positions[o + 2] = s[2];
-  b.positions[o + 3] = e[0];
-  b.positions[o + 4] = e[1];
-  b.positions[o + 5] = e[2];
-  b.moveIds[b.count] = m.id;
+  const k = 3 * i;
+  b.positions[o] = moves.start[k];
+  b.positions[o + 1] = moves.start[k + 1];
+  b.positions[o + 2] = moves.start[k + 2];
+  b.positions[o + 3] = moves.end[k];
+  b.positions[o + 4] = moves.end[k + 1];
+  b.positions[o + 5] = moves.end[k + 2];
+  b.moveIds[b.count] = i;
   b.count++;
 }
 
@@ -111,11 +122,12 @@ function push(b: SegmentBuffer, m: Move) {
  * visibility toggles. O(n), no per-move objects.
  */
 export function buildPathGeometry(
-  moves: readonly Move[],
+  moves: MoveTable,
   eff: Int32Array,
   filter: PathFilter,
   zRange?: { min: number; max: number },
 ): PathGeometry {
+  const { start, end, layer } = moves;
   const n = moves.length;
   const weld = emptyBuffer(n, true);
   const travel = emptyBuffer(n, false);
@@ -127,46 +139,53 @@ export function buildPathGeometry(
   // slightly different, and segment direction against a fixed light in XY.
   const shade = (z: number) => 0.55 + 0.45 * Math.min(1, Math.max(0, (z - zMin) / zSpan));
   for (let i = 0; i < n; i++) {
-    const m = moves[i];
-    if (!moveVisible(m, eff[i], filter)) continue;
-    const cat = categoryOf(m);
+    if (!moveVisibleAt(moves, i, eff[i], filter)) continue;
+    const cat = categoryAt(moves, i);
     const b = cat === "weld" ? weld : cat === "travel" ? travel : rapid;
     if (b.shades) {
       const o = b.count * 6;
-      const dx = m.end[0] - m.start![0], dy = m.end[1] - m.start![1];
+      const k = 3 * i;
+      const dx = end[k] - start[k], dy = end[k + 1] - start[k + 1];
       const len = Math.hypot(dx, dy);
-      const lit = (len > 1e-9 ? 0.8 + 0.2 * Math.abs((dx * 0.8 + dy * 0.6) / len) : 1) * ((m.layer ?? 0) % 2 ? 0.9 : 1);
-      const s0 = shade(m.start![2]) * lit;
-      const s1 = shade(m.end[2]) * lit;
+      const lit = (len > 1e-9 ? 0.8 + 0.2 * Math.abs((dx * 0.8 + dy * 0.6) / len) : 1) * ((layer[i] >= 0 ? layer[i] : 0) % 2 ? 0.9 : 1);
+      const s0 = shade(start[k + 2]) * lit;
+      const s1 = shade(end[k + 2]) * lit;
       b.shades[o] = b.shades[o + 1] = b.shades[o + 2] = s0;
       b.shades[o + 3] = b.shades[o + 4] = b.shades[o + 5] = s1;
     }
-    push(b, m);
-    push(pick, m);
+    push(b, moves, i);
+    push(pick, moves, i);
   }
   return { weld: shrink(weld), travel: shrink(travel), rapid: shrink(rapid), pick: shrink(pick) };
 }
 
 /** Segments for an explicit set of move ids (selection / hover highlight). */
-export function segmentsForMoves(moves: readonly Move[], ids: readonly number[]): Float32Array {
+export function segmentsForMoves(moves: MoveTable, ids: ArrayLike<number>): Float32Array {
   const out = new Float32Array(ids.length * 6);
   let k = 0;
-  for (const id of ids) {
-    const m = moves[id];
-    if (!m?.start) continue;
-    out.set(m.start, k);
-    out.set(m.end, k + 3);
+  for (let j = 0; j < ids.length; j++) {
+    const id = ids[j];
+    if (!(id >= 0 && id < moves.length) || !moves.hasStart(id)) continue;
+    out.set(moves.start.subarray(3 * id, 3 * id + 3), k);
+    out.set(moves.end.subarray(3 * id, 3 * id + 3), k + 3);
     k += 6;
   }
   return out.slice(0, k);
 }
 
-export function movesByLine(moves: readonly Move[]): Map<number, number[]> {
+/** Ids of the weld moves of one bead. */
+export function movesOfBead(moves: MoveTable, bead: number): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < moves.length; i++) if (moves.deposit[i] === 1 && moves.bead[i] === bead) out.push(i);
+  return out;
+}
+
+export function movesByLine(moves: MoveTable): Map<number, number[]> {
   const map = new Map<number, number[]>();
-  for (const m of moves) {
-    const l = map.get(m.line);
-    if (l) l.push(m.id);
-    else map.set(m.line, [m.id]);
+  for (let i = 0; i < moves.length; i++) {
+    const l = map.get(moves.line[i]);
+    if (l) l.push(i);
+    else map.set(moves.line[i], [i]);
   }
   return map;
 }
@@ -179,18 +198,19 @@ export interface EventPoint {
 }
 
 /** Deposit on/off markers, placed at the end of the move just before the event. */
-export function eventPoints(moves: readonly Move[], events: readonly ProcessEvent[], eff: Int32Array): EventPoint[] {
+export function eventPoints(moves: MoveTable, events: readonly ProcessEvent[], eff: Int32Array): EventPoint[] {
+  const at = (a: Float64Array, i: number): Vec3 => [a[3 * i], a[3 * i + 1], a[3 * i + 2]];
   const out: EventPoint[] = [];
   for (const ev of events) {
     if (ev.kind !== "deposit_on" && ev.kind !== "deposit_off") continue;
     let pos: Vec3 | null = null;
     let layer = -1;
-    if (ev.after_move != null && moves[ev.after_move]) {
-      pos = moves[ev.after_move].end;
+    if (ev.after_move != null && ev.after_move >= 0 && ev.after_move < moves.length) {
+      pos = at(moves.end, ev.after_move);
       const next = ev.after_move + 1;
       layer = ev.kind === "deposit_on" && next < moves.length ? eff[next] : eff[ev.after_move];
     } else if (moves.length) {
-      pos = moves[0].start ?? moves[0].end;
+      pos = moves.hasStart(0) ? at(moves.start, 0) : at(moves.end, 0);
       layer = eff[0];
     }
     if (pos) out.push({ kind: ev.kind, line: ev.line, pos, layer });

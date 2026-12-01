@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
 import type { Move, ProcessEvent, Vec3 } from "@/api/types";
+import { MoveTable } from "@/api/tables";
 import {
   ALL_VISIBLE,
   buildPathGeometry,
@@ -30,7 +31,11 @@ function mv(p: Partial<Move> & { end: Vec3 }): Move {
 }
 
 /** Two layers: approach rapid, plunge, 2 weld moves, lift, travel, plunge, 2 weld (arc) moves, retract. */
-function program(): Move[] {
+function program(): MoveTable {
+  return MoveTable.from(records());
+}
+
+function records(): Move[] {
   nextId = 0;
   return [
     mv({ kind: "rapid", start: null, end: [0, 0, 10], line: 3 }),
@@ -60,7 +65,7 @@ describe("effectiveLayers", () => {
     expect(Array.from(effectiveLayers(program()))).toEqual([0, 0, 0, 0, 1, 1, 1, 1, 1]);
   });
   it("is -1 everywhere without deposit moves", () => {
-    expect(Array.from(effectiveLayers([{ layer: null }, { layer: null }]))).toEqual([-1, -1]);
+    expect(Array.from(effectiveLayers(MoveTable.from([mv({ end: [0, 0, 0] }), mv({ end: [1, 0, 0] })])))).toEqual([-1, -1]);
   });
 });
 
@@ -86,7 +91,8 @@ describe("buildPathGeometry", () => {
     expect(g.pick.count).toBe(8);
     expect(Array.from(g.pick.moveIds)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
     for (let i = 0; i < g.pick.count; i++) {
-      const m = moves[g.pick.moveIds[i]];
+      const m = moves.get(g.pick.moveIds[i])!;
+      expect(m).toEqual({ ...records()[m.id], tool_axis: null, turn_deg: null }); // the table gives the record back
       expect(Array.from(g.pick.positions.subarray(i * 6, i * 6 + 6))).toEqual([...m.start!, ...m.end]);
     }
   });
