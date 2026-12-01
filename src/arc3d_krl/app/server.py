@@ -50,6 +50,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
     buffers = BufferStore()
     app.state.buffers = buffers
+    app.state.session = session
 
     def _view_response(view: dict[str, Any]) -> Response:
         """The session view as JSON, its large parts (moves, robot samples, KRL and G-code text,
@@ -97,14 +98,16 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
 
     @app.get("/api/buffers/{digest}")
     def get_buffer(digest: str):
-        """The bytes a view's descriptor names by their SHA-256. They never change under that
-        name, so a client keeps them as long as it likes; the server keeps those of the last
-        two views it sent. 404: the view that named it has been replaced, ask for the session."""
+        """The bytes a view's descriptor names by their SHA-256. The server keeps those of the
+        last two views it sent. 404: the view that named it has been replaced, ask for the session.
+        no-store: the app keeps the buffers of its current view in memory, and a new launch is a
+        new port (a new origin), so a browser disk cache would only ever be written (G-code and KRL
+        text included), never read."""
         data = buffers.get(digest)
         if data is None:
             return JSONResponse({"detail": "no such buffer: the view that named it has been replaced"}, status_code=404)
         return Response(data, media_type="application/octet-stream",
-                        headers={"Cache-Control": "private, max-age=31536000, immutable"})
+                        headers={"Cache-Control": "no-store"})
 
     @app.get("/api/progress")
     def get_progress():

@@ -75,7 +75,7 @@ def test_the_response_names_buffers_and_the_endpoint_serves_them(client):
     assert len(r.content) < 0.05 * sum(d["bytes"] for d in refs(packed))
     b = client.get(f"/api/buffers/{end['hash']}", headers=H)
     assert b.status_code == 200 and b.headers["content-type"] == "application/octet-stream"
-    assert "immutable" in b.headers["cache-control"]
+    assert b.headers["cache-control"] == "no-store"  # the app holds them in memory; nothing goes to a disk cache
     assert hashlib.sha256(b.content).hexdigest() == end["hash"] and len(b.content) == end["bytes"]
     session_view = unpack_view(packed, fetcher(client))
     xyz = np.frombuffer(b.content, dtype="<f8").reshape(n, 3)
@@ -143,6 +143,41 @@ def test_small_buffers_travel_inline(client):
     assert view["robot_preview"]["samples"][0]["ok"] is True
 
 
+def test_home_samples_travel_as_a_column(client):
+    """[krl] home_at_start / home_at_end: the robot check's samples of the way from and to HOME
+    carry "home" (tests/test_home.py); the other samples do not have the key."""
+    home = {"status": "mock", "note": "test", "values": {"axes": {"a1": 0.0, "a2": -90.0, "a3": 90.0, "a4": 0.0, "a5": 45.0, "a6": 0.0}}}
+    assert client.put("/api/config/sections/home", json=home, headers=H).status_code == 200
+    r = client.put("/api/config/settings", json={"krl": {"home_at_start": True, "home_at_end": True}}, headers=H)
+    assert r.status_code == 200, r.text
+    r = client.post("/api/program/open", json={"path": str(ROOT / "examples" / "square.gcode")}, headers=H)
+    packed = r.json()
+    col = packed["program"]["robot"]["samples"]["columns"]["home"]
+    assert col["values"] == ["end", "start"] and col["optional"] is True and col["dtype"] == "u8"
+    view = unpack_view(packed, fetcher(client))
+    samples = view["program"]["robot"]["samples"]
+    assert samples[0]["home"] == "start" and samples[-1]["home"] == "end"
+    assert samples[0]["joints"] == [0.0, -90.0, 90.0, 0.0, 45.0, 0.0]
+    on_path = [s for s in samples if "home" not in s]
+    assert on_path and len(on_path) < len(samples)
+    assert view == client.app.state.session.view()
+
+
+def test_a_trace_over_more_than_255_modules_keeps_every_module():
+    """A text column with more distinct values than a byte of codes holds takes two bytes. The
+    planner stops at 99 part modules today (PLAN_TOO_MANY_PARTS), so no program gets here; the
+    table must not depend on that."""
+    trace = [{"module": f"A3D_P{i:03d}", "krl_line": 7, "gcode_line": i + 1, "what": "LIN"} for i in range(300)]
+    used: dict[str, bytes] = {}
+    table = json.loads(json.dumps(buffers._table(trace, used)))
+    col = table["columns"]["module"]
+    assert col["dtype"] == "u16" and col["bytes"] == 600 and len(col["values"]) == 300
+    fetch = lambda ref_hash: used[ref_hash]  # noqa: E731
+    assert buffers.unpack_table(table, fetch) == trace
+    codes = np.frombuffer(buffers.ref_bytes(col, fetch), dtype="<u2")
+    assert codes.tolist() == list(range(1, 301))  # module 256 is code 256, not 0
+
+
 def test_columns_take_the_first_exact_form():
     used: dict[str, bytes] = {}
     col = lambda values: buffers._column(values, used)  # noqa: E731
@@ -151,11 +186,15 @@ def test_columns_take_the_first_exact_form():
     assert col([1, None, 3])["dtype"] == "i32"
     assert col([1, 2.5, None])["dtype"] == "f64"
     assert col(["b", "a", None, "b"])["values"] == ["a", "b"]
+    names = [f"m{i:05d}" for i in range(255)]
+    assert col(names)["dtype"] == "u8" and col(names + ["x"])["dtype"] == "u16"  # codes 1..255 fit a byte
+    wide = col(names + ["x", None])
+    assert buffers.unpack_column(wide, 257, used.__getitem__) == names + ["x", None]
     assert col([[1, 2.0], None, [3, 4]])["shape"] == [3, 2]
     assert col([[[1, 2], [3, 4]]])["shape"] == [1, 2, 2]
     # what a typed column cannot hold exactly stays JSON
     for values in ([1, 2**40], [1, "a"], [[1, 2], [3]], [[1, True]], [[1, None]], [[]], [{"a": 1}], [1.0, float("inf")],
-                   [str(i) for i in range(300)], [[1, [2]], [3, [4]]]):
+                   [str(i) for i in range(buffers.MAX_ENUM + 1)], [[1, [2]], [3, [4]]]):
         assert col(values) == {"json": values}, values
 
 

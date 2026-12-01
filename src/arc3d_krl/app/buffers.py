@@ -36,6 +36,7 @@ import numpy as np
 INLINE_BYTES = 4096
 NULL_I32 = -(2**31)  # null in an int32 column
 NULL_U8 = 255  # null in a flag column
+MAX_ENUM = 65535  # distinct texts of an enumerated column (uint16 codes, 0 = null)
 _I32_MAX = 2**31 - 1
 
 
@@ -172,7 +173,8 @@ def _column(values: list, used: dict[str, bytes]) -> dict[str, Any]:
     - flags (bool): uint8 0/1, null 255, "flag": true
     - whole numbers: int32, null NULL_I32
     - numbers: float64, null NaN
-    - text with fewer than 255 distinct values: uint8 codes into "values", 0 = null
+    - text with at most 65535 distinct values: codes into "values", 0 = null; uint8 up to 255
+      values, uint16 beyond
     - lists of numbers, all of one shape: float64 [rows, ...], a null row all NaN
     - anything else: {"json": [...]}, the values as they are
     """
@@ -199,12 +201,13 @@ def _column(values: list, used: dict[str, bytes]) -> dict[str, Any]:
         return _ref(arr.tobytes(), "f64", [n], used)
     if kinds == {str}:
         names = sorted(set(values) - {None})
-        if len(names) >= NULL_U8:
+        if len(names) > MAX_ENUM:
             return as_json
         code: dict[Any, int] = {name: i + 1 for i, name in enumerate(names)}
         code[None] = 0
-        arr = np.array([code[v] for v in values], dtype=np.uint8)
-        return _ref(arr.tobytes(), "u8", [n], used, values=names)
+        wide = len(names) > 255  # codes 1..255 fit a byte
+        arr = np.array([code[v] for v in values], dtype="<u2" if wide else np.uint8)
+        return _ref(arr.tobytes(), "u16" if wide else "u8", [n], used, values=names)
     if kinds == {list}:
         present = [v for v in values if v is not None] if nulls else values
         flat = _flatten(present)
@@ -247,7 +250,7 @@ def _flatten(items: list[list]) -> tuple[list, tuple[int, ...]] | None:
 
 
 # --- reading a packed view back (tests, scripts) ------------------------------------------------
-_DTYPES = {"f64": "<f8", "i32": "<i4", "u8": "u1"}
+_DTYPES = {"f64": "<f8", "i32": "<i4", "u8": "u1", "u16": "<u2"}
 
 
 def ref_bytes(ref: dict[str, Any], fetch) -> bytes:

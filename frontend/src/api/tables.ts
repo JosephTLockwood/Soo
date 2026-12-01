@@ -7,7 +7,7 @@ import type { Move, MoveKind, ProcessEvent, RobotSample, TraceEntry, Vec3 } from
 
 // ---- the wire form
 
-export type BufferDtype = "f64" | "i32" | "u8" | "utf8";
+export type BufferDtype = "f64" | "i32" | "u8" | "u16" | "utf8";
 
 /** Bytes named by their SHA-256 (`hash`, served by GET /api/buffers/{hash}) or carried inline (`b64`). */
 export interface BufferRef {
@@ -19,7 +19,7 @@ export interface BufferRef {
   b64?: string;
   /** u8 holding true/false: 0 / 1, null 255 */
   flag?: true;
-  /** u8 holding one of these texts: code k is values[k - 1], 0 is null */
+  /** u8 / u16 holding one of these texts: code k is values[k - 1], 0 is null (u16 for more than 255 texts) */
   values?: string[];
 }
 
@@ -75,7 +75,7 @@ type Decoded =
   | { kind: "f64"; data: Float64Array; width: number }
   | { kind: "i32"; data: Int32Array }
   | { kind: "flag"; data: Uint8Array }
-  | { kind: "enum"; data: Uint8Array; values: string[] }
+  | { kind: "enum"; data: Uint8Array | Uint16Array; values: string[] }
   | { kind: "u8"; data: Uint8Array }
   | { kind: "null" }
   | { kind: "json"; data: unknown[] };
@@ -86,6 +86,13 @@ function decodeColumn(col: WireColumn | undefined, rows: number, buffers: Buffer
   if (!LITTLE_ENDIAN) throw new Error("binary view data needs a little-endian machine");
   if (col.shape[0] !== rows) throw new Error(`a column has ${col.shape[0]} rows, its table ${rows}`);
   const bytes = refBytes(col, buffers);
+  const cells = col.shape.reduce((a, b) => a * b, 1);
+  const size = { f64: 8, i32: 4, u16: 2, u8: 1, utf8: 1 }[col.dtype];
+  if (cells * size !== bytes.byteLength) throw new Error(`a ${col.dtype} column of shape [${col.shape}] has ${bytes.byteLength} bytes`);
+  if (col.dtype === "u16") {
+    if (!col.values) throw new Error("a u16 column without values");
+    return { kind: "enum", data: new Uint16Array(bytes), values: col.values };
+  }
   if (col.dtype === "f64") return { kind: "f64", data: new Float64Array(bytes), width: col.shape.slice(1).reduce((a, b) => a * b, 1) };
   if (col.dtype === "i32") return { kind: "i32", data: new Int32Array(bytes) };
   if (col.dtype === "u8") {
@@ -99,15 +106,20 @@ const isNum = (v: unknown): v is number => typeof v === "number";
 
 /** A column of numbers, `width` per row; NaN = null. */
 function f64(d: Decoded, rows: number, width = 1): Float64Array {
-  if (d.kind === "f64" && d.width === width) return d.data;
+  if (d.kind === "f64") {
+    if (d.width !== width) throw new Error(`a column has ${d.width} numbers per row, ${width} expected`);
+    return d.data;
+  }
   const out = new Float64Array(rows * width).fill(NaN);
   if (d.kind === "i32") {
     if (width === 1) for (let i = 0; i < rows; i++) if (d.data[i] !== NULL_I32) out[i] = d.data[i];
   } else if (d.kind === "json") {
     for (let i = 0; i < rows; i++) {
       const v = d.data[i];
+      if (v == null) continue;
       const flat = Array.isArray(v) ? (v as unknown[]).flat(Infinity) : [v];
-      if (flat.length === width && flat.every(isNum)) out.set(flat as number[], i * width);
+      if (flat.length !== width || !flat.every(isNum)) throw new Error(`row ${i} of a column is not ${width} number(s)`);
+      out.set(flat as number[], i * width);
     }
   }
   return out;
@@ -130,16 +142,28 @@ function flags(d: Decoded, rows: number): Uint8Array {
   return out;
 }
 
-/** A column of names as codes into `names`: code k is names[k - 1], 0 = null or a name not in `names`. */
-function codes<T extends string>(d: Decoded, rows: number, names: readonly T[]): Uint8Array {
-  const out = new Uint8Array(rows);
+/** Fills `out` with the column's names as codes into `names`: code k is names[k - 1], 0 = null or a name not in `names`. */
+function fillCodes<A extends Uint8Array | Uint32Array>(out: A, d: Decoded, names: readonly string[]): A {
+  const code = new Map<unknown, number>(names.map((name, i) => [name, i + 1]));
   if (d.kind === "enum") {
-    const map = [0, ...d.values.map((v) => names.indexOf(v as T) + 1)];
-    for (let i = 0; i < rows; i++) out[i] = map[d.data[i]] ?? 0;
+    const map = [0, ...d.values.map((v) => code.get(v) ?? 0)];
+    for (let i = 0; i < out.length; i++) out[i] = map[d.data[i]] ?? 0;
   } else if (d.kind === "json") {
-    for (let i = 0; i < rows; i++) out[i] = names.indexOf(d.data[i] as T) + 1;
+    for (let i = 0; i < out.length; i++) out[i] = code.get(d.data[i]) ?? 0;
   }
   return out;
+}
+
+/** A column over a fixed, short list of names (a move's kind, a sample's regrip), one byte per row. */
+function codes<T extends string>(d: Decoded, rows: number, names: readonly T[]): Uint8Array {
+  if (names.length > 255) throw new Error("more than 255 names do not fit a byte");
+  return fillCodes(new Uint8Array(rows), d, names);
+}
+
+/** A column over the names it happens to hold (the KRL modules of a trace: any number of them). */
+function named(d: Decoded, rows: number): { names: string[]; data: Uint32Array } {
+  const names = d.kind === "enum" ? d.values : d.kind === "json" ? [...new Set(d.data.filter((v): v is string => typeof v === "string"))] : [];
+  return { names, data: fillCodes(new Uint32Array(rows), d, names) };
 }
 
 /** The values of a column as JSON would have had them (null where there is none). */
@@ -435,15 +459,15 @@ export class SampleTable {
 /** ProgramView.krl.trace: which KRL line came from which G-code line. */
 export class TraceTable {
   readonly length: number;
-  /** modules[module[i] - 1] is the KRL module of entry i */
-  readonly module: Uint8Array;
+  /** modules[module[i] - 1] is the KRL module of entry i (any number of them) */
+  readonly module: Uint32Array;
   readonly modules: readonly string[];
   /** 1-based line in that module's .src */
   readonly krlLine: Int32Array;
   /** 1-based G-code source line */
   readonly gcodeLine: Int32Array;
   /** whats[what[i] - 1]: "LIN", "trigger_on", ... */
-  readonly what: Uint8Array;
+  readonly what: Uint32Array;
   readonly whats: readonly string[];
 
   constructor(n: number, c: Omit<TraceTable, "length" | "get">) {
@@ -459,13 +483,8 @@ export class TraceTable {
   static decode(table: WireTable, buffers: Buffers): TraceTable {
     const n = table.rows;
     const col = columnsOf(table, buffers);
-    const named = (name: string) => {
-      const d = col(name);
-      const names = d.kind === "enum" ? d.values : d.kind === "json" ? [...new Set(d.data.filter((v): v is string => typeof v === "string"))] : [];
-      return { names, data: codes(d, n, names) };
-    };
-    const module = named("module");
-    const what = named("what");
+    const module = named(col("module"), n);
+    const what = named(col("what"), n);
     return new TraceTable(n, {
       module: module.data,
       modules: module.names,
@@ -480,12 +499,14 @@ export class TraceTable {
   static from(trace: readonly TraceEntry[]): TraceTable {
     const modules = [...new Set(trace.map((t) => t.module))];
     const whats = [...new Set(trace.map((t) => t.what))];
+    const moduleCode = new Map(modules.map((m, i) => [m, i + 1]));
+    const whatCode = new Map(whats.map((w, i) => [w, i + 1]));
     return new TraceTable(trace.length, {
-      module: Uint8Array.from(trace, (t) => modules.indexOf(t.module) + 1),
+      module: Uint32Array.from(trace, (t) => moduleCode.get(t.module)!),
       modules,
       krlLine: Int32Array.from(trace, (t) => t.krl_line),
       gcodeLine: Int32Array.from(trace, (t) => t.gcode_line),
-      what: Uint8Array.from(trace, (t) => whats.indexOf(t.what) + 1),
+      what: Uint32Array.from(trace, (t) => whatCode.get(t.what)!),
       whats,
     });
   }

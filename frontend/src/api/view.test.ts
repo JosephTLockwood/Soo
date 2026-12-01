@@ -219,6 +219,50 @@ describe("columns", () => {
     expect(t.get(0)).toMatchObject({ line: 4, kind: "arc", deposit: true, start: null, end: [1, 2, 3], bead: null, vel_m_s: null });
   });
 
+  it("a trace over more than 255 modules keeps every module (two-byte codes, or JSON)", () => {
+    const modules = Array.from({ length: 300 }, (_, i) => `A3D_P${String(i + 1).padStart(3, "0")}`);
+    const lines = modules.map((_, i) => i + 1);
+    const wide: WireTable = {
+      rows: 300,
+      columns: {
+        module: put("u16", [300], new Uint16Array(lines), { values: modules }),
+        krl_line: i32(lines),
+        gcode_line: i32(lines.map((l) => l + 1000)),
+        what: names(new Array(300).fill(1), ["LIN"]),
+      },
+    };
+    const asJson: WireTable = { ...wide, columns: { ...wide.columns, module: { json: modules } } };
+    for (const table of [wide, asJson]) {
+      const t = TraceTable.decode(table, store);
+      expect(t.modules).toHaveLength(300);
+      expect(t.get(255)).toEqual({ module: "A3D_P256", krl_line: 256, gcode_line: 1256, what: "LIN" });
+      expect(t.get(256)!.module).toBe("A3D_P257");
+      expect(t.get(299)!.module).toBe("A3D_P300");
+      expect(new Set(Array.from({ length: 300 }, (_, i) => t.get(i)!.module)).size).toBe(300);
+    }
+    const records = Array.from({ length: 300 }, (_, i) => ({ module: modules[i], krl_line: i + 1, gcode_line: i + 1, what: "LIN" }));
+    expect(TraceTable.from(records).get(299)).toEqual(records[299]);
+  });
+
+  it("samples of the way from and to HOME say so", () => {
+    const table = samplesTable();
+    table.columns.home = { ...names([1, 0], ["start"]), optional: true };
+    const t = SampleTable.decode(table, store);
+    expect(Array.from(t.home)).toEqual([1, 0]);
+    expect(t.get(0)!.home).toBe("start");
+    expect(t.get(1)!.home).toBeUndefined();
+    expect(SampleTable.from([t.get(0)!, t.get(1)!]).get(0)).toEqual(t.get(0));
+  });
+
+  it("refuses a column of another shape than the table needs", () => {
+    const two = f64([[1, 2], [3, 4]]);
+    const table: WireTable = { rows: 2, columns: { end: two } };
+    expect(() => MoveTable.decode(table, store)).toThrow(/2 numbers per row, 3 expected/);
+    expect(() => MoveTable.decode({ rows: 1, columns: { end: { json: [[1, 2]] } } }, store)).toThrow(/not 3 number/);
+    const lying: WireTable = { rows: 2, columns: { line: { ...i32([1, 2]), shape: [2, 2] } } };
+    expect(() => MoveTable.decode(lying, store)).toThrow(/shape \[2,2\] has 8 bytes/);
+  });
+
   it("refuses a buffer of the wrong size", () => {
     const table: WireTable = { rows: 2, columns: { line: { dtype: "i32", shape: [2], bytes: 8, hash: "x" } } };
     expect(() => MoveTable.decode(table, new Map([["x", new ArrayBuffer(4)]]))).toThrow(/4 bytes/);

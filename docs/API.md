@@ -262,13 +262,13 @@ responses with the same `view_id` carry the same program view.
 
 ```ts
 interface BufferRef {
-  dtype: "f64" | "i32" | "u8" | "utf8";
+  dtype: "f64" | "i32" | "u8" | "u16" | "utf8";
   shape: number[];          // [rows, ...] for a column (C order); [bytes] for utf8
   bytes: number;            // byte length
   hash?: string;            // SHA-256 hex of the bytes: GET /api/buffers/{hash}
   b64?: string;             // or the bytes themselves, base64 (buffers of at most 4096 bytes)
   flag?: true;              // u8: 0 false, 1 true, 255 null
-  values?: string[];        // u8: code k is values[k - 1], 0 is null (an enumeration: "kind", "regrip", "module", ...)
+  values?: string[];        // u8 / u16: code k is values[k - 1], 0 is null (an enumeration: "kind", "regrip", "module", ...)
 }
 type Column = (BufferRef | { null: true }        // every row null
                          | { json: unknown[] })  // what no typed column holds exactly: the values as they are
@@ -292,15 +292,18 @@ type Text = string | BufferRef;                  // a text of more than 4096 cha
   - `i32` (int32): whole numbers (`line`, `bead`, `layer`, `move`, `krl_line`, ...). Null is
     -2147483648. A value outside int32 leaves the column as `json`.
   - `u8` with `flag`: booleans (`deposit`, `ok`).
-  - `u8` with `values`: text with fewer than 255 distinct values (`kind`, `what`, `regrip`,
-    `module`), as codes into the sorted list of those values.
+  - `u8` with `values`: text with at most 255 distinct values (`kind`, `what`, `regrip`, `home`,
+    `module`), as codes into the sorted list of those values; `u16` with `values` for up to
+    65535 (no view has that many today: the planner stops at 99 part modules).
   - `json`: anything else (mixed types, rows of different lengths), unchanged.
 - **Reading it back** gives the old JSON view again, value for value: `app/buffers.py`
   `unpack_view` does it for tests and scripts (`tests/test_buffers.py` checks the round trip
   on three programs), `frontend/src/api/view.ts` for the app.
 
 `GET /api/buffers/{hash}` needs the token like every `/api` route and answers
-`application/octet-stream` with `Cache-Control: private, max-age=31536000, immutable`. The back
+`application/octet-stream` with `Cache-Control: no-store`: the app keeps the buffers of its
+current view in memory, and every launch is a new port (a new origin), so a browser disk cache
+would be written (G-code and KRL text included) and never read. The back
 end keeps the buffers of the last two views it sent and drops the rest (its memory stays bounded
 by two views); an unknown or dropped hash is a 404. A client that gets a 404 was overtaken by
 two newer views and should ask `GET /api/session` again; the app does.
