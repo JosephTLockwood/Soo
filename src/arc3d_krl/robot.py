@@ -42,7 +42,7 @@ from typing import Any
 
 import numpy as np
 
-from . import progress, robots
+from . import kernel, progress, robots
 from .config import CellBox, CellConfig, ProcessGeometry, RobotDims, RobotModel, Status, TorchCapsule
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame
@@ -817,7 +817,10 @@ class AsBuilt:
         return self.grids[key]
 
     def bead_text(self, grid: BeadGrid, seg: int) -> str:
-        m = self.moves[int(grid.order[seg])]
+        return self.move_text(int(grid.order[seg]))
+
+    def move_text(self, move: int) -> str:
+        m = self.moves[move]
         return f"bead {m.bead} (layer {m.layer}, deposited at G-code L{m.source.line})"
 
     def bead_fields(self, grid: BeadGrid, seg: int) -> dict[str, int]:
@@ -995,6 +998,7 @@ class RobotScene:
         # how far the furthest point of the arm and torch can be from each axis (mm): the lever a
         # joint step moves it by
         self.lever_mm = np.array([abs(d.a1) + abs(d.a2) + fore, abs(d.a2) + fore, fore, wrist, wrist, wrist])
+        self.kernel = kernel.scene(self)  # collide / built_hits in Rust, or None: the code below (kernel.py)
 
     def flange_rot(self, pose_rot_base: np.ndarray) -> np.ndarray:
         """Flange rotations (ROBROOT) of tool rotations given in BASE."""
@@ -1006,6 +1010,8 @@ class RobotScene:
     def collide(self, q: np.ndarray, move_of: np.ndarray, built: bool = True) -> tuple[np.ndarray, np.ndarray]:
         """Postures q (N,6) at program positions move_of (N,): which collide with the [cell] or with
         the part built before that position, and with what."""
+        if self.kernel is not None:
+            return self.kernel.collide(q, move_of, built=built)
         n = len(q)
         hit = np.zeros(n, dtype=bool)
         why = np.full(n, "", dtype=object)
@@ -1023,6 +1029,22 @@ class RobotScene:
             for i in np.flatnonzero(h):
                 why[i] = f"as-built collision: {info[int(i)]}"
             hit |= h
+        return hit, why
+
+    def built_hits(self, q: np.ndarray, move_of: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """collide for the part as built alone (the [cell] is not looked at)."""
+        n = len(q)
+        hit = np.zeros(n, dtype=bool)
+        why = np.full(n, "", dtype=object)
+        if not n or self.built is None:
+            return hit, why
+        if self.kernel is not None:
+            return self.kernel.collide(q, move_of, cell=False)
+        fk = forward(self.m.dims, q)
+        segs = self.built.link_segments(fk, self.tcp_of(fk), self.to_work, self.capsules, self.m)
+        hit, info, *_ = self.built.link_hits(segs, np.asarray(move_of), np.ones(n, dtype=bool))
+        for i in np.flatnonzero(hit):
+            why[i] = f"as-built collision: {info[int(i)]}"
         return hit, why
 
     def lin_points(self, p0: np.ndarray, p1: np.ndarray, r0: np.ndarray, r1: np.ndarray, n: np.ndarray):

@@ -36,7 +36,7 @@ from typing import Any
 
 import numpy as np
 
-from . import progress
+from . import kernel, progress
 from . import robot as rb
 from .config import CellConfig
 from .diagnostics import Diagnostic, Severity
@@ -317,11 +317,9 @@ class _Planner:
             todo = cands[ok[cands]]
             if not todo.size:
                 return todo
-            fk = rb.forward(m.dims, q[todo])
-            segs = sc.built.link_segments(fk, sc.tcp_of(fk), sc.to_work, sc.capsules, m)  # type: ignore[union-attr]
-            hit, info, *_ = sc.built.link_hits(segs, c_mv[todo], np.ones(todo.size, dtype=bool))  # type: ignore[union-attr]
+            hit, what = sc.built_hits(q[todo], c_mv[todo])
             bad = np.flatnonzero(hit)
-            why[todo[bad]] = [f"as-built collision: {info[int(i)]}" for i in bad]
+            why[todo[bad]] = what[bad]
             ok[todo[bad]] = False
             return todo[bad]
 
@@ -399,55 +397,70 @@ class _Planner:
         weld_turn = np.zeros(n_cols)
         prim_total = sec_total = 0.0
         searches = 0
+
+        def turn_between(k: int) -> np.ndarray:
+            """Torch turn (deg) between every candidate of column k - 1 and every one of column k."""
+            return np.degrees(np.arccos(np.clip(
+                (np.einsum("pij,cij->pc", c_rot[c_lo[k - 1]:c_lo[k - 1] + sizes[k - 1]], c_rot[c_lo[k]:c_lo[k] + sizes[k]]) - 1.0) / 2.0,
+                -1.0, 1.0)))
+
+        use_kernel = kernel.ACTIVE
+        if use_kernel:  # what the dynamic programme reads and no search changes
+            dp_turns = [np.zeros(0)] + [turn_between(k) for k in range(1, n_cols)]
+            dp_cl = s_c - c_lo[c_col[s_c]]
+            dp_consts = (HARD, WARN, MAX_LIN_TURN_DEG, MAX_WELD_TURN_DEG, ARRIVE_DEG, rb.SAMPLE_MM, rb.JOINT_FLIP_DEG,
+                         sc.ori_step_deg, W_MOTION)
         while True:
             searches += 1
             progress.checkpoint()
             s_hard = ~(ok[s_c] & s_inside)
             # --- dynamic programming, cheapest (prim, sec) ---
-            back: list[np.ndarray] = [np.zeros(0, dtype=int)] * n_cols
-            bad_in: list[np.ndarray] = [np.zeros(0, dtype=bool)] * n_cols
-            turn_in: list[np.ndarray] = [np.zeros(0)] * n_cols
             a0, a1 = s_bounds[first_col], s_bounds[first_col + 1]
             prim = HARD * s_hard[a0:a1] + start_prim
             sec = s_sec[a0:a1].copy() if not has_start else np.zeros(a1 - a0)
             if prev is None:  # the program's first posture: near the reference posture (HOME), as the arm comes from there
                 sec = sec + W_MOTION * (np.abs(s_q[a0:a1] - self.ref) / self.vmax).sum(axis=1)
-            for k in range(1, n_cols):
-                p0, p1, b0, b1 = s_bounds[k - 1], s_bounds[k], s_bounds[k], s_bounds[k + 1]
-                mv = int(cols[k])
-                qa, qb = s_q[p0:p1], s_q[b0:b1]
-                ca, cb = s_c[p0:p1], s_c[b0:b1]
-                dq = np.abs(qb[None, :, :] - qa[:, None, :])
-                big = dq.max(axis=2)
-                turn_c = np.degrees(np.arccos(np.clip(
-                    (np.einsum("pij,cij->pc", c_rot[c_lo[k - 1]:c_lo[k - 1] + sizes[k - 1]], c_rot[c_lo[k]:c_lo[k] + sizes[k]]) - 1.0) / 2.0,
-                    -1.0, 1.0)))
-                turn = turn_c[ca - c_lo[k - 1]][:, cb - c_lo[k]]
-                samples = rb.lin_sample_count(self.lengths[mv], turn, sc.ori_step_deg)
-                e_hard = (big > 180.0) | (big / samples > rb.JOINT_FLIP_DEG) | (turn > MAX_LIN_TURN_DEG)
-                if k in tables:
-                    fine, delta, below, above = tables[k]
-                    ia, ib = (ca - c_lo[k - 1])[:, None], (cb - c_lo[k])[None, :]
-                    e_hard |= ~joined(fine[ia, ib], delta[ia, ib], below[ia, ib], above[ia, ib], qa[:, None, :], qb[None, :, :])
-                weld = self.in_bead[mv] & (turn > MAX_WELD_TURN_DEG)
-                e_prim = HARD * e_hard + WARN * weld
-                e_sec = W_MOTION * (dq / self.vmax).sum(axis=2)
-                tp = prim[:, None] + e_prim
-                best = tp.min(axis=0)
-                ts = np.where(tp == best, sec[:, None] + e_sec, np.inf)
-                arg = np.argmin(ts, axis=0)
-                cur = np.arange(b1 - b0)
-                back[k], bad_in[k], turn_in[k] = arg, e_hard[arg, cur], np.where(weld[arg, cur], turn[arg, cur], 0.0)
-                prim = best + HARD * s_hard[b0:b1]
-                sec = ts[arg, cur] + s_sec[b0:b1]
-            order = np.lexsort((sec, prim))
-            last = int(order[0])
-            prim_total, sec_total = float(prim[last]), float(sec[last])
-            for k in range(n_cols - 1, -1, -1):
-                path[k] = s_bounds[k] + last
-                if k:
-                    edge_bad[k], weld_turn[k] = bad_in[k][last], turn_in[k][last]
-                    last = int(back[k][last])
+            if use_kernel:  # the loop below, in Rust (kernel.py): the same result to the bit
+                path[:], edge_bad[:], weld_turn[:], prim_total, sec_total = kernel.chain_dp(
+                    s_bounds, s_q, dp_cl, s_hard, s_sec, prim, sec, sizes, dp_turns, self.lengths[cols], self.in_bead[cols],
+                    self.vmax, lo, hi, tables, dp_consts)
+            else:
+                back: list[np.ndarray] = [np.zeros(0, dtype=int)] * n_cols
+                bad_in: list[np.ndarray] = [np.zeros(0, dtype=bool)] * n_cols
+                turn_in: list[np.ndarray] = [np.zeros(0)] * n_cols
+                for k in range(1, n_cols):
+                    p0, p1, b0, b1 = s_bounds[k - 1], s_bounds[k], s_bounds[k], s_bounds[k + 1]
+                    mv = int(cols[k])
+                    qa, qb = s_q[p0:p1], s_q[b0:b1]
+                    ca, cb = s_c[p0:p1], s_c[b0:b1]
+                    dq = np.abs(qb[None, :, :] - qa[:, None, :])
+                    big = dq.max(axis=2)
+                    turn = turn_between(k)[ca - c_lo[k - 1]][:, cb - c_lo[k]]
+                    samples = rb.lin_sample_count(self.lengths[mv], turn, sc.ori_step_deg)
+                    e_hard = (big > 180.0) | (big / samples > rb.JOINT_FLIP_DEG) | (turn > MAX_LIN_TURN_DEG)
+                    if k in tables:
+                        fine, delta, below, above = tables[k]
+                        ia, ib = (ca - c_lo[k - 1])[:, None], (cb - c_lo[k])[None, :]
+                        e_hard |= ~joined(fine[ia, ib], delta[ia, ib], below[ia, ib], above[ia, ib], qa[:, None, :], qb[None, :, :])
+                    weld = self.in_bead[mv] & (turn > MAX_WELD_TURN_DEG)
+                    e_prim = HARD * e_hard + WARN * weld
+                    e_sec = W_MOTION * (dq / self.vmax).sum(axis=2)
+                    tp = prim[:, None] + e_prim
+                    best = tp.min(axis=0)
+                    ts = np.where(tp == best, sec[:, None] + e_sec, np.inf)
+                    arg = np.argmin(ts, axis=0)
+                    cur = np.arange(b1 - b0)
+                    back[k], bad_in[k], turn_in[k] = arg, e_hard[arg, cur], np.where(weld[arg, cur], turn[arg, cur], 0.0)
+                    prim = best + HARD * s_hard[b0:b1]
+                    sec = ts[arg, cur] + s_sec[b0:b1]
+                order = np.lexsort((sec, prim))
+                last = int(order[0])
+                prim_total, sec_total = float(prim[last]), float(sec[last])
+                for k in range(n_cols - 1, -1, -1):
+                    path[k] = s_bounds[k] + last
+                    if k:
+                        edge_bad[k], weld_turn[k] = bad_in[k][last], turn_in[k][last]
+                        last = int(back[k][last])
             if searches >= MAX_SEARCHES:
                 break
             # --- test what the search chose: the part as built, then the moves followed ---

@@ -1,0 +1,24 @@
+[package]
+name = "arc3d_kernel"
+version = "0.1.0"
+edition = "2021"
+description = "Hot loops of Soo's posture planner (arc3d_krl): posture collision tests and the chain search"
+publish = false
+
+[lib]
+name = "arc3d_kernel"
+crate-type = ["cdylib"]
+
+[dependencies]
+# abi3: one wheel for every CPython from 3.11 on
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+numpy = "0.30"
+# sin/cos in pure Rust: the same bits on every computer (the platform's C library may differ)
+libm = "0.2"
+
+# No target-cpu and no fast-math: plain IEEE double arithmetic without fused multiply-add, so the
+# kernel gives the same result on any x86-64 computer.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
