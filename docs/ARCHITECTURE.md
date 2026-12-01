@@ -392,6 +392,12 @@ configuration per program, up to 16 plan / check / ban "repair rounds").
   lever), each sample against the joint limits, the `[cell]` and the part as built. None passes:
   `ROBOT_REGRIP_INFEASIBLE`. This is what unwinds a wrist that has wound up over leaning loops, and
   what gives a bead the other wrist configuration when it needs it.
+- **Home moves** (`plan.HomeMove`, `robot.home_moves`; `[krl] home_at_start` / `home_at_end`, off by
+  default). After the check: from `[home]` to the first point and from the last point to `[home]`,
+  as a regrip's lift and joint move (same sampling, same tests; nothing built before the program,
+  all of it after), but never without a lift: the lowest of 25 .. 400 mm that passes. Written in
+  the main module only. A way that does not pass, or has no `[home]` axes or no
+  `[speeds] regrip_axis_percent`, is the warning `ROBOT_HOME` and is not written.
 - **States**: 24 turns (15 deg, the grid starts at the configured turn) per free move, each in every
   A1/A2/A4/A6 representation (+-360) inside the joint limits; a move with `TR` or the constant
   `[orientation]` has one turn.

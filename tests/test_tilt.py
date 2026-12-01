@@ -12,7 +12,7 @@ from arc3d_krl import slicer
 from arc3d_krl.config import Deposition, Status, load_config
 from arc3d_krl.toolpath import build_toolpath
 
-from conftest import MARKERS, MOCK_CONFIG, ROOT
+from conftest import MARKERS, MOCK_CONFIG, ROOT, api_view
 from test_slicer import box_tris, stl_binary, tube_tris
 
 PARTS = ROOT / "examples" / "parts"
@@ -203,8 +203,8 @@ def test_viewer_data_tool_axis_per_move_and_overhang_per_line():
 
     client = TestClient(create_app(Session(settings_path=None), "t"))
     h = {"X-Arc3d-Token": "t"}
-    s = client.post("/api/model/import?name=r.stl&mode=replace", content=(PARTS / "ramp_60.stl").read_bytes(),
-                    headers={**h, "content-type": "application/octet-stream"}).json()
+    s = api_view(client, client.post("/api/model/import?name=r.stl&mode=replace", content=(PARTS / "ramp_60.stl").read_bytes(),
+                                     headers={**h, "content-type": "application/octet-stream"}), h)
     moves = s["program"]["moves"]
     tilted = [m for m in moves if m["deposit"] and m["tool_axis"]]
     assert tilted and all(abs(sum(c * c for c in m["tool_axis"]) - 1) < 1e-3 for m in tilted)

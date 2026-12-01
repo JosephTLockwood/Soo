@@ -114,6 +114,9 @@ def plan_and_check(toolpath: Toolpath, planned: Plan, cfg: CellConfig) -> tuple[
     q = check.move_joints
     if q is not None and len(q) and np.isfinite(q[0]).all():
         plan = replace(plan, start_joints=tuple(float(v) for v in q[0]))
+    if cfg.home_at_start or cfg.home_at_end:
+        home_start, home_end = rb.home_moves(cfg, plan, check)
+        plan = replace(plan, home_start=home_start, home_end=home_end)
     return plan, check
 
 

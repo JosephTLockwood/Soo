@@ -16,14 +16,15 @@ export function jointSeries(robot: RobotView | null | undefined): JointSeries | 
   const x = new Float64Array(n);
   const q = Array.from({ length: 6 }, () => new Float64Array(n));
   const ok = new Uint8Array(n);
+  const stride = s.pointsPer * 3; // the TCP is the last point of each sample
   for (let i = 0; i < n; i++) {
-    const p = s[i].points[s[i].points.length - 1];
     if (i) {
-      const r = s[i - 1].points[s[i - 1].points.length - 1];
-      x[i] = x[i - 1] + Math.hypot(p[0] - r[0], p[1] - r[1], p[2] - r[2]);
+      const p = (i + 1) * stride - 3;
+      const r = p - stride;
+      x[i] = x[i - 1] + Math.hypot(s.points[p] - s.points[r], s.points[p + 1] - s.points[r + 1], s.points[p + 2] - s.points[r + 2]);
     }
-    for (let j = 0; j < 6; j++) q[j][i] = s[i].joints[j];
-    ok[i] = s[i].ok ? 1 : 0;
+    for (let j = 0; j < 6; j++) q[j][i] = s.joints[6 * i + j];
+    ok[i] = s.ok[i] === 1 ? 1 : 0;
   }
   return { x, q, ok };
 }

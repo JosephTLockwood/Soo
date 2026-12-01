@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib
 import sys
 from pathlib import Path
 
@@ -22,7 +23,10 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--out", type=Path, default=Path("out"))
     c.add_argument("--mode", choices=[m.value for m in Mode], default=Mode.MOCK.value)
     c.add_argument("--name", help="KRL module name (default: A3D_<file stem>)")
+    sub.add_parser("mcp", help="serve the converter to an AI assistant (MCP, stdio; docs/MCP.md)")
     args = parser.parse_args(argv)
+    if args.command == "mcp":
+        return _serve_mcp()
     # robots and torches imported as packs in the app (docs/PACKS.md) are valid catalog_id / torch_model here too
     robots.use_custom_library(packs.Library(packs.default_library_dir()))
 
@@ -48,6 +52,17 @@ def main(argv: list[str] | None = None) -> int:
     print(f"MOCK / PREVIEW output (offline-generated, unverified KRL) -> {result.out_dir}")
     for f in result.files.values():
         print(f"  {f}")
+    return EXIT_OK
+
+
+def _serve_mcp() -> int:
+    try:  # by name: the MCP SDK is optional and must not be pulled into the PyInstaller build
+        server = importlib.import_module("arc3d_krl.mcp_server")
+    except ImportError as exc:
+        print(f"error: the MCP server needs the optional 'mcp' dependencies ({exc}).", file=sys.stderr)
+        print('  pip install "arc3d-krl[mcp]"   (from a checkout: pip install -e ".[mcp]")', file=sys.stderr)
+        return EXIT_ERRORS
+    server.main()
     return EXIT_OK
 
 

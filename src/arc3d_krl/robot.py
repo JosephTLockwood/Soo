@@ -46,7 +46,7 @@ from . import kernel, progress, robots
 from .config import CellBox, CellConfig, ProcessGeometry, RobotDims, RobotModel, Status, TorchCapsule
 from .diagnostics import Diagnostic, Severity
 from .frames import Frame
-from .plan import Chain, Plan
+from .plan import Chain, HomeMove, Plan
 from .toolpath import Toolpath
 
 # KUKA joint value = JOINT_SIGN[i] * model angle (model: right-handed about the axes above).
@@ -763,7 +763,8 @@ class AsBuilt:
         self.dep = np.array([m.deposit and m.start is not None for m in moves])
         # Highest deposited point before each move (the slab top is the programmed path).
         tops = np.where(self.dep, np.maximum(starts_work[:, 2], ends_work[:, 2]), -np.inf)
-        self.top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)[:-1]])
+        # One entry more than there are moves: position len(moves) is after the program, all of it built.
+        self.top_before = np.concatenate([[-np.inf], np.maximum.accumulate(tops)])
         self.grids: dict[float, BeadGrid] = {}
         self.coarse: dict[float, BeadGrid | None] = {}
 
@@ -1143,6 +1144,130 @@ def regrip_motion(scene: RobotScene, move: int, r_from: np.ndarray, q_from: np.n
     hit, what = scene.collide(q, np.full(len(q), move + 1))
     why = np.where((why == "") & hit, what, why)
     return {"q": q, "part": part, "why": why, "q_top_from": q_top_from, "q_top_to": q_top_to}
+
+
+# The way to and from HOME lifts as a regrip does, but never without a lift: the torch leaves the
+# part straight up before the arm swings away (and comes down onto it the same way).
+HOME_LIFTS_MM = REGRIP_LIFTS_MM[1:]
+
+
+def branch_of_joints(dims: RobotDims, q: np.ndarray) -> int:
+    """The arm configuration (BRANCHES index) posture q (6,) is in."""
+    fk = forward(dims, q)
+    joints, reach = inverse_all(dims, fk.rotation, fk.points[:, 4])
+    off = np.abs(_wrap(joints[0] - np.asarray(q, dtype=float))).max(axis=1)
+    return int(np.argmin(np.where(reach[0], off, np.inf)))
+
+
+def home_motion(scene: RobotScene, move: int, q_point: np.ndarray, home: np.ndarray, lift_mm: float,
+                built_at: int) -> dict[str, Any]:
+    """The way between the end point of `move` (the arm in posture q_point) and HOME, followed
+    from the point: lift (LIN straight up the work Z, orientation kept), then a joint move (PTP:
+    every joint linear in time) from the top to the `home` axes. built_at: the program position
+    whose as-built part it is checked against (0: nothing built, len(moves): all of it). Returns
+    q (n,6) along it, part per sample (0 lift, 1 joint move), why per sample ("" where fine) and
+    the posture at the top. Sampled as a regrip is (regrip_motion)."""
+    p = scene.ends_work[move]
+    q_point, home = np.asarray(q_point, dtype=float), np.asarray(home, dtype=float)
+    q_top = q_point
+    qs, whys, parts = [], [], []
+    if lift_mm > 0:
+        r = forward(scene.m.dims, q_point).rotation[0]
+        n = lin_sample_count(lift_mm, 0.0) * np.ones(1, dtype=int)
+        e, _, rot, fl = scene.lin_points(p[None], (p + np.array([0.0, 0.0, lift_mm]))[None], r[None], r[None], n)
+        q, reach = scene.follow(e, rot, fl, q_point[None], branch_of_joints(scene.m.dims, q_point))
+        qs.append(q), whys.append(scene.lin_faults(e, q, reach, q_point[None])), parts.append(np.zeros(len(q), dtype=int))
+        q_top = q[-1]
+    dq = home - q_top
+    n_ptp = max(1, int(math.ceil(float(np.abs(np.radians(dq)) @ scene.lever_mm) / REGRIP_STEP_MM)))
+    ptp = q_top + np.arange(1, n_ptp + 1)[:, None] / n_ptp * dq
+    lo, hi = scene.limits[:, 0], scene.limits[:, 1]
+    ptp_why = np.full(n_ptp, "", dtype=object)
+    ptp_why[((ptp < lo) | (ptp > hi)).any(axis=1)] = "joint limit"
+    qs.append(ptp), whys.append(ptp_why), parts.append(np.ones(n_ptp, dtype=int))
+    q, why, part = np.vstack(qs), np.concatenate(whys), np.concatenate(parts)
+    hit, what = scene.collide(q, np.full(len(q), built_at))
+    why = np.where((why == "") & hit, what, why)
+    return {"q": q, "part": part, "why": why, "q_top": q_top}
+
+
+def _home_samples(scene: RobotScene, out: dict[str, Any], move: int, start: bool) -> list[dict[str, Any]]:
+    """RobotView samples of a home_motion (at most ~40), in the order the arm runs it."""
+    step = max(1, len(out["q"]) // 40)
+    pick = sorted(set(range(0, len(out["q"]), step)) | {len(out["q"]) - 1}, reverse=start)
+    q = out["q"][pick]
+    fk = forward(scene.m.dims, q)
+    rot, off = _frame_matrix(scene.to_work)
+    pts = np.concatenate([fk.points, scene.tcp_of(fk)[:, None, :]], axis=1) @ rot.T + off
+    names = ("lower", "ptp") if start else ("lift", "ptp")
+    return [{
+        "move": move, "s": 0.0 if start else 1.0, "joints": [_r(x, 3) for x in q[k]],
+        "points": [[_r(c, 2) for c in pt] for pt in pts[k]],
+        "flange_x": [_r(c, 4) for c in fk.rotation[k, :, 0] @ rot.T],
+        "flange_z": [_r(c, 4) for c in fk.rotation[k, :, 2] @ rot.T],
+        "ok": out["why"][j] == "", "regrip": names[int(out["part"][j])], "home": "start" if start else "end",
+    } for k, j in enumerate(pick)]
+
+
+def home_moves(cfg: CellConfig, plan: Plan, check: RobotCheck) -> tuple[HomeMove | None, HomeMove | None]:
+    """[krl] home_at_start / home_at_end: the way from [home] to the first point and from the last
+    point to [home] (plan.HomeMove), each with the lowest lift of HOME_LIFTS_MM whose whole motion
+    passes: joint limits, reach and wrist along the lift, the [cell], and the part as built (none
+    of it before the program, all of it after). A way that cannot be written, or does not pass,
+    is a warning on the check and None here: the program is then written without it. The motions
+    go into the check's samples, for the 3D view."""
+    wanted = [(True, "home_at_start")] * cfg.home_at_start + [(False, "home_at_end")] * cfg.home_at_end
+    found: dict[bool, HomeMove | None] = {True: None, False: None}
+    if not wanted or not plan.moves:
+        return None, None
+    names = " / ".join(f"[krl] {key}" for _, key in wanted)
+
+    def skip(reason: str, source=None) -> tuple[None, None]:
+        check.diagnostics.append(Diagnostic(Severity.WARNING, "ROBOT_HOME", f"{names}: no move to HOME is written. {reason}", source))
+        return None, None
+
+    home = cfg.home_axes()
+    if home is None:
+        return skip("[home] does not give the axes A1..A6 (or its status is unknown): enter them in Home position")
+    if not check.checked or check.move_joints is None:
+        return skip(f"The way there needs the robot check, which did not run ({check.view['reason']})")
+    if cfg.speeds().regrip_axis_percent is None:
+        return skip("[speeds] regrip_axis_percent is not set: the joint move has no speed")
+    moves = [p.move for p in plan.moves]
+    scene = RobotScene(cfg, moves)
+    work = cfg.frame("work_frame")
+    samples: list[dict[str, Any]] = check.view["samples"]
+    last = len(moves) - 1
+    grip = plan.moves[last].regrip
+    for start, key in wanted:
+        move = 0 if start else last
+        pose = plan.moves[move].pose if start or grip is None else grip.pose
+        q = plan.start_joints if start else (grip.joints if grip is not None else check.move_joints[last])
+        if q is None or not np.isfinite(np.asarray(q, dtype=float)).all():
+            continue  # the point itself is out of reach: already an error
+        room = cfg.limits().max_xyz[2] - float(scene.ends_work[move, 2])
+        out, fail, lift = None, "", 0.0
+        for lift in [h for h in HOME_LIFTS_MM if h <= room + 1e-9] or [0.0]:
+            out = home_motion(scene, move, np.asarray(q, dtype=float), np.array(home), lift, 0 if start else len(moves))
+            bad = np.flatnonzero(out["why"] != "")
+            if not bad.size:
+                fail = ""
+                break
+            fail = f"{('lift', 'joint move')[int(out['part'][bad[0]])]}: {out['why'][bad[0]]}"
+        assert out is not None
+        at = 0 if start else len(samples)
+        samples[at:at] = _home_samples(scene, out, move, start)
+        if fail:
+            what = "from HOME to the first point" if start else "from the last point to HOME"
+            check.diagnostics.append(Diagnostic(
+                Severity.WARNING, "ROBOT_HOME",
+                f"[krl] {key}: the way {what} is not written: no lift up to {lift:g} mm passes the robot check ({fail}). "
+                "Check [home] against the cell, or move there by hand", moves[move].source))
+            continue
+        end = moves[move].end
+        found[start] = HomeMove(lift, pose, Frame(*work.apply((end[0], end[1], end[2] + lift)), pose.a, pose.b, pose.c),
+                                tuple(float(v) for v in out["q_top"]), tuple(float(v) for v in home), moves[move].source.line)
+    return found[True], found[False]
 
 
 def reference_joints(m: RobotModel) -> np.ndarray:

@@ -18,7 +18,7 @@ from arc3d_krl.export import convert_text
 from arc3d_krl.plan import plan
 from arc3d_krl.toolpath import build_toolpath_for
 
-from conftest import MOCK_CONFIG, ROOT, SQUARE
+from conftest import MOCK_CONFIG, ROOT, SQUARE, api_view
 
 S30, C30 = math.sin(math.radians(30)), math.cos(math.radians(30))
 
@@ -129,9 +129,9 @@ def test_unknown_robot_leaves_the_turn_as_configured(cfg):
 def test_sliced_ramp_passes_end_to_end_through_the_api():
     client = TestClient(create_app(Session(settings_path=None), "t"))
     h = {"X-Arc3d-Token": "t"}
-    s = client.post("/api/model/import?name=r.stl&mode=replace", content=(ROOT / "examples" / "parts" / "ramp_45.stl").read_bytes(),
-                    headers={**h, "content-type": "application/octet-stream"}).json()
-    prog = s["program"]
+    r = client.post("/api/model/import?name=r.stl&mode=replace", content=(ROOT / "examples" / "parts" / "ramp_45.stl").read_bytes(),
+                    headers={**h, "content-type": "application/octet-stream"})
+    prog = api_view(client, r, h)["program"]
     assert prog["ok"], [d for d in prog["diagnostics"] if d["severity"] == "error"][:3]
     assert prog["robot"]["status"] == "checked" and prog["robot"]["optimiser"]["status"] == "optimised"
     lins = [ln for ln in prog["krl"]["modules"][0]["src"].splitlines() if ln.startswith("LIN")]

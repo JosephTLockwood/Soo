@@ -2,9 +2,9 @@ import { ChevronRight, CircleCheck, Loader2, Lock } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ConfigSection, Diagnostic, SectionUpdate, Status } from "@/api/types";
 import { cn } from "@/lib/cn";
-import { putSection, useApp } from "@/store/app";
+import { putSection, putSettings, useApp } from "@/store/app";
 import { SeverityIcon, StatusBadge } from "@/components/ui/badges";
-import { Segmented, Textarea } from "@/components/ui/controls";
+import { Segmented, Switch, Textarea } from "@/components/ui/controls";
 import { editorFor, type SectionEditor } from "./editors";
 import { CellImportBar } from "./CellImport";
 import { RobotLibraryBar } from "./RobotPicker";
@@ -70,7 +70,28 @@ export function summarize(s: ConfigSection): string {
 /** The API refuses line breaks / control characters in notes (they end up in KRL comments). */
 export const oneLine = (s: string) => s.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").replace(/ {2,}/g, " ").trim();
 
-type SaveState = "idle" | "pending" | "saving" | "saved" | "invalid" | "rejected";
+/** [krl] home_at_start / home_at_end, shown with the HOME axes they use. */
+function HomeMoves() {
+  const krl = useApp((s) => s.session?.config.krl);
+  if (!krl) return null;
+  const row = (key: "home_at_start" | "home_at_end", label: string, text: string) => (
+    <div className="rounded-md border border-line bg-sunken px-2.5 py-2">
+      <Switch checked={krl[key]} onCheckedChange={(v) => void putSettings({ krl: { [key]: v } })} label={<span className="text-xs text-fg">{label}</span>} />
+      <p className="mt-1 pl-10 text-2xs leading-snug text-faint">{text}</p>
+    </div>
+  );
+  return (
+    <div className="space-y-2">
+      {row("home_at_start", "Start from home", "The program goes to HOME, then to above the first point and straight down onto it.")}
+      {row("home_at_end", "Return home at the end", "After the last point the torch lifts straight up, then the arm moves to HOME.")}
+      <p className="text-2xs leading-snug text-faint">
+        Written only where the robot check passes the way (joint limits, the cell, the part as built); otherwise Problems says why.
+      </p>
+    </div>
+  );
+}
+
+type SaveState ="idle" | "pending" | "saving" | "saved" | "invalid" | "rejected";
 
 const EDIT_IDLE_MS = 1500;
 
@@ -237,6 +258,7 @@ export function SectionCard({ section, open, onToggle }: { section: ConfigSectio
           >
             <editor.Render draft={draft.fields} readOnly={locked} errors={parsed.errors} onChange={(f) => edit({ fields: f })} />
           </div>
+          {section.name === "home" && <HomeMoves />}
           <div>
             <label className="mb-1 block text-xs font-medium text-muted" htmlFor={`note-${section.name}`}>
               Note

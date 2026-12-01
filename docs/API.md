@@ -3,7 +3,8 @@
 The desktop app is a web front end (React/three.js, `frontend/`) talking to a Python
 FastAPI back end (`src/arc3d_krl/app/`) over HTTP on `127.0.0.1` only.
 
-- All endpoints are under `/api`. JSON in, JSON out.
+- All endpoints are under `/api`. JSON in, JSON out; the large parts of a session view are named in
+  the JSON and fetched as bytes (see "Binary view data").
 - Every request except `GET /api/health` must send header `X-Arc3d-Token: <token>`.
   The desktop shell opens the page as `http://127.0.0.1:<port>/?t=<token>`; the front end
   reads `t` from the URL once and keeps it in memory. Dev mode (`--dev`) uses token `dev`.
@@ -48,7 +49,8 @@ interface ConfigView {
   sha256: string;
   sections: ConfigSection[];        // fixed order
   gcode: { assume_mm_if_no_units: boolean; arc_chord_tolerance_mm: number; dwell_p_units: "unknown" | "s" | "ms" };
-  krl: { max_motions_per_module: number; bead_motion: "lin" | "spline"; part_halt: boolean };
+  krl: { max_motions_per_module: number; bead_motion: "lin" | "spline"; part_halt: boolean;
+         home_at_start: boolean; home_at_end: boolean };   // move from / to [home], see RobotSample.home
   diagnostics: Diagnostic[];        // config validation problems (stage "config")
 }
 
@@ -91,14 +93,15 @@ interface ProgramView {
   name: string;            // file name, e.g. "square.gcode"
   path: string | null;
   sha256: string;
-  text: string;            // full G-code text (for the source viewer)
+  view_id: string;         // hash of this program view: equal ids, same view (see "Binary view data")
+  text: string;            // full G-code text (for the source viewer); on the wire a Text
   line_count: number;
   ok: boolean;             // true = no errors in any stage, mock export possible
   stage_failed: null | "config" | "slice" | "gcode" | "plan" | "robot";
   analysis: "done" | "pending";  // pending: read and planned, robot planning not run yet (see Progress)
   diagnostics: Diagnostic[];
-  moves: Move[];           // best effort: on G-code errors, the moves parsed before/around them
-  events: ProcessEvent[];
+  moves: Move[];           // best effort: on G-code errors, the moves parsed before/around them; on the wire a Table
+  events: ProcessEvent[];  // on the wire a Table
   layers: Layer[];
   stats: { moves: number; beads: number; layers: number; weld_length_mm: number;
            travel_length_mm: number; est_time_s: number | null };
@@ -108,7 +111,7 @@ interface ProgramView {
     robot_base_in_work: Vec3 | null;                // robot base origin in work frame (from base + work_frame)
     torch_axis_in_work: Vec3 | null;                // unit vector the wire points along
   };
-  krl: { modules: KrlModule[]; trace: TraceEntry[] } | null;
+  krl: { modules: KrlModule[]; trace: TraceEntry[] } | null;   // on the wire: src and dat a Text, trace a Table
   checks: Record<string, string>;   // e.g. {"reachability": "NOT CHECKED", "gcode_parse": "passed"}; "NOT CHECKED" = no such check exists yet, "NOT RUN" = skipped because an earlier stage failed
   production_blockers: string[];
 }
@@ -150,6 +153,7 @@ Rules the back end enforces on `PUT /api/config/sections/{name}`:
 |---|---|---|---|
 | GET | /api/health | – | `{app:"arc3d-krl", version, desktop: boolean}` |
 | GET | /api/session | – | `SessionView` |
+| GET | /api/buffers/{hash} | – | the bytes a view names by that SHA-256 (`application/octet-stream`); 404 once no recent view names it. See "Binary view data" |
 | GET | /api/prefs | – | `{prefs: {[key]: string}}`: the front end's per-user preferences (theme, panel height, ...), kept in the user's settings file |
 | PUT | /api/prefs | `{prefs: {[key]: string \| null}}` (merged; null forgets a key) | `{prefs}`; 422 for a bad key or value |
 | GET | /api/examples | – | `{examples: {name, title}[]}`: the start screen's built-in G-code examples |
@@ -235,6 +239,103 @@ never run two at a time; a request that needs the same analysis another one is r
 for it and gets the cached result. G-code (`/api/program/*`) and every other request analyse at
 once, as before.
 
+## Binary view data (v1.6 addition)
+
+A session view is mostly five things: the moves, the robot samples, the KRL text, the KRL trace
+and the G-code text (over 99 % of its bytes on the corpus parts measured: 45.6 of 45.7 MB on the
+vase, 79,727 moves). They no longer travel as JSON inside every response. The response carries a
+small descriptor for each, and the bytes are fetched from `GET /api/buffers/{hash}` by whoever
+does not hold them yet. The hash is the SHA-256 of the bytes, so a view that did not change names
+the same buffers and costs a client nothing.
+
+**On the wire**, these fields of the types above are tables or texts:
+
+| field | wire form |
+|---|---|
+| `ProgramView.moves`, `ProgramView.events`, `ProgramView.krl.trace` | `Table` |
+| `ProgramView.robot.samples`, `SessionView.robot_preview.samples` | `Table` |
+| `PlateView.overhang` | `Table` with columns `lines`, `alpha_deg`, `limit_deg` |
+| `ProgramView.text`, `KrlModule.src`, `KrlModule.dat` | `Text` |
+
+`ProgramView` also gains `view_id: string`, the SHA-256 of the program view as sent: two
+responses with the same `view_id` carry the same program view.
+
+```ts
+interface BufferRef {
+  dtype: "f64" | "i32" | "u8" | "u16" | "utf8";
+  shape: number[];          // [rows, ...] for a column (C order); [bytes] for utf8
+  bytes: number;            // byte length
+  hash?: string;            // SHA-256 hex of the bytes: GET /api/buffers/{hash}
+  b64?: string;             // or the bytes themselves, base64 (buffers of at most 4096 bytes)
+  flag?: true;              // u8: 0 false, 1 true, 255 null
+  values?: string[];        // u8 / u16: code k is values[k - 1], 0 is null (an enumeration: "kind", "regrip", "module", ...)
+}
+type Column = (BufferRef | { null: true }        // every row null
+                         | { json: unknown[] })  // what no typed column holds exactly: the values as they are
+              & { optional?: true };             // the key is missing (not null) in the records where the column is null
+interface Table { rows: number; columns: Record<string, Column> }   // one column per key of the records
+type Text = string | BufferRef;                  // a text of more than 4096 characters is a utf8 buffer
+```
+
+- **A table is the list of records the types above describe, column by column.** Row `i` of
+  column `end` of `moves` is `Move.end` of move `i`. The back end reads each column's form from
+  its values, so a key added to the records later is simply one more column.
+- **Bytes** are raw little-endian typed-array data, rows in order, nothing else in the body.
+- **dtypes, and why.** Nothing the UI shows or a test compares may change on the way, so each
+  column takes the first form that holds every value *exactly*:
+  - `f64` (float64): every number that is not whole, and every list of numbers (`start`, `end`,
+    `tool_axis`, `joints`, `points` as `[rows, 6, 3]`, `flange_x`, ...). The JSON text named a
+    double; the buffer holds the same double. float32 would be half the size and is not used:
+    it holds about 7 digits, and a coordinate like 1234.5678 mm (the view rounds to 0.0001 mm)
+    would come back as 1234.5677. Null is NaN (a null row is all NaN); a real NaN or infinity
+    never occurs in a view (the JSON writer already refused them).
+  - `i32` (int32): whole numbers (`line`, `bead`, `layer`, `move`, `krl_line`, ...). Null is
+    -2147483648. A value outside int32 leaves the column as `json`.
+  - `u8` with `flag`: booleans (`deposit`, `ok`).
+  - `u8` with `values`: text with at most 255 distinct values (`kind`, `what`, `regrip`, `home`,
+    `module`), as codes into the sorted list of those values; `u16` with `values` for up to
+    65535 (no view has that many today: the planner stops at 99 part modules).
+  - `json`: anything else (mixed types, rows of different lengths), unchanged.
+- **Reading it back** gives the old JSON view again, value for value: `app/buffers.py`
+  `unpack_view` does it for tests and scripts (`tests/test_buffers.py` checks the round trip
+  on three programs), `frontend/src/api/view.ts` for the app.
+
+`GET /api/buffers/{hash}` needs the token like every `/api` route and answers
+`application/octet-stream` with `Cache-Control: no-store`: the app keeps the buffers of its
+current view in memory, and every launch is a new port (a new origin), so a browser disk cache
+would be written (G-code and KRL text included) and never read. The back
+end keeps the buffers of the last two views it sent and drops the rest (its memory stays bounded
+by two views); an unknown or dropped hash is a 404. A client that gets a 404 was overtaken by
+two newer views and should ask `GET /api/session` again; the app does.
+
+**Measured** on the corpus vase (79,727 moves, 19,725 robot samples, 18 KRL modules), 2026-11-30,
+back end and client on one computer with other jobs running:
+
+| | before (whole view as JSON) | after |
+|---|---|---|
+| response body | 45.66 MB | 53 kB |
+| what it is made of | moves 17.5 MB, KRL text 11.2 MB, trace 8.6 MB, samples 6.0 MB, G-code text 2.3 MB, the rest 0.12 MB | 53 kB of JSON naming 47 buffers, 28.55 MB in all |
+| back end, per response | 0.58 s to write the JSON, every response | 1.0 s to pack, once per analysed program (the analysis itself took 110 s); 0.1 ms after that |
+| first load in Chromium (fetch + parse) | 0.80-0.84 s (JSON.parse 0.09-0.12 s of it) | 8 ms for the JSON, the 47 buffers 0.15 s after it |
+| first load, the app's client code in Node | 1.06-1.20 s (JSON.parse 0.32-0.36 s) | 0.19-0.20 s |
+| a response with the program unchanged (Save config) | the same 45.66 MB and 0.8-1.2 s again | 53 kB in 9-17 ms, no buffer fetched, the same program object |
+
+The bunny (14,451 moves): 12.0 MB before; 51 kB of JSON and 29 buffers (8.1 MB) after, packed in 0.3 s.
+A response right after an analysis pays the packing once, so it is no faster than before; every
+later response for that view is. What the UI shows is unchanged: `unpack_view` of the packed
+vase and bunny views equals the views the session made.
+
+**The inline limit (4096 bytes)** is chosen from the corpus and the shipped examples: with it the
+JSON of every view measured stays at 20-55 kB, a seven-move program needs one fetch and a file
+with errors none. At 16 kB the JSON repeated with every response grows to 80-170 kB for
+the mid-sized programs; at 0 a seven-move program needs 36 fetches.
+
+**The front end** (`frontend/src/api/`): `tables.ts` holds the columns as typed arrays over the
+fetched bytes (`MoveTable`, `SampleTable`, `TraceTable`, `OverhangTable`: no copy, no object per
+row; `get(i)` builds one record where a single move or sample is shown). `view.ts` keeps the
+buffers of the current view by hash, fetches only hashes it does not hold, and returns the very
+same program object while `view_id` is unchanged, so nothing is decoded or drawn again.
+
 ## Robot simulation (v1.1 addition)
 
 `ProgramView` gains a `robot` field (always present). It comes from a kinematic model of the
@@ -251,6 +352,7 @@ interface RobotSample {
   flange_z: Vec3;          // unit vector, flange Z (work frame)
   ok: boolean;             // false if this sample has an issue
   regrip?: "lift" | "ptp" | "lower";   // samples of a regrip (the arm changing posture between beads)
+  home?: "start" | "end";  // with regrip: the way from HOME before the first move (move 0, s 0) / to HOME after the last
 }
 
 interface RobotIssue {
@@ -282,7 +384,7 @@ interface RobotView {
   };
   base_in_work: { x: number; y: number; z: number; a: number; b: number; c: number } | null;  // ROBROOT in work frame
   home_joints: number[] | null;
-  samples: RobotSample[];           // ordered along the path; decimated to <= 20000
+  samples: RobotSample[];           // ordered along the path; decimated to <= 20000; on the wire a Table
   issues: RobotIssue[];
   summary: { min_abs_a5_deg: number | null; joint_ranges_used_deg: [number, number][] | null;
              branch: string | null;            // e.g. "front / elbow up / wrist +"

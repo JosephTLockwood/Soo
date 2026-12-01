@@ -49,6 +49,14 @@ Output in `out\A3D_SQUARE\`: `.src` + `.dat` (more modules for large programs),
 and `_config_used.toml`. Exit codes: `0` ok, `1` conversion/config errors (nothing
 written), `2` production blocked.
 
+## AI assistants (MCP)
+
+`arc3d-krl mcp` serves the converter to an AI assistant over the Model Context Protocol (stdio):
+slice a part, convert, read the report, explain a diagnostic, read and edit config values. Install
+with `pip install -e ".[app,mcp]"`, register with `claude mcp add soo -- arc3d-krl mcp` (Claude
+Desktop: see [docs/MCP.md](docs/MCP.md)). The same rules hold as everywhere else: the output is
+MOCK / unverified, no tool can mark a config section verified, and production export stays blocked.
+
 ## Layout
 
 ```
@@ -60,7 +68,7 @@ src/arc3d_krl/app/  FastAPI back end + desktop shell (pywebview)
 src/arc3d_krl/robots/  robot library: catalog.json, meshes/, KUKA's Apache-2.0 LICENSE (generated)
 frontend/           React + three.js UI (Soo)
 config/             mock_cell.toml (example values), cell.template.toml (real cell, all unknown)
-docs/               USER_GUIDE, ARCHITECTURE, API contract, QUESTIONS for the team, cell CAD findings
+docs/               USER_GUIDE, ARCHITECTURE, API contract, MCP (the server for AI assistants), QUESTIONS for the team, cell CAD findings
 branding/           app icon and concepts
 examples/           sample G-code
 tests/              pytest suite; golden/ holds the reviewed expected KRL

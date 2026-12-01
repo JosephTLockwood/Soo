@@ -1,4 +1,5 @@
-import type { Move, PlateView, Vec3 } from "@/api/types";
+import type { Vec3 } from "@/api/types";
+import type { MoveTable, OverhangTable } from "@/api/tables";
 
 export interface OverhangPoint {
   /** growth direction from vertical, deg; null: nothing below to weld onto */
@@ -8,11 +9,11 @@ export interface OverhangPoint {
 }
 
 /** The slicer's overhang per welded G-code line (PlateView.overhang); empty for G-code from a file. */
-export function overhangByLine(plate: PlateView | null | undefined): Map<number, OverhangPoint> {
+export function overhangByLine(o: OverhangTable | null | undefined): Map<number, OverhangPoint> {
   const out = new Map<number, OverhangPoint>();
-  const o = plate?.overhang;
-  if (!o?.lines) return out;
-  o.lines.forEach((line, i) => out.set(line, { alpha: o.alpha_deg[i] ?? null, limit: o.limit_deg[i] ?? null }));
+  if (!o) return out;
+  const some = (v: number) => (Number.isNaN(v) ? null : v);
+  for (let i = 0; i < o.length; i++) out.set(o.lines[i], { alpha: some(o.alpha[i]), limit: some(o.limit[i]) });
   return out;
 }
 
@@ -46,10 +47,10 @@ export function heatColor(p: OverhangPoint | undefined): Vec3 {
 }
 
 /** Per-vertex colours (rgb rgb per segment) for weld segments given by their move ids. */
-export function heatColors(moveIds: Int32Array, moves: readonly Move[], byLine: Map<number, OverhangPoint>): Float32Array {
+export function heatColors(moveIds: Int32Array, moves: MoveTable, byLine: Map<number, OverhangPoint>): Float32Array {
   const out = new Float32Array(moveIds.length * 6);
   for (let i = 0; i < moveIds.length; i++) {
-    const c = heatColor(byLine.get(moves[moveIds[i]].line));
+    const c = heatColor(byLine.get(moves.line[moveIds[i]]));
     out.set(c, i * 6);
     out.set(c, i * 6 + 3);
   }
@@ -60,15 +61,18 @@ export function heatColors(moveIds: Int32Array, moves: readonly Move[], byLine: 
  * Short ticks along the tool axis (wire tip up the torch) at the end of every visible weld move that
  * has one, as xyz xyz per tick. Thinned to at most `max` ticks so a dense path stays readable.
  */
-export function toolAxisTicks(moves: readonly Move[], visible: (m: Move) => boolean, length: number, max = 4000): Float32Array {
-  const withAxis = moves.filter((m) => m.deposit && m.tool_axis && visible(m));
+export function toolAxisTicks(moves: MoveTable, visible: (id: number) => boolean, length: number, max = 4000): Float32Array {
+  const axis = moves.toolAxis;
+  const withAxis: number[] = [];
+  if (axis) for (let i = 0; i < moves.length; i++) if (moves.deposit[i] === 1 && !Number.isNaN(axis[3 * i]) && visible(i)) withAxis.push(i);
   const step = Math.max(1, Math.ceil(withAxis.length / max));
-  const sel = withAxis.filter((_, i) => i % step === 0);
-  const out = new Float32Array(sel.length * 6);
-  sel.forEach((m, i) => {
-    const a = m.tool_axis!;
-    out.set(m.end, i * 6);
-    out.set([m.end[0] + a[0] * length, m.end[1] + a[1] * length, m.end[2] + a[2] * length], i * 6 + 3);
-  });
+  const out = new Float32Array(Math.ceil(withAxis.length / step) * 6);
+  for (let j = 0, o = 0; j < withAxis.length; j += step, o += 6) {
+    const k = 3 * withAxis[j];
+    for (let c = 0; c < 3; c++) {
+      out[o + c] = moves.end[k + c];
+      out[o + 3 + c] = moves.end[k + c] + axis![k + c] * length;
+    }
+  }
   return out;
 }

@@ -64,7 +64,7 @@ export function TorchMesh({ program, parts }: { program: ProgramView; parts: Lin
 
   useEffect(() => {
     const apply = (index: number) => {
-      const s = robot.samples[Math.min(index, robot.samples.length - 1)];
+      const s = robot.samples.get(Math.min(index, robot.samples.length - 1));
       if (!s) return;
       flangeMatrix(s, rig.group.matrix);
       rig.group.matrixWorldNeedsUpdate = true;

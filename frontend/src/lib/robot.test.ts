@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Move, RobotSample, RobotView } from "@/api/types";
+import { MoveTable, SampleTable } from "@/api/tables";
 import { buildRobotIndex, collisionBead, limitFraction, nearestSampleForMove, nextIssue, robotStatusText, sampleAtTime } from "./robot";
 
 const move = (id: number, start: [number, number, number] | null, end: [number, number, number], vel = 0.01): Move => ({
@@ -17,7 +18,7 @@ function robot(samples: RobotSample[], issues: RobotView["issues"] = []): RobotV
     model: { name: "m", status: "mock", source: "", dims_mm: { d1: 0, a1: 0, a2: 0, a3: 0, d4: 0, d6: 0 }, joint_limits_deg: [], max_speed_deg_s: null },
     base_in_work: null,
     home_joints: null,
-    samples,
+    samples: SampleTable.from(samples),
     issues,
     summary: { min_abs_a5_deg: null, joint_ranges_used_deg: null, branch: null, as_built: "checked" },
     cell: [],
@@ -25,7 +26,7 @@ function robot(samples: RobotSample[], issues: RobotView["issues"] = []): RobotV
 }
 
 // three 100 mm moves at 10 mm/s → 10 s each
-const moves = [move(0, null, [0, 0, 0]), move(1, [0, 0, 0], [100, 0, 0]), move(2, [100, 0, 0], [200, 0, 0]), move(3, [200, 0, 0], [300, 0, 0])];
+const moves = MoveTable.from([move(0, null, [0, 0, 0]), move(1, [0, 0, 0], [100, 0, 0]), move(2, [100, 0, 0], [200, 0, 0]), move(3, [200, 0, 0], [300, 0, 0])]);
 
 describe("robot playback index", () => {
   const r = robot(

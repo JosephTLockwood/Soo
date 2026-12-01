@@ -39,7 +39,8 @@ a = Analysis(
     # STEP import (arc3d_krl/slicer.py): cascadio (OpenCASCADE, one extension module), imported
     # only in the STEP reader's child process, so PyInstaller cannot see it on its own.
     hiddenimports=collect_submodules("uvicorn") + ["arc3d_krl.app.server", "arc3d_krl.app.desktop", "cascadio"],
-    excludes=["tkinter", "matplotlib", "PySide6", "PyQt5", "PyQt6", "OCC", "OCP"],
+    excludes=["tkinter", "matplotlib", "PySide6", "PyQt5", "PyQt6", "OCC", "OCP",
+              "mcp", "arc3d_krl.mcp_server"],  # the MCP server (docs/MCP.md) is not part of Soo.exe
 )
 # PyInstaller finds the kernel through arc3d_krl/kernel.py's import; make sure it did.
 if has_kernel and not any("arc3d_kernel" in str(b[0]) for b in a.binaries):

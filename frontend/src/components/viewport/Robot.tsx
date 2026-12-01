@@ -61,7 +61,7 @@ export function RobotArm({ program, torchLine = true }: { program: ProgramView; 
   const group = useRef<THREE.Group>(null);
 
   const parts = useMemo(() => {
-    const first = withColumnTop(robot.samples[0]);
+    const first = withColumnTop(robot.samples.get(0)!);
     const link = new THREE.MeshStandardMaterial({ color: colors.link, roughness: 0.55, metalness: 0.25 });
     const joint = new THREE.MeshStandardMaterial({ color: colors.joint, roughness: 0.6, metalness: 0.2 });
     const torch = new THREE.MeshStandardMaterial({ color: colors.torch, roughness: 0.5, metalness: 0.3 });
@@ -94,7 +94,7 @@ export function RobotArm({ program, torchLine = true }: { program: ProgramView; 
 
   useEffect(() => {
     const apply = (index: number) => {
-      const s = robot.samples[Math.min(index, robot.samples.length - 1)];
+      const s = robot.samples.get(Math.min(index, robot.samples.length - 1));
       if (!s) return;
       const p = withColumnTop(s);
       LINKS.forEach((l, i) => {
@@ -154,8 +154,7 @@ export function CellBoxes({ boxes, program }: { boxes: CellBox[]; program: Progr
   const d = derive(program);
   const hitBox = usePlayback((st) => {
     if (!useApp.getState().view.showRobot) return null;
-    const s = program.robot?.samples[st.index];
-    return s ? (d.robot.collisionBoxByMove.get(s.move) ?? null) : null;
+    return d.robot.collisionBoxByMove.get(program.robot?.samples.moveOf(st.index) ?? -1) ?? null;
   });
   const items = useMemo(
     () =>
@@ -204,15 +203,15 @@ export function PlaybackDriver({ program }: { program: ProgramView }) {
   }, [program, invalidate]);
 
   const syncSelection = (index: number, force: boolean) => {
-    const s = program.robot?.samples[index];
-    if (!s) return;
-    const line = program.moves[s.move]?.line ?? null;
+    const move = program.robot?.samples.moveOf(index) ?? -1;
+    if (!program.robot || index < 0 || index >= program.robot.samples.length) return;
+    const line = move >= 0 && move < program.moves.length ? program.moves.line[move] : null;
     const now = performance.now();
     if (line === clock.current.line) return;
     if (!force && now - clock.current.lastSelect < 150) return;
     clock.current.line = line;
     clock.current.lastSelect = now;
-    select(line, "playback", s.move);
+    select(line, "playback", move);
   };
 
   useFrame((_, dt) => {

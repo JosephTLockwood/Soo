@@ -21,14 +21,8 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from .. import __version__, packs, progress, robots, slicer
 from ..diagnostics import ConversionError
 from ..export import ExportBlocked, Mode, convert_text
+from .buffers import BufferStore
 from .session import Session, SessionError, resource_root
-
-
-def _view_response(view: dict[str, Any]) -> Response:
-    """The session view as JSON, written once. Returning the dict lets FastAPI walk it first
-    (jsonable_encoder): 3.8 s against 0.6 s for a 100,000-move program, on every response. The view
-    is plain JSON types already; anything else (or a NaN) is an error here, not a silent conversion."""
-    return Response(json.dumps(view, allow_nan=False, separators=(",", ":")), media_type="application/json")
 
 TOKEN_HEADER = "X-Arc3d-Token"
 
@@ -54,6 +48,18 @@ def _asset_cache(entry: dict | None) -> dict[str, str]:
 def create_app(session: Session, token: str, desktop: Desktop | None = None, static_dir: Path | None = None) -> FastAPI:
     app = FastAPI(title="ARC3D", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
+    buffers = BufferStore()
+    app.state.buffers = buffers
+    app.state.session = session
+
+    def _view_response(view: dict[str, Any]) -> Response:
+        """The session view as JSON, its large parts (moves, robot samples, KRL and G-code text,
+        trace) as descriptors of buffers the front end fetches from /api/buffers when it does not
+        hold them (buffers.py). Written once: returning the dict would let FastAPI walk it first
+        (jsonable_encoder). The view is plain JSON types already; anything else (or a NaN) is an
+        error here, not a silent conversion."""
+        packed = buffers.pack_view(view)
+        return Response(json.dumps(packed, allow_nan=False, separators=(",", ":")), media_type="application/json")
 
     @app.middleware("http")
     async def require_token(request: Request, call_next):
@@ -89,6 +95,19 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
     @app.get("/api/session")
     def get_session():
         return _view_response(session.view())
+
+    @app.get("/api/buffers/{digest}")
+    def get_buffer(digest: str):
+        """The bytes a view's descriptor names by their SHA-256. The server keeps those of the
+        last two views it sent. 404: the view that named it has been replaced, ask for the session.
+        no-store: the app keeps the buffers of its current view in memory, and a new launch is a
+        new port (a new origin), so a browser disk cache would only ever be written (G-code and KRL
+        text included), never read."""
+        data = buffers.get(digest)
+        if data is None:
+            return JSONResponse({"detail": "no such buffer: the view that named it has been replaced"}, status_code=404)
+        return Response(data, media_type="application/octet-stream",
+                        headers={"Cache-Control": "no-store"})
 
     @app.get("/api/progress")
     def get_progress():
@@ -293,7 +312,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
                 raise SessionError(422, "body must be a JSON object")
             now = _analyse_now(body.get("analyse"))
             await run_in_threadpool(session.open_model, str(_need(body, "path")), str(body.get("mode") or "replace"))
-            return await run_in_threadpool(session.view, now)
+            return _view_response(await run_in_threadpool(session.view, now))
         now = _analyse_now(request.query_params.get("analyse"))
         limit = slicer.MAX_MODEL_BYTES
         declared = request.headers.get("content-length")
@@ -311,7 +330,7 @@ def create_app(session: Session, token: str, desktop: Desktop | None = None, sta
         name = request.query_params.get("name") or "part.step"
         mode = request.query_params.get("mode") or "replace"
         await run_in_threadpool(session.import_model, name, data, mode)
-        return await run_in_threadpool(session.view, now)
+        return _view_response(await run_in_threadpool(session.view, now))
 
     @app.put("/api/plate/settings")
     def plate_settings(body: dict = Body(...)):

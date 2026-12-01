@@ -59,7 +59,7 @@ ARC_CHORD_TOLERANCE_RANGE_MM = (0.001, 5.0)
 DEFAULT_MAX_MOTIONS_PER_MODULE = 5000
 DWELL_P_UNITS = ("unknown", "s", "ms")  # G4 P units depend on the NX post
 _GCODE_KEYS = ("assume_mm_if_no_units", "arc_chord_tolerance_mm", "dwell_p_units")
-_KRL_KEYS = ("max_motions_per_module", "bead_motion", "part_halt")
+_KRL_KEYS = ("max_motions_per_module", "bead_motion", "part_halt", "home_at_start", "home_at_end")
 BEAD_MOTIONS = ("lin", "spline")
 # [process] weld parameters (all optional): key -> (lowest, highest, unit). Plausibility bounds, not
 # machine values: a number outside them is a typo or a unit mistake (wire feed typed in mm/min, ...).
@@ -264,6 +264,10 @@ class CellConfig:
     bead_motion: str = "lin"
     # A split program's part modules each stop at a HALT before they move (one Start press per part).
     part_halt: bool = True
+    # The program moves to [home] before the first point / after the last one (robot.home_moves:
+    # written only where the way between HOME and the path passes the robot check). Off by default.
+    home_at_start: bool = False
+    home_at_end: bool = False
     data: dict[str, Any] = field(default_factory=dict)  # the parsed TOML, as read
     # config warnings that don't stop it loading, e.g. a robot / torch / cell pack it names that is
     # not imported here (the stored values are used, without that pack's 3D model)
@@ -316,6 +320,14 @@ class CellConfig:
         pct = v.get("regrip_axis_percent")
         return Speeds(*(float(v[k]) for k in ("weld_min_m_s", "weld_max_m_s", "travel_m_s", "travel_max_m_s")),
                       None if pct is None else float(pct))
+
+    def home_axes(self) -> tuple[float, ...] | None:
+        """[home] axes A1..A6 in deg, or None: [home] unknown, or not all six given."""
+        s = self.section("home")
+        axes = s.values.get("axes") if s.usable else None
+        if not isinstance(axes, dict) or any(f"a{i}" not in axes for i in range(1, 7)):
+            return None
+        return tuple(float(axes[f"a{i}"]) for i in range(1, 7))
 
     def limits(self) -> Limits:
         v = self.section("limits").values
@@ -602,6 +614,12 @@ def _settings(cfg: CellConfig, data: dict[str, Any], diags: Diagnostics) -> None
         cfg.part_halt = v
     else:
         diags.error("CFG_VALUE", "[krl] part_halt must be true or false")
+    for key in ("home_at_start", "home_at_end"):
+        v = krl.get(key, False)
+        if isinstance(v, bool):
+            setattr(cfg, key, v)
+        else:
+            diags.error("CFG_VALUE", f"[krl] {key} must be true or false")
 
 
 def _validate_section(s: Section, diags: Diagnostics) -> None:
