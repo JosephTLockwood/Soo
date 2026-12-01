@@ -302,6 +302,13 @@ pack is **Mock**, with a note naming the pack. Imported packs live in
 A config that uses an imported pack needs that pack imported to open, so pass the `.soopack`
 along with the `.toml`.
 
+## Using Soo from an AI assistant
+
+Soo can also be driven by an AI assistant (Claude Desktop, Claude Code) through an MCP server:
+the assistant slices, converts and reads the report by running Soo itself. Setup and the list of
+tools are in [MCP.md](MCP.md). What it produces is the same MOCK / unverified KRL as the app's, and
+it cannot mark anything in the config verified or unblock production export: those stay with you.
+
 ## When something looks wrong
 
 | You see | Usually means |
