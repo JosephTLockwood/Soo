@@ -62,8 +62,8 @@ export function PlaybackBar({ program }: { program: ProgramView }) {
   const d = derive(program);
   const { index, playing, speed } = usePlayback();
   const n = robot.samples.length;
-  const s = robot.samples[Math.min(index, n - 1)];
-  const line = s ? program.moves[s.move]?.line : null;
+  const s = robot.samples.get(Math.min(index, n - 1));
+  const line = s && s.move >= 0 && s.move < program.moves.length ? program.moves.line[s.move] : null;
   const t = duration(d.robot.times[index] ?? 0);
   const total = duration(d.robot.times[n - 1] ?? 0);
   const prev = nextIssue(d.robot.issueSamples, index, -1);
@@ -149,7 +149,7 @@ export function JointReadout({ program }: { program: ProgramView }) {
   const robot = program.robot!;
   const index = usePlayback((s) => s.index);
   const wrist = useWristLimits();
-  const s = robot.samples[Math.min(index, robot.samples.length - 1)];
+  const s = robot.samples.get(Math.min(index, robot.samples.length - 1));
   const limits = robot.model?.joint_limits_deg ?? [];
   return (
     <div className="text-fg">

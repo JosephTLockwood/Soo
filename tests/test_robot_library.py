@@ -17,7 +17,7 @@ from arc3d_krl.config import ROBOT_DIM_KEYS, RobotDims, parse_config
 from arc3d_krl.diagnostics import ConversionError
 from arc3d_krl.robot import forward
 
-from conftest import MOCK_CONFIG, ROOT, SQUARE
+from conftest import MOCK_CONFIG, ROOT, SQUARE, api_view
 
 TOKEN = "test-token"
 H = {"X-Arc3d-Token": TOKEN}
@@ -311,7 +311,7 @@ def test_choosing_a_library_robot_enables_the_joint_speed_check(client):
 
     r = _choose(client, "kr8_r2100_2_arc_hw")
     assert r.status_code == 200, r.text
-    prog = r.json()["program"]
+    prog = api_view(client, r, H)["program"]
     model = prog["robot"]["model"]
     assert model["name"] == "KR 8 R2100-2 arc HW" and model["status"] == "mock"
     assert model["catalog_id"] == "kr8_r2100_2_arc_hw" and model["mesh_base_url"] == "/robot-assets/kr8_r2100_2_arc_hw/"

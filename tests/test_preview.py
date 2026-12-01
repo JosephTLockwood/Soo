@@ -10,7 +10,7 @@ from arc3d_krl.app.session import Session
 from arc3d_krl.config import load_config, parse_config
 from arc3d_krl.robot import forward, preview, robot_to_work
 
-from conftest import MOCK_CONFIG, SQUARE
+from conftest import MOCK_CONFIG, SQUARE, api_view
 
 TOKEN = "test-token"
 H = {"X-Arc3d-Token": TOKEN}
@@ -67,7 +67,7 @@ def test_session_view_carries_the_preview_and_follows_robot_changes():
     e = client.get("/api/robots/kr8_r1440_2_arc_hw", headers=H).json()
     values = {"name": e["name"], "source": e["source"], "catalog_id": e["id"], "dims": e["dims_mm"],
               "joint_limits_deg": e["joint_limits_deg"], "home_joints": [0, -90, 90, 0, 0, 0]}
-    s = client.put("/api/config/sections/robot", json={"status": "mock", "values": values}, headers=H).json()
+    s = api_view(client, client.put("/api/config/sections/robot", json={"status": "mock", "values": values}, headers=H), H)
     p = s["robot_preview"]
     assert p["model"]["catalog_id"] == "kr8_r1440_2_arc_hw" and p["model"]["mesh_base_url"] == "/robot-assets/kr8_r1440_2_arc_hw/"
     # a shorter arm: the flange is nearer the base than the KR 6's

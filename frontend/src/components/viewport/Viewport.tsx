@@ -91,8 +91,8 @@ function Legend() {
   const view = useApp((s) => s.view);
   const program = useApp((s) => s.session?.program);
   const plate = useApp((s) => s.session?.plate);
-  const hasAxes = !!program?.moves.some((m) => m.tool_axis);
-  const hasHeat = !!plate?.overhang?.lines.length;
+  const hasAxes = !!program?.moves.toolAxis;
+  const hasHeat = !!plate?.overhang?.length;
   return (
     <div className="overlay pointer-events-auto flex min-w-0 flex-wrap items-center justify-end p-0.5">
       <LegendToggle on={null} label="Weld" tip="Deposit moves (between the configured on/off markers)" swatch={<span className="h-[3px] w-4 rounded-full bg-weld" />} />
@@ -194,7 +194,7 @@ function LayerBar({ program }: { program: ProgramView }) {
 function HoverTip({ program, width, height }: { program: ProgramView; width: number; height: number }) {
   const { id, x, y } = useHover();
   if (id == null) return null;
-  const m = program.moves[id];
+  const m = program.moves.get(id);
   if (!m) return null;
   const d = derive(program);
   const cat = categoryOf(m);
@@ -349,7 +349,7 @@ export function Viewport({ program }: { program: ProgramView }) {
 export function PreviewView({ preview, reserveLeft }: { preview: RobotPreview; reserveLeft: number }) {
   const program = useMemo(() => previewProgram(preview), [preview]);
   const model = preview.model!;
-  const q = preview.samples[0].joints;
+  const q = preview.samples.get(0)!.joints;
   return (
     <View3D program={program} reserveLeft={reserveLeft}>
       <div className={cn(layer, "right-3 top-3 flex justify-end")}>

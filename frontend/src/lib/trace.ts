@@ -1,22 +1,31 @@
-import type { TraceEntry } from "@/api/types";
+import type { TraceTable } from "@/api/tables";
 
 export interface TraceIndex {
-  /** module → krl line → entry */
-  byKrl: Map<string, Map<number, TraceEntry>>;
-  /** gcode line → entries (any module) */
-  byGcode: Map<number, TraceEntry[]>;
+  /** module → krl line → the G-code line it came from */
+  byKrl: Map<string, Map<number, number>>;
+  /** gcode line → the KRL lines it became (any module) */
+  byGcode: Map<number, { module: string; krl_line: number }[]>;
 }
 
-export function buildTraceIndex(trace: readonly TraceEntry[] | null | undefined): TraceIndex {
-  const byKrl = new Map<string, Map<number, TraceEntry>>();
-  const byGcode = new Map<number, TraceEntry[]>();
-  for (const t of trace ?? []) {
-    let m = byKrl.get(t.module);
-    if (!m) byKrl.set(t.module, (m = new Map()));
-    m.set(t.krl_line, t);
-    const g = byGcode.get(t.gcode_line);
-    if (g) g.push(t);
-    else byGcode.set(t.gcode_line, [t]);
+export function buildTraceIndex(trace: TraceTable | null | undefined): TraceIndex {
+  const byKrl = new Map<string, Map<number, number>>();
+  const byGcode = new Map<number, { module: string; krl_line: number }[]>();
+  if (!trace) return { byKrl, byGcode };
+  const perModule = trace.modules.map((name) => {
+    const m = new Map<number, number>();
+    byKrl.set(name, m);
+    return m;
+  });
+  for (let i = 0; i < trace.length; i++) {
+    const mod = trace.module[i] - 1;
+    if (mod < 0) continue;
+    const krl_line = trace.krlLine[i];
+    const gcode_line = trace.gcodeLine[i];
+    perModule[mod].set(krl_line, gcode_line);
+    const entry = { module: trace.modules[mod], krl_line };
+    const g = byGcode.get(gcode_line);
+    if (g) g.push(entry);
+    else byGcode.set(gcode_line, [entry]);
   }
   return { byKrl, byGcode };
 }
@@ -29,7 +38,7 @@ const TRAILING_LINE_REF = /;\s*L(\d+)\b/;
  */
 export function gcodeLineForKrl(idx: TraceIndex, module: string, krlLine: number, lineText?: string): number | null {
   const hit = idx.byKrl.get(module)?.get(krlLine);
-  if (hit) return hit.gcode_line;
+  if (hit != null) return hit;
   if (lineText && /^\s*(LIN|CIRC|PTP)\b/i.test(lineText)) {
     const m = lineText.match(TRAILING_LINE_REF);
     if (m) return Number(m[1]);

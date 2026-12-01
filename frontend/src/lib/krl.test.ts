@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TraceEntry } from "@/api/types";
+import { TraceTable } from "@/api/tables";
 import { tokenizeKrl } from "./krlHighlight";
 import { defaultModuleName, KRL_NAME_RE, validateKrlName } from "./krlName";
 import { buildTraceIndex, gcodeLineForKrl, krlLinesForGcode, moduleForGcode } from "./trace";
@@ -40,7 +41,7 @@ describe("trace lookup", () => {
     { module: "A3D_X_P02", krl_line: 7, gcode_line: 12, what: "LIN" },
     { module: "A3D_X_P02", krl_line: 5, gcode_line: 12, what: "LIN" },
   ];
-  const idx = buildTraceIndex(trace);
+  const idx = buildTraceIndex(TraceTable.from(trace));
 
   it("maps a KRL line to its G-code line", () => {
     expect(gcodeLineForKrl(idx, "A3D_X", 40)).toBe(6);

@@ -1,4 +1,9 @@
 // Types from docs/API.md (v1 contract). Keep in sync with the back end.
+//
+// SessionView and what it holds are the view as the app uses it. On the wire its large parts are
+// tables and buffers (WireSessionView at the end of this file, docs/API.md "Binary view data");
+// api/client.ts turns one into the other.
+import type { MoveTable, OverhangTable, SampleTable, TraceTable, WireTable, WireText } from "./tables";
 
 export type Vec3 = [number, number, number];
 export type Status = "unknown" | "mock" | "verified";
@@ -129,7 +134,8 @@ export interface ProgramView {
    * preview have not run yet; POST /api/program/analyse runs them. Absent from older back ends. */
   analysis?: "done" | "pending";
   diagnostics: Diagnostic[];
-  moves: Move[];
+  /** row i is the move with id i: columns, and get(i) for one Move */
+  moves: MoveTable;
   events: ProcessEvent[];
   layers: Layer[];
   stats: ProgramStats;
@@ -139,11 +145,13 @@ export interface ProgramView {
     robot_base_in_work: Vec3 | null;
     torch_axis_in_work: Vec3 | null;
   };
-  krl: { modules: KrlModule[]; trace: TraceEntry[] } | null;
+  krl: { modules: KrlModule[]; trace: TraceTable } | null;
   checks: Record<string, string>;
   production_blockers: string[];
   /** v1.1 robot simulation. Optional so an older back end without it still works. */
   robot?: RobotView;
+  /** equal ids are the same program view (the back end's hash of it); absent on a view the app made itself */
+  view_id?: string;
 }
 
 export type UpAxis = "+Z" | "-Z" | "+Y" | "-Y" | "+X" | "-X";
@@ -242,7 +250,7 @@ export interface PlateView {
   };
   up_axes: UpAxis[];
   /** per welded G-code line: overhang at its end point and the [deposition] limit of its weld position (heat map) */
-  overhang?: { lines: number[]; alpha_deg: (number | null)[]; limit_deg: (number | null)[] };
+  overhang?: OverhangTable;
 }
 
 export interface SessionView {
@@ -438,8 +446,8 @@ export interface RobotView {
   /** ROBROOT in the work frame */
   base_in_work: { x: number; y: number; z: number; a: number; b: number; c: number } | null;
   home_joints: number[] | null;
-  /** ordered along the path; decimated to <= 20000 */
-  samples: RobotSample[];
+  /** ordered along the path; decimated to <= 20000: columns, and get(i) for one RobotSample */
+  samples: SampleTable;
   issues: RobotIssue[];
   summary: {
     min_abs_a5_deg: number | null;
@@ -583,4 +591,24 @@ export interface PackImportResult {
 /** SessionView.robot_preview: a RobotView with one sample at HOME, plus the table outline ([limits]). */
 export interface RobotPreview extends RobotView {
   work_volume: { min: Vec3; max: Vec3 } | null;
+}
+
+// ---- The view on the wire (docs/API.md "Binary view data")
+
+export type WireRobotView<R extends RobotView = RobotView> = Omit<R, "samples"> & { samples: WireTable };
+
+export interface WireProgramView extends Omit<ProgramView, "text" | "moves" | "events" | "krl" | "robot" | "view_id"> {
+  view_id: string;
+  text: WireText;
+  moves: WireTable;
+  events: WireTable;
+  krl: { modules: (Omit<KrlModule, "src" | "dat"> & { src: WireText; dat: WireText })[]; trace: WireTable } | null;
+  robot?: WireRobotView;
+}
+
+export interface WireSessionView {
+  config: ConfigView;
+  program: WireProgramView | null;
+  plate?: (Omit<PlateView, "overhang"> & { overhang?: WireTable }) | null;
+  robot_preview?: WireRobotView<RobotPreview> | null;
 }

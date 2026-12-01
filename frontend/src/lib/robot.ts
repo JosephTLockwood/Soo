@@ -1,4 +1,5 @@
-import type { Move, RobotIssue, RobotView } from "@/api/types";
+import type { RobotIssue, RobotView } from "@/api/types";
+import type { MoveTable } from "@/api/tables";
 
 export interface RobotIndex {
   /** cumulative path time (s) at each sample, from move lengths and $VEL.CP */
@@ -39,32 +40,35 @@ const FALLBACK_MM_S = 10;
 /** playback time per sample of a regrip: display only, not an estimate of the real joint move */
 export const REGRIP_SAMPLE_S = 0.05;
 
-export function buildRobotIndex(moves: readonly Move[], robot: RobotView | undefined): RobotIndex {
-  const samples = robot?.samples ?? [];
+export function buildRobotIndex(moves: MoveTable, robot: RobotView | undefined): RobotIndex {
+  const samples = robot?.samples;
+  const count = samples?.length ?? 0;
   const start = new Float64Array(moves.length);
   const dur = new Float64Array(moves.length);
   let t = 0;
-  for (const m of moves) {
-    const a = m.start ?? m.end;
-    const L = Math.hypot(m.end[0] - a[0], m.end[1] - a[1], m.end[2] - a[2]);
-    const v = (m.vel_m_s ?? FALLBACK_MM_S / 1000) * 1000;
-    start[m.id] = t;
-    dur[m.id] = L / v;
-    t += dur[m.id];
+  for (let i = 0; i < moves.length; i++) {
+    const k = 3 * i;
+    const a = moves.hasStart(i) ? moves.start : moves.end;
+    const L = Math.hypot(moves.end[k] - a[k], moves.end[k + 1] - a[k + 1], moves.end[k + 2] - a[k + 2]);
+    const v = (Number.isNaN(moves.vel[i]) ? FALLBACK_MM_S / 1000 : moves.vel[i]) * 1000;
+    start[i] = t;
+    dur[i] = L / v;
+    t += dur[i];
   }
-  const times = new Float64Array(samples.length);
+  const times = new Float64Array(count);
   const firstSampleOfMove = new Int32Array(moves.length).fill(-1);
   // A regrip (the arm changes posture between beads) has no path length, so its samples would all
   // fall on one instant and the arm would jump. Its real duration depends on the controller's axis
   // speeds, which Soo does not know: for playback only, each of its samples (at most ~40) gets
   // REGRIP_SAMPLE_S, so the joint move can be watched.
   let regripTime = 0;
-  samples.forEach((s, i) => {
-    if (s.regrip) regripTime += REGRIP_SAMPLE_S;
-    times[i] = (s.move < moves.length ? start[s.move] + s.s * dur[s.move] : i > 0 ? times[i - 1] - regripTime : 0) + regripTime;
+  for (let i = 0; i < count; i++) {
+    const move = samples!.move[i];
+    if (samples!.regrip[i]) regripTime += REGRIP_SAMPLE_S;
+    times[i] = (move < moves.length ? start[move] + samples!.s[i] * dur[move] : i > 0 ? times[i - 1] - regripTime : 0) + regripTime;
     // the way from HOME lies before the first move's own samples: selecting that move shows the arm on it, not at HOME
-    if (s.move < moves.length && firstSampleOfMove[s.move] === -1 && !s.home) firstSampleOfMove[s.move] = i;
-  });
+    if (move < moves.length && firstSampleOfMove[move] === -1 && !samples!.home[i]) firstSampleOfMove[move] = i;
+  }
   const bySample = new Map<number, "error" | "warning" | "info">();
   const issueSampleByLine = new Map<number, number>();
   const collisionBeadByMove = new Map<number, number>();
@@ -73,12 +77,16 @@ export function buildRobotIndex(moves: readonly Move[], robot: RobotView | undef
   for (const issue of robot?.issues ?? []) {
     let idx = issue.move != null ? nearestSampleForMove(firstSampleOfMove, issue.move) : -1;
     // prefer the first sample on that move that is actually not ok
-    for (let k = idx; k >= 0 && k < samples.length && samples[k].move === issue.move; k++)
-      if (!samples[k].ok) {
+    for (let k = idx; k >= 0 && k < count && samples!.move[k] === issue.move; k++)
+      if (samples!.ok[k] !== 1) {
         idx = k;
         break;
       }
-    if (idx < 0 && issue.line != null) idx = samples.findIndex((s) => moves[s.move]?.line === issue.line);
+    if (idx < 0 && issue.line != null)
+      for (let k = 0; k < count && idx < 0; k++) {
+        const move = samples!.move[k];
+        if (move >= 0 && move < moves.length && moves.line[move] === issue.line) idx = k;
+      }
     const bead = collisionBead(issue);
     // a grouped issue covers move..last_move
     const lastMove = issue.move != null ? Math.max(issue.move, issue.last_move ?? issue.move) : null;

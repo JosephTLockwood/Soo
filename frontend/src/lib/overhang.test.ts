@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { Move, PlateView } from "@/api/types";
+import type { Move } from "@/api/types";
+import { MoveTable, OverhangTable, SampleTable } from "@/api/tables";
 import { heatColor, heatColors, overhangByLine, toolAxisTicks } from "./overhang";
 import { jointSeries, polyline } from "./joints";
 
@@ -8,8 +9,7 @@ const move = (id: number, line: number, extra: Partial<Move> = {}): Move =>
 
 describe("overhang heat map", () => {
   it("reads the slicer's per-line overhang", () => {
-    const plate = { overhang: { lines: [7, 8], alpha_deg: [12, null], limit_deg: [20, 50] } } as unknown as PlateView;
-    const m = overhangByLine(plate);
+    const m = overhangByLine(OverhangTable.from({ lines: [7, 8], alpha_deg: [12, null], limit_deg: [20, 50] }));
     expect(m.get(7)).toEqual({ alpha: 12, limit: 20 });
     expect(m.get(8)).toEqual({ alpha: null, limit: 50 });
     expect(overhangByLine(null).size).toBe(0);
@@ -24,7 +24,7 @@ describe("overhang heat map", () => {
     expect(near[0]).toBeGreaterThan(near[2]); // amber
   });
   it("colours each segment by its move's line", () => {
-    const moves = [move(0, 5), move(1, 6)];
+    const moves = MoveTable.from([move(0, 5), move(1, 6)]);
     const c = heatColors(new Int32Array([1]), moves, new Map([[6, { alpha: 80, limit: 50 }]]));
     expect(c.length).toBe(6);
     expect(c[0]).toBeGreaterThan(0.8);
@@ -33,12 +33,12 @@ describe("overhang heat map", () => {
 
 describe("tool axis ticks", () => {
   it("draws one tick per weld move with an axis, along the axis", () => {
-    const moves = [move(0, 5, { tool_axis: [0, 0, 1] }), move(1, 6), move(2, 7, { tool_axis: [0.6, 0, 0.8], deposit: false })];
+    const moves = MoveTable.from([move(0, 5, { tool_axis: [0, 0, 1] }), move(1, 6), move(2, 7, { tool_axis: [0.6, 0, 0.8], deposit: false })]);
     const t = toolAxisTicks(moves, () => true, 10);
     expect(Array.from(t)).toEqual([0, 0, 0, 0, 0, 10]);
   });
   it("thins dense paths", () => {
-    const moves = Array.from({ length: 100 }, (_, i) => move(i, i, { tool_axis: [0, 0, 1] }));
+    const moves = MoveTable.from(Array.from({ length: 100 }, (_, i) => move(i, i, { tool_axis: [0, 0, 1] })));
     expect(toolAxisTicks(moves, () => true, 5, 10).length / 6).toBe(10);
   });
 });
@@ -54,11 +54,11 @@ describe("joint readout", () => {
       flange_z: [0, 0, 1],
       ok: true,
     });
-    const robot = { status: "checked", samples: [sample(0, 40), sample(3, 30), sample(7, 20)] } as never;
+    const robot = { status: "checked", samples: SampleTable.from([sample(0, 40), sample(3, 30), sample(7, 20)] as never) } as never;
     const s = jointSeries(robot)!;
     expect(Array.from(s.x)).toEqual([0, 3, 7]);
     expect(Array.from(s.q[4])).toEqual([40, 30, 20]);
     expect(polyline(s.x, s.q[4], 70, 10, 0, 40)).toBe("0.0,0.0 30.0,2.5 70.0,5.0");
-    expect(jointSeries({ status: "not_checked", samples: [] } as never)).toBeNull();
+    expect(jointSeries({ status: "not_checked", samples: SampleTable.from([]) } as never)).toBeNull();
   });
 });

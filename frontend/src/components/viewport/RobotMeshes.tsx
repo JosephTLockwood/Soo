@@ -1,7 +1,8 @@
 import { useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import * as THREE from "three";
-import type { ProgramView, RobotEntry, RobotSample, Vec3 } from "@/api/types";
+import type { ProgramView, RobotEntry, Vec3 } from "@/api/types";
+import type { SampleTable } from "@/api/tables";
 import { abcQuaternion, linkPoses, movableJoints, rpyQuaternion, urdfJointValues } from "@/lib/robotLibrary";
 import { torchMode } from "@/lib/torch";
 import { useRobotEntry } from "@/store/robotLibrary";
@@ -22,15 +23,16 @@ function baseMatrix(program: ProgramView): THREE.Matrix4 | null {
 }
 
 /** Largest distance (mm) between the mesh chain's flange and the samples' flange centres. */
-export function flangeMismatch(entry: RobotEntry, base: THREE.Matrix4, samples: readonly RobotSample[]): number {
+export function flangeMismatch(entry: RobotEntry, base: THREE.Matrix4, samples: Pick<SampleTable, "length" | "get">): number {
   const picks = [0, Math.floor(samples.length / 2), samples.length - 1].filter((i, k, a) => i >= 0 && a.indexOf(i) === k);
   let worst = 0;
   const p = new THREE.Vector3();
   for (const i of picks) {
-    const f = linkPoses(entry, samples[i].joints).get("flange");
+    const s = samples.get(i)!;
+    const f = linkPoses(entry, s.joints).get("flange");
     if (!f) return Infinity;
     p.setFromMatrixPosition(base.clone().multiply(f));
-    worst = Math.max(worst, p.distanceTo(new THREE.Vector3(...samples[i].points[4])));
+    worst = Math.max(worst, p.distanceTo(new THREE.Vector3(...s.points[4])));
   }
   return worst;
 }
@@ -157,7 +159,7 @@ function MeshArm({ program, entry, links, torchLine }: { program: ProgramView; e
     const a = new THREE.Vector3();
     const b = new THREE.Vector3();
     const apply = (index: number) => {
-      const s = robot.samples[Math.min(index, robot.samples.length - 1)];
+      const s = robot.samples.get(Math.min(index, robot.samples.length - 1));
       if (!s) return;
       const q = urdfJointValues(entry, s.joints);
       for (let k = 0; k < Math.min(n, rig.motion.length); k++) rig.motion[k].obj.quaternion.setFromAxisAngle(rig.motion[k].axis, q[k]);

@@ -17,7 +17,9 @@ import type {
   SettingsUpdate,
   SliceSettings,
   TorchEntry,
+  WireSessionView,
 } from "./types";
+import { ViewHydrator } from "./view";
 
 export const TOKEN_HEADER = "X-Arc3d-Token";
 export const DEV_TOKEN = "dev";
@@ -113,6 +115,8 @@ export class RawBody {
 
 export interface Transport {
   request<T>(method: Method, path: string, body?: unknown): Promise<T>;
+  /** The bytes a view names by content hash (GET /api/buffers/{hash}). */
+  buffer(hash: string): Promise<ArrayBuffer>;
 }
 
 export function createHttpTransport(token: string, fetchImpl: typeof fetch = (...a) => fetch(...a)): Transport {
@@ -141,27 +145,53 @@ export function createHttpTransport(token: string, fetchImpl: typeof fetch = (..
       if (!res.ok) throw parseErrorBody(res.status, parsed);
       return (text ? parsed : {}) as T;
     },
+    async buffer(hash: string): Promise<ArrayBuffer> {
+      let res: Response;
+      try {
+        res = await fetchImpl(`/api/buffers/${encodeURIComponent(hash)}`, { method: "GET", headers: { [TOKEN_HEADER]: token } });
+      } catch (e) {
+        throw new ApiError(0, "Cannot reach the ARC3D back end", { body: String(e) });
+      }
+      if (!res.ok) throw parseErrorBody(res.status, await res.json().catch(() => null));
+      return res.arrayBuffer();
+    },
   };
 }
 
 export function createApi(t: Transport) {
+  const hydrator = new ViewHydrator((hash) => t.buffer(hash));
+  /**
+   * A request that answers with the session. Its large parts come as buffers named by hash,
+   * fetched only when not held already (api/view.ts). The back end keeps the buffers of the last
+   * two views it sent: one that is gone (404) means this response has been overtaken twice, so
+   * the session as it is now is asked for instead.
+   */
+  const view = async (method: Method, path: string, body?: unknown): Promise<SessionView> => {
+    const wire = await t.request<WireSessionView>(method, path, body);
+    try {
+      return await hydrator.hydrate(wire);
+    } catch (e) {
+      if (!(e instanceof ApiError && e.status === 404)) throw e;
+      return hydrator.hydrate(await t.request<WireSessionView>("GET", "/api/session"));
+    }
+  };
   return {
     health: () => t.request<Health>("GET", "/api/health"),
-    session: () => t.request<SessionView>("GET", "/api/session"),
+    session: () => view("GET", "/api/session"),
     progress: () => t.request<Progress>("GET", "/api/progress"),
     /** per-user UI preferences, kept in the back end's settings file (lib/prefs.ts) */
     prefs: () => t.request<{ prefs: Record<string, string> }>("GET", "/api/prefs"),
     savePrefs: (prefs: Record<string, string | null>) => t.request<{ prefs: Record<string, string> }>("PUT", "/api/prefs", { prefs }),
-    openConfig: (path: string) => t.request<SessionView>("POST", "/api/config/open", { path }),
+    openConfig: (path: string) => view("POST", "/api/config/open", { path }),
     putSection: (name: string, update: SectionUpdate) =>
-      t.request<SessionView>("PUT", `/api/config/sections/${encodeURIComponent(name)}`, update),
-    putSettings: (update: SettingsUpdate) => t.request<SessionView>("PUT", "/api/config/settings", update),
-    saveConfig: (path?: string) => t.request<SessionView>("POST", "/api/config/save", path ? { path } : {}),
+      view("PUT", `/api/config/sections/${encodeURIComponent(name)}`, update),
+    putSettings: (update: SettingsUpdate) => view("PUT", "/api/config/settings", update),
+    saveConfig: (path?: string) => view("POST", "/api/config/save", path ? { path } : {}),
     configToml: () => t.request<{ text: string }>("GET", "/api/config/toml"),
-    openProgram: (path: string) => t.request<SessionView>("POST", "/api/program/open", { path }),
-    programText: (name: string, text: string) => t.request<SessionView>("POST", "/api/program/text", { name, text }),
+    openProgram: (path: string) => view("POST", "/api/program/open", { path }),
+    programText: (name: string, text: string) => view("POST", "/api/program/text", { name, text }),
     /** the robot planning of a program imported with analyse "later" (the session, fully analysed) */
-    analyse: () => t.request<SessionView>("POST", "/api/program/analyse"),
+    analyse: () => view("POST", "/api/program/analyse"),
     exportKrl: (req: ExportRequest) => t.request<ExportResult>("POST", "/api/export", req),
     dialog: (kind: DialogKind) => t.request<{ path: string | null }>("POST", "/api/dialog", { kind }),
     reveal: (path: string) => t.request<Record<string, never>>("POST", "/api/reveal", { path }),
@@ -182,19 +212,19 @@ export function createApi(t: Transport) {
       ),
     removePack: (kind: PackKind, id: string) =>
       t.request<Record<string, never>>("DELETE", `/api/packs/${kind}/${encodeURIComponent(id)}`),
-    applyCellPack: (id: string) => t.request<SessionView>("POST", "/api/cell/apply-pack", { id }),
+    applyCellPack: (id: string) => view("POST", "/api/cell/apply-pack", { id }),
     /** desktop: a STEP/STL path from the "open_gcode" dialog. Answers once the part is sliced
      * (analyse "later"): the program is pending until analyse(). */
     importModelPath: (path: string, mode: ModelMode) =>
-      t.request<SessionView>("POST", "/api/model/import", { path, mode, analyse: "later" }),
+      view("POST", "/api/model/import", { path, mode, analyse: "later" }),
     /** drag and drop / browser: the file's bytes (also analyse "later") */
     importModelBytes: (name: string, bytes: ArrayBuffer, mode: ModelMode) =>
-      t.request<SessionView>("POST", `/api/model/import?name=${encodeURIComponent(name)}&mode=${mode}&analyse=later`, new RawBody(bytes)),
-    putSliceSettings: (update: Partial<SliceSettings>) => t.request<SessionView>("PUT", "/api/plate/settings", update),
-    putPart: (id: string, update: PartUpdate) => t.request<SessionView>("PUT", `/api/plate/parts/${encodeURIComponent(id)}`, update),
+      view("POST", `/api/model/import?name=${encodeURIComponent(name)}&mode=${mode}&analyse=later`, new RawBody(bytes)),
+    putSliceSettings: (update: Partial<SliceSettings>) => view("PUT", "/api/plate/settings", update),
+    putPart: (id: string, update: PartUpdate) => view("PUT", `/api/plate/parts/${encodeURIComponent(id)}`, update),
     suggestOrientation: (id: string) =>
       t.request<OrientationSuggestion>("POST", `/api/plate/parts/${encodeURIComponent(id)}/suggest-orientation`),
-    removePart: (id: string) => t.request<SessionView>("DELETE", `/api/plate/parts/${encodeURIComponent(id)}`),
+    removePart: (id: string) => view("DELETE", `/api/plate/parts/${encodeURIComponent(id)}`),
   };
 }
 
