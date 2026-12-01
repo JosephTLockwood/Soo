@@ -2,6 +2,9 @@
 # Build with scripts/build_app.ps1 (builds the front end first).
 from pathlib import Path
 
+import importlib.util
+import os
+
 from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH).parent
@@ -11,6 +14,13 @@ dist = ROOT / "frontend" / "dist"
 robots = ROOT / "src" / "arc3d_krl" / "robots"
 if not (dist / "index.html").is_file():
     raise SystemExit("frontend/dist is missing: run `npm run build` in frontend/ first")
+# The Rust kernel (rust/arc3d_kernel, used through arc3d_krl/kernel.py) goes into the exe when it
+# is installed in the building Python; Soo works without it, only slower. SOO_REQUIRE_KERNEL=1
+# (scripts/build_app.ps1 with cargo present, CI) makes a build without it fail instead.
+has_kernel = importlib.util.find_spec("arc3d_kernel") is not None
+if not has_kernel and os.environ.get("SOO_REQUIRE_KERNEL") == "1":
+    raise SystemExit("arc3d_kernel is not installed: pip install ./rust/arc3d_kernel (needs Rust)")
+print("Rust kernel:", "included" if has_kernel else "NOT included (pip install ./rust/arc3d_kernel)")
 
 
 a = Analysis(
@@ -31,6 +41,9 @@ a = Analysis(
     hiddenimports=collect_submodules("uvicorn") + ["arc3d_krl.app.server", "arc3d_krl.app.desktop", "cascadio"],
     excludes=["tkinter", "matplotlib", "PySide6", "PyQt5", "PyQt6", "OCC", "OCP"],
 )
+# PyInstaller finds the kernel through arc3d_krl/kernel.py's import; make sure it did.
+if has_kernel and not any("arc3d_kernel" in str(b[0]) for b in a.binaries):
+    raise SystemExit("arc3d_kernel is installed but its extension module was not collected")
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz,

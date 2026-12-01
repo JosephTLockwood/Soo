@@ -15,7 +15,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use scene::{Capsule, CellBox, Model, Seg, RIM_CHORDS};
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::sync::Arc;
 
 /// Changes whenever a function's arguments or meaning change: kernel.py refuses another version.
 const API_VERSION: u32 = 1;
@@ -47,7 +47,7 @@ fn grid_from(obj: &Bound<'_, PyAny>) -> PyResult<Grid> {
                  cell, keys.as_slice()?, seg.as_slice()?))
 }
 
-type GridPair = Rc<(Option<Grid>, Grid)>;
+type GridPair = Arc<(Option<Grid>, Grid)>;
 
 fn fetch_grids(py: Python<'_>, grid_fn: &Option<Py<PyAny>>, cache: &mut HashMap<u64, GridPair>, limit: f64) -> PyResult<GridPair> {
     if let Some(g) = cache.get(&limit.to_bits()) {
@@ -56,7 +56,7 @@ fn fetch_grids(py: Python<'_>, grid_fn: &Option<Py<PyAny>>, cache: &mut HashMap<
     let f = grid_fn.as_ref().ok_or_else(|| PyValueError::new_err("no bead grids were given"))?;
     let res = f.bind(py).call1((limit,))?;
     let (coarse, fine): (Option<Bound<'_, PyAny>>, Bound<'_, PyAny>) = res.extract()?;
-    let pair = Rc::new((coarse.as_ref().map(grid_from).transpose()?, grid_from(&fine)?));
+    let pair = Arc::new((coarse.as_ref().map(grid_from).transpose()?, grid_from(&fine)?));
     cache.insert(limit.to_bits(), pair.clone());
     Ok(pair)
 }
@@ -88,7 +88,7 @@ impl Hits {
 }
 
 /// What robot.RobotScene tests postures against, built once per program.
-#[pyclass(unsendable)]
+#[pyclass]
 struct Scene {
     m: Model,
     top_before: Vec<f64>,

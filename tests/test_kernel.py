@@ -5,9 +5,10 @@ Two kinds of statement, as in docs/ARCHITECTURE.md ("The Rust kernel"):
 - The same to the bit, given the same numbers: the box test, the bead queries (as-built), the
   dynamic programme. They use only + - * / sqrt in the reference's order.
 - The same within rounding: the forward kinematics and the capsule ends (numpy multiplies
-  matrices in OpenBLAS, whose order of operations depends on the CPU). Bound here: 1e-9 mm on
-  points about 2 m from the origin, 10,000 times what was measured (1e-13 mm), and a million
-  times less than the 0.001 mm the G-code is written to.
+  matrices in OpenBLAS, whose order of operations depends on the CPU). Bound here: 1e-9 mm, over a
+  thousand times what was measured (7e-13 mm at most over 1.06 million capsule ends up to 1.5 m
+  from ROBROOT, three steps of a double there), and a million times less than the 0.001 mm the
+  G-code is written to.
 
 And the planner's decisions, the check and the KRL of whole programs are the same with and without
 the kernel. The broad corpus is compared by tools/corpus/time_gcode.py (not in the test run: the

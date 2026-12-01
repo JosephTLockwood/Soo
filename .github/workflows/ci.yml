@@ -26,7 +26,25 @@ jobs:
       - name: Install Python packages
         run: python -m pip install -e ".[dev,app]" pyinstaller
 
-      - name: Python tests (converter, robot check, API)
+      # Soo works without the Rust kernel (the numpy code is the reference): test that first.
+      - name: Python tests without the Rust kernel (converter, robot check, API)
+        run: python -m pytest -q
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/arc3d_kernel/target
+          key: cargo-${{ runner.os }}-${{ hashFiles('rust/arc3d_kernel/Cargo.lock') }}
+
+      - name: Build the Rust kernel (rust/arc3d_kernel; Rust is on the runner image)
+        run: |
+          cargo --version
+          python -m pip install ./rust/arc3d_kernel
+          python -c "from arc3d_krl import kernel; assert kernel.AVAILABLE, kernel.REASON"
+
+      - name: Python tests with the Rust kernel (and the kernel against the reference)
         run: python -m pytest -q
 
       - name: Front end install
@@ -42,6 +60,8 @@ jobs:
         run: npm run build
 
       - name: Package Soo.exe
+        env:
+          SOO_REQUIRE_KERNEL: "1"
         run: pyinstaller --noconfirm --clean --distpath dist --workpath build packaging/arc3d.spec
 
       - name: Smoke-test the packaged app

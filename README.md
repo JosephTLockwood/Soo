@@ -23,11 +23,17 @@ python -m arc3d_krl.app              # desktop window
 python -m arc3d_krl.app --browser    # same, in your default browser
 ```
 
+Optional, with Rust installed (https://rustup.rs): `pip install .\rust\arc3d_kernel` builds the
+Rust kernel, which makes posture planning several times faster with the same results. Without
+it Soo runs its numpy code (`ARC3D_NO_KERNEL=1` forces that); see `docs/ARCHITECTURE.md`,
+"The Rust kernel".
+
 Front-end development: `python -m arc3d_krl.app --dev` (API on 127.0.0.1:8765, token `dev`)
 plus `npm run dev` in `frontend/`. See `frontend/README.md`.
 
 Build the single-file app: `powershell -ExecutionPolicy Bypass -File scripts\build_app.ps1`
-(installs, builds the front end, runs the Python tests, then PyInstaller → `dist\Soo.exe`).
+(installs, builds the Rust kernel when `cargo` is there, builds the front end, runs the Python
+tests, then PyInstaller → `dist\Soo.exe`).
 The front-end tests are separate: `npm test` in `frontend/`. To drive the real UI against a
 running app: `dist\Soo.exe --dev --port 8765`, then `node scripts\e2e_smoke.mjs`.
 
@@ -48,6 +54,8 @@ written), `2` production blocked.
 ```
 src/arc3d_krl/      converter: gcode → toolpath → plan → posture planning + robot check → krl → export, analysis;
                     slicer.py makes that G-code from a STEP / STL part
+rust/arc3d_kernel/  optional Rust kernel for the posture planner's hot loops (PyO3 + maturin);
+                    src/arc3d_krl/kernel.py uses it when it is installed
 src/arc3d_krl/app/  FastAPI back end + desktop shell (pywebview)
 src/arc3d_krl/robots/  robot library: catalog.json, meshes/, KUKA's Apache-2.0 LICENSE (generated)
 frontend/           React + three.js UI (Soo)

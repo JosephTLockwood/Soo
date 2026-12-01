@@ -12,9 +12,9 @@ API version, or ARC3D_NO_KERNEL is set to anything but "" or "0". With it:
 What is the same and what is not (docs/ARCHITECTURE.md, "The Rust kernel"): given the same
 numbers, the box test, the bead queries and the dynamic programme return the same bits as numpy
 (only + - * / sqrt in the same order). The forward kinematics and the capsule ends differ from
-numpy's by rounding (about 1e-12 mm: numpy multiplies matrices in OpenBLAS, whose order of
-operations depends on the CPU; the kernel has one order and its own sin/cos, so its result does
-not depend on the computer). tests/test_kernel.py holds both statements; tools/corpus/time_gcode.py
+numpy's by rounding (7e-13 mm at most, measured: numpy multiplies matrices in OpenBLAS, whose
+order of operations depends on the CPU; the kernel has one order and its own sin/cos, so its
+result does not depend on the computer). tests/test_kernel.py holds both statements; tools/corpus/time_gcode.py
 compares whole programs.
 """
 

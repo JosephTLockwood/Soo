@@ -5,7 +5,7 @@
 
 use crate::geom::*;
 use crate::grid::{band_points, Grid};
-use std::rc::Rc;
+use std::sync::Arc;
 
 pub const RIM_CHORDS: usize = 16;
 pub const SLOT_BASE: u16 = 0;
@@ -271,10 +271,10 @@ impl Model {
     /// the reference's order: link by link, along each link). grids(limit) gives the coarse first
     /// look (if any) and the bead grid for that limit.
     pub fn built_hit<E>(&self, segs: &[Seg], order: i64, top: f64,
-                        grids: &mut impl FnMut(f64) -> Result<Rc<(Option<Grid>, Grid)>, E>) -> Result<Option<Hit>, E> {
+                        grids: &mut impl FnMut(f64) -> Result<Arc<(Option<Grid>, Grid)>, E>) -> Result<Option<Hit>, E> {
         let mut best: Option<Hit> = None;
         let mut err: Option<E> = None;
-        let mut cached: Option<(f64, Rc<(Option<Grid>, Grid)>)> = None;
+        let mut cached: Option<(f64, Arc<(Option<Grid>, Grid)>)> = None;
         for s in segs {
             if !s.ok {
                 continue;
