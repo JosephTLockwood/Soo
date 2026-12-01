@@ -23,7 +23,8 @@ from .orientation import default_turn, tool_rotation
 from .toolpath import Move, MoveKind, Toolpath
 
 # Sections mock export needs values for (mock or verified). Load and home are
-# intentionally absent: mock output never sets $LOAD and never moves to a home.
+# intentionally absent: mock output never sets $LOAD, and moves to [home] only where
+# [krl] home_at_start / home_at_end ask for it and [home] is given (HomeMove).
 MOCK_REQUIRED = ("markers", "tool", "base", "work_frame", "orientation", "speeds", "limits", "weld")
 
 MM_PER_MIN_PER_M_PER_S = 60_000.0
@@ -46,6 +47,21 @@ class Regrip:
     joints: tuple[float, ...]  # joints once back down: where the next chain starts
     branch: int
     turn_deg: float | None = None
+
+
+@dataclass(frozen=True)
+class HomeMove:
+    """The way between [home] and the program's first or last point, as the robot check followed
+    it (robot.home_moves): straight up the work Z by lift_mm from the point (LIN, in the point's
+    orientation), and a joint move (PTP) between the top of that lift and HOME. Run from HOME to
+    the point before the program, from the point to HOME after it."""
+
+    lift_mm: float
+    point: Frame  # TCP pose in BASE at the path's point
+    lifted: Frame  # TCP pose in BASE at the top of the lift
+    joints_top: tuple[float, ...]  # KUKA deg: the posture at the top of the lift
+    home: tuple[float, ...]  # [home] axes A1..A6, KUKA deg
+    line: int  # G-code line of the move the point belongs to
 
 
 @dataclass(frozen=True)
@@ -88,6 +104,10 @@ class Plan:
     # the check counted them. The program's first motion goes there as a joint move, so the arm is
     # in the checked posture whatever pose it started from. None: not checked, or out of reach.
     start_joints: tuple[float, ...] | None = None
+    # Set with the robot check where [krl] home_at_start / home_at_end are on and the way passes
+    # the check: from HOME to the first point, from the last point to HOME. None: not written.
+    home_start: HomeMove | None = None
+    home_end: HomeMove | None = None
 
 
 def orientation_abc(work: Frame, axis, turn_deg: float, torch_axis: str) -> tuple[float, float, float]:

@@ -38,6 +38,10 @@ export interface KrlSettings {
   max_motions_per_module: number;
   bead_motion: "lin" | "spline";
   part_halt: boolean;
+  /** the program goes to [home] first, then to above the first point and straight down (only where the robot check passes it) */
+  home_at_start: boolean;
+  /** after the last point: straight up, then a joint move to [home] (only where the robot check passes it) */
+  home_at_end: boolean;
 }
 
 export interface ConfigView {
@@ -321,6 +325,8 @@ export interface RobotSample {
   ok: boolean;
   /** set on the samples of a regrip after this move (the arm changes posture between beads): its lift, joint move or way down */
   regrip?: "lift" | "ptp" | "lower";
+  /** set (with `regrip`) on the samples of the way from HOME before the first move / to HOME after the last one */
+  home?: "start" | "end";
 }
 
 export type RobotIssueKind = "unreachable" | "joint_limit" | "singularity" | "config_change" | "joint_speed" | "collision";

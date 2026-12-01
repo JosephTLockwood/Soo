@@ -52,7 +52,8 @@ _LIBRARY_REFS = {
     "cell": (("pack_id", robots.cell_pack_ids, "an imported cell pack"),),
 }
 GCODE_DEFAULTS = {"assume_mm_if_no_units": False, "arc_chord_tolerance_mm": 0.05, "dwell_p_units": "unknown"}
-KRL_DEFAULTS = {"max_motions_per_module": 5000, "bead_motion": "lin", "part_halt": True}
+KRL_DEFAULTS = {"max_motions_per_module": 5000, "bead_motion": "lin", "part_halt": True, "home_at_start": False,
+                "home_at_end": False}
 _META_KEYS = ("status", "note", "verified_by", "verified_on")
 _MAX_TEXT = 500
 MAX_CONFIG_BYTES = 5_000_000

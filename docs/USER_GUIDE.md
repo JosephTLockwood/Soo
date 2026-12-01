@@ -171,6 +171,22 @@ table, torch orientation, the home position, speeds, the allowed work volume, th
 interface, the robot model, the cell geometry, the bead size, and the torch angles and
 overhang limits.
 
+**Home position** holds the HOME axis angles A1 to A6 (set its status to Mock or Verified, or
+the values are not used) and two switches, both off by default:
+
+- **Start from home** (`[krl] home_at_start`): the program goes to HOME, then with a joint move
+  to above the first point, then straight down onto it. The way from wherever the arm is to HOME
+  is not checked.
+- **Return home at the end** (`[krl] home_at_end`): after the last point the torch lifts straight
+  up (the work frame's Z), then the arm goes to HOME with a joint move.
+
+Soo picks the lift itself: the lowest of 25, 50, 100, 200 and 400 mm (inside the work volume)
+at which the whole way passes the robot check: joint limits, the cell, and the part as built.
+The 3D playback shows both motions. Where no lift passes, or HOME or
+`[speeds] regrip_axis_percent` (the speed of joint moves) is missing, the move is left out of
+the KRL and a **ROBOT_HOME** warning says why. Fixtures and clamps are not modelled: look at
+the way home in the simulator before running it.
+
 **Marking something verified** opens a confirmation: who verified it, the date, and a
 confirmation that it was measured on the real cell. A verified value is locked; to change it,
 set it back to Mock first (or verify the new value again).

@@ -62,7 +62,8 @@ export function buildRobotIndex(moves: readonly Move[], robot: RobotView | undef
   samples.forEach((s, i) => {
     if (s.regrip) regripTime += REGRIP_SAMPLE_S;
     times[i] = (s.move < moves.length ? start[s.move] + s.s * dur[s.move] : i > 0 ? times[i - 1] - regripTime : 0) + regripTime;
-    if (s.move < moves.length && firstSampleOfMove[s.move] === -1) firstSampleOfMove[s.move] = i;
+    // the way from HOME lies before the first move's own samples: selecting that move shows the arm on it, not at HOME
+    if (s.move < moves.length && firstSampleOfMove[s.move] === -1 && !s.home) firstSampleOfMove[s.move] = i;
   });
   const bySample = new Map<number, "error" | "warning" | "info">();
   const issueSampleByLine = new Map<number, number>();
