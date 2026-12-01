@@ -4,6 +4,10 @@ React + three.js UI for the ARC3D G-code → KRL converter. The app name, projec
 icon live in `src/brand.ts` (icon: `src/assets/icon.svg`, favicon: `public/icon.svg`, both
 copied from `branding/icon.svg`); `index.html` repeats the name in `<title>`. It talks only to the local
 FastAPI back end (`src/arc3d_krl/app/`) over `/api`, as specified in `docs/API.md`.
+The session view's large parts (moves, robot samples, KRL trace, texts) arrive as binary buffers
+named by content hash: `src/api/view.ts` fetches the ones it does not hold and `src/api/tables.ts`
+holds them as typed-array columns (`program.moves.end`, `robot.samples.get(i)`); see "Binary view
+data" in `docs/API.md`.
 Fully offline: fonts are bundled (@fontsource), no CDNs, no other network calls.
 
 Stack (exact versions in `package.json`): Vite 6, React 18, TypeScript (strict),
