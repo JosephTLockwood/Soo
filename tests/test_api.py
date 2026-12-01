@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from arc3d_krl.app import toml_writer
+from arc3d_krl.app.buffers import unpack_view
 from arc3d_krl.app.server import create_app
 from arc3d_krl.app.session import Session
 
@@ -46,10 +47,16 @@ def test_ui_prefs_are_kept_in_the_settings_file(tmp_path):
     assert c.get("/api/prefs").status_code == 401  # needs the token like everything else
 
 
+def _view(client, response):
+    """The session of a response with its tables and long texts read back (the moves, the robot
+    samples, the KRL: docs/API.md "Binary view data"), as Session.view() made it."""
+    return unpack_view(response.json(), lambda digest: client.get(f"/api/buffers/{digest}", headers=H).content)
+
+
 def _load_square(client):
     r = client.post("/api/program/text", json={"name": "square.gcode", "text": SQUARE.read_text()}, headers=H)
     assert r.status_code == 200
-    return r.json()
+    return _view(client, r)
 
 
 # --- security --------------------------------------------------------------------
@@ -89,7 +96,7 @@ def test_section_edit_reanalyses_program(client):
         "values": {"torch_axis": "+X", "frame": {"x": 301.5, "y": 0, "z": 0, "a": 0, "b": 0, "c": 0}},
         "note": "edited",
     }
-    s = client.put("/api/config/sections/tool", json=body, headers=H).json()
+    s = _view(client, client.put("/api/config/sections/tool", json=body, headers=H))
     assert s["config"]["dirty"] is True
     tool = next(x for x in s["config"]["sections"] if x["name"] == "tool")
     assert tool["values"]["frame"]["x"] == 301.5 and tool["note"] == "edited"
@@ -338,7 +345,7 @@ def test_control_characters_rejected(client):
     assert base["note"] == "ok $OUT[1]=TRUE"
     r = client.post("/api/program/text", json={"name": "sq.gcode\r\n$OUT[8]=TRUE", "text": "G21\n"}, headers=H)
     assert r.status_code == 422
-    src = client.get("/api/session", headers=H).json()["program"]["krl"]["modules"][0]["src"]
+    src = _view(client, client.get("/api/session", headers=H))["program"]["krl"]["modules"][0]["src"]
     assert "$OUT" not in src
 
 
