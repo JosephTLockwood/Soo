@@ -19,6 +19,8 @@ dwell_p_units = "unknown"   # "s" or "ms" once the NX post's G4 P units are conf
 
 [krl]
 max_motions_per_module = 5000
+# bead_motion = "lin"   # or "spline": one spline block of SLIN segments per bead (syntax not yet confirmed)
+# part_halt = true      # false: the part modules of a split program run on without a HALT each
 
 [markers]
 status = "unknown"
@@ -94,6 +96,15 @@ status = "unknown"
 # bead_width_mm = ?
 # bead_height_mm = ?
 # clearance_mm = 2.0
+# Weld parameters, all optional, from the qualified weld procedure. Soo writes them into the KRL
+# header and checks the wire fed against the bead size; it does NOT send them to the power source.
+# wire_diameter_mm = ?
+# wire_feed_m_min = ?
+# current_a = ?
+# voltage_v = ?
+# job_number = ?        # the power source's job / program number
+# shielding_gas = "?"
+# gas_flow_l_min = ?
 
 [deposition]
 status = "unknown"

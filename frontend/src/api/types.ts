@@ -36,6 +36,8 @@ export interface GcodeSettings {
 
 export interface KrlSettings {
   max_motions_per_module: number;
+  bead_motion: "lin" | "spline";
+  part_halt: boolean;
 }
 
 export interface ConfigView {

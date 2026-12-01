@@ -1,10 +1,12 @@
-import { Download, FileCode2, FileUp, FlaskConical, Monitor, Moon, Settings2, Sun } from "lucide-react";
+import { Download, FileCode2, FileUp, FlaskConical, Monitor, Moon, Settings2, SlidersHorizontal, Sun } from "lucide-react";
+import { useState } from "react";
+import { SettingsDialog } from "@/components/SettingsDialog";
 import { APP_ICON_URL, APP_NAME, APP_TAGLINE, PROJECT_NAME } from "@/brand";
 import { configLabel, formatElapsed } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import type { ThemeMode } from "@/theme";
 import { openProgram, setExportOpen, setThemeMode, useApp } from "@/store/app";
-import { Button } from "@/components/ui/button";
+import { Button, IconButton } from "@/components/ui/button";
 import { Segmented } from "@/components/ui/controls";
 import { Tooltip } from "@/components/ui/tooltip";
 
@@ -124,6 +126,7 @@ function ThemeModeSwitch() {
 export function TopBar() {
   const program = useApp((s) => s.session?.program);
   const config = useApp((s) => s.session?.config);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   return (
     <header className="relative flex shrink-0 items-center gap-4 border-b border-line bg-panel px-4" style={{ height: "var(--topbar-h)" }}>
       <div className="flex shrink-0 items-center gap-2.5">
@@ -171,8 +174,12 @@ export function TopBar() {
             </Button>
           </span>
         </Tooltip>
+        <IconButton label="Conversion settings" onClick={() => setSettingsOpen(true)}>
+          <SlidersHorizontal />
+        </IconButton>
         <ThemeModeSwitch />
       </div>
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
     </header>
   );
 }

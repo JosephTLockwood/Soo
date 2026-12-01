@@ -48,7 +48,7 @@ interface ConfigView {
   sha256: string;
   sections: ConfigSection[];        // fixed order
   gcode: { assume_mm_if_no_units: boolean; arc_chord_tolerance_mm: number; dwell_p_units: "unknown" | "s" | "ms" };
-  krl: { max_motions_per_module: number };
+  krl: { max_motions_per_module: number; bead_motion: "lin" | "spline"; part_halt: boolean };
   diagnostics: Diagnostic[];        // config validation problems (stage "config")
 }
 

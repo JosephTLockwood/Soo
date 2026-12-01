@@ -137,6 +137,33 @@ def test_settings_edit(client):
     assert s["config"]["gcode"]["assume_mm_if_no_units"] is True
 
 
+def test_bead_motion_setting(client):
+    assert client.get("/api/session", headers=H).json()["config"]["krl"]["bead_motion"] == "lin"
+    s = client.put("/api/config/settings", json={"krl": {"bead_motion": "spline"}}, headers=H).json()
+    assert s["config"]["krl"]["bead_motion"] == "spline"
+    assert client.put("/api/config/settings", json={"krl": {"bead_motion": "spl"}}, headers=H).status_code == 422
+    assert client.get("/api/session", headers=H).json()["config"]["krl"]["bead_motion"] == "spline"
+
+
+def test_part_halt_setting(client):
+    assert client.get("/api/session", headers=H).json()["config"]["krl"]["part_halt"] is True
+    s = client.put("/api/config/settings", json={"krl": {"part_halt": False}}, headers=H).json()
+    assert s["config"]["krl"]["part_halt"] is False
+    assert client.put("/api/config/settings", json={"krl": {"part_halt": "no"}}, headers=H).status_code == 422
+
+
+def test_weld_parameters_in_the_process_section(client):
+    process = next(x for x in client.get("/api/session", headers=H).json()["config"]["sections"] if x["name"] == "process")
+    body = {"status": process["status"], "note": process["note"],
+            "values": {**process["values"], "wire_diameter_mm": 1.2, "wire_feed_m_min": 5, "job_number": 12}}
+    r = client.put("/api/config/sections/process", json=body, headers=H)
+    assert r.status_code == 200, r.text
+    values = next(x for x in r.json()["config"]["sections"] if x["name"] == "process")["values"]
+    assert (values["wire_diameter_mm"], values["wire_feed_m_min"], values["job_number"]) == (1.2, 5, 12)
+    body["values"]["wire_feed_m_min"] = 5000
+    assert client.put("/api/config/sections/process", json=body, headers=H).status_code == 422
+
+
 def test_save_and_reopen(client, tmp_path):
     assert client.post("/api/config/save", json={}, headers=H).status_code == 422  # built-in config has no path
     target = tmp_path / "cell.toml"

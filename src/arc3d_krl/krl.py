@@ -266,8 +266,15 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
             if all(_xyz(p.pose) != _xyz(q.pose) for p, q in zip(ps, ps[1:])) and all(p.move.length > 0 for p in ps):
                 ctx.spline_beads.add(bead)
 
+    weld = cfg.weld_parameters().summary()
+    weld_lines = [
+        f"; Weld parameters ([process], {cfg.section('process').status.value.upper()}):",
+        f";   {krl_comment(weld, 200)}",
+        ";   Recorded only: none of them is sent to the power source (the weld interface is MOCK).",
+    ] if weld else []
+
     def header(extra: list[str]) -> list[str]:
-        return _header_lines("MOCK / PREVIEW", mock_sections, unknown_sections, toolpath, info, extra)
+        return _header_lines("MOCK / PREVIEW", mock_sections, unknown_sections, toolpath, info, weld_lines + extra)
 
     parts = plan.parts or [(0, len(plan.moves))]
     if len(parts) == 1:
@@ -318,14 +325,20 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
             header(
                 [
                     f"; Part {i} of {len(parts)}, called from {name} after its INIT / HALT / BCO.",
-                    f";   Do not select this module on its own (it stops at a HALT first). {_part_summary(items)}.",
+                    ";   Do not select this module on its own "
+                    + ("(it stops at a HALT first). " if cfg.part_halt else "(it has NO HALT: [krl] part_halt = false). ")
+                    + f"{_part_summary(items)}.",
                 ]
             ),
         )
         w.add(_section("PART START"))
-        w.add("; MOCK output: every part stops here. Called from the main module, press Start to go on.")
-        w.add("; Selected on its own, a part would otherwise start moving from wherever the arm is.")
-        w.add("HALT")
+        if cfg.part_halt:
+            w.add("; MOCK output: every part stops here. Called from the main module, press Start to go on.")
+            w.add("; Selected on its own, a part would otherwise start moving from wherever the arm is.")
+            w.add("HALT")
+        else:
+            w.add("; NO HALT here ([krl] part_halt = false): the parts run on from one to the next. Selected on")
+            w.add("; its own, this part starts moving from wherever the arm is. Only the main module stops.")
         w.add("; The frames again, so a part never runs with whatever tool and base were last active.")
         _frames(w, cfg, varying=toolpath.has_orientation)
         w.add("; The arc is OFF at every split point.")

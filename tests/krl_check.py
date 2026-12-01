@@ -27,8 +27,9 @@ def check_module_text(name: str, text: str) -> list[str]:
     return lines
 
 
-def simulate(modules: list[dict]) -> dict:
-    """modules: [{name, src, dat, role}], main first (the ProgramView / KrlOutput shape)."""
+def simulate(modules: list[dict], part_halt: bool = True) -> dict:
+    """modules: [{name, src, dat, role}], main first (the ProgramView / KrlOutput shape).
+    part_halt=False: the config's [krl] part_halt is off, so part modules must have no HALT."""
     by_name = {m["name"]: m for m in modules}
     main = modules[0]
     assert main["role"] == "main"
@@ -107,7 +108,10 @@ def simulate(modules: list[dict]) -> dict:
             if code.startswith(("PTP {", "LIN ", "SPLINE ")) and not own["moved"]:
                 own["moved"] = True
                 # every module that moves has stopped at a HALT and set its frames first
-                assert own["halt"], f"{name}:{i}: motion in a module without a HALT before it"
+                if depth > 0 and not part_halt:
+                    assert not own["halt"], f"{name}:{i}: a part with a HALT although [krl] part_halt is off"
+                else:
+                    assert own["halt"], f"{name}:{i}: motion in a module without a HALT before it"
                 if depth > 0:
                     assert own["base"] is not None and own["tool"] is not None, f"{name}:{i}: a part without its own $BASE/$TOOL"
                     assert own["ori"] == (state.get("ori_type") == "#VAR"), f"{name}:{i}: a part without the main module's $ORI_TYPE"

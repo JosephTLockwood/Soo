@@ -41,7 +41,7 @@ SECTION_INFO: dict[str, tuple[str, str]] = {
     "limits": ("Work volume", "Volume programmed points must stay inside, in work-frame mm."),
     "weld": ("Weld interface", "How weld on/off reaches the Fronius. Only 'mock' (no I/O) exists today."),
     "robot": ("Robot model", "Kinematics, joint limits and speeds used for the reach, singularity and joint speed check. Choose a model from the robot library or enter measured values."),
-    "process": ("Bead size", "Nominal bead width and height: the bead the slicer plans parts with (layer height = bead height) and the one the collision check models the growing part with."),
+    "process": ("Bead size and weld parameters","Nominal bead width and height: the bead the slicer plans parts with (layer height = bead height) and the one the collision check models the growing part with. The weld parameters are optional: Soo writes them into the KRL header and checks the wire fed against the bead size. It does not send them to the power source."),
     "deposition": ("Torch angles and overhang", "What the weld procedure allows: torch tilt from vertical, lead/lag along the travel, and the steepest overhang a bead may be deposited at in each weld position. The slicer tilts the torch into overhangs within these and flags every bead beyond them."),
     "cell": ("Cell geometry", "Simplified boxes (table, pedestal) used for the collision check, in robot base coordinates."),
 }
@@ -52,7 +52,7 @@ _LIBRARY_REFS = {
     "cell": (("pack_id", robots.cell_pack_ids, "an imported cell pack"),),
 }
 GCODE_DEFAULTS = {"assume_mm_if_no_units": False, "arc_chord_tolerance_mm": 0.05, "dwell_p_units": "unknown"}
-KRL_DEFAULTS = {"max_motions_per_module": 5000}
+KRL_DEFAULTS = {"max_motions_per_module": 5000, "bead_motion": "lin", "part_halt": True}
 _META_KEYS = ("status", "note", "verified_by", "verified_on")
 _MAX_TEXT = 500
 MAX_CONFIG_BYTES = 5_000_000

@@ -1,129 +1,20 @@
-import { ChevronRight, Flame, FolderOpen, Library, Save, SaveAll, SlidersHorizontal } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { ChevronRight, Flame, FolderOpen, Library, Save, SaveAll } from "lucide-react";
+import { useState } from "react";
 import type { ConfigView, ProgramView } from "@/api/types";
 import { cn } from "@/lib/cn";
 import { configLabel } from "@/lib/format";
 import { robotStatusText } from "@/lib/robot";
-import { openConfig, putSettings, saveConfig, useApp, useProgram } from "@/store/app";
+import { openConfig, saveConfig, useApp, useProgram } from "@/store/app";
 import { JointReadout } from "@/components/viewport/RobotOverlay";
 import { Button, IconButton } from "@/components/ui/button";
-import { Field, Input, Select, Switch } from "@/components/ui/controls";
 import { SeverityIcon, StatusBadge } from "@/components/ui/badges";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ConfigStatusSummary } from "@/components/panels/ChecksPanel";
 import { RobotPickerDialog, useRobotSource } from "./RobotPicker";
 import { TorchPickerDialog, useTorchSource } from "./TorchPicker";
-import { parseNumber } from "./schema";
 import { SectionCard } from "./SectionCard";
 import { PlatePanel } from "./PlatePanel";
 import { getPref, setPref } from "@/lib/prefs";
-
-function SettingsCard({ config, open, onToggle }: { config: ConfigView; open: boolean; onToggle: () => void }) {
-  const errors = useApp((s) => s.settingsErrors);
-  const [tol, setTol] = useState(String(config.gcode.arc_chord_tolerance_mm));
-  const [maxm, setMaxm] = useState(String(config.krl.max_motions_per_module));
-  const timer = useRef<ReturnType<typeof setTimeout>>();
-  const editing = useRef(false);
-
-  useEffect(() => {
-    if (editing.current) return;
-    setTol(String(config.gcode.arc_chord_tolerance_mm));
-    setMaxm(String(config.krl.max_motions_per_module));
-  }, [config.gcode.arc_chord_tolerance_mm, config.krl.max_motions_per_module]);
-
-  const debounced = (fn: () => Promise<void>) => {
-    editing.current = true;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(async () => {
-      await fn();
-      editing.current = false;
-    }, 650);
-  };
-  const tolN = parseNumber(tol);
-  const maxN = parseNumber(maxm);
-
-  return (
-    <div className={cn("border-b border-line", open && "bg-raised/40")}>
-      <button onClick={onToggle} aria-expanded={open} className="flex w-full items-start gap-2 px-3 py-2.5 text-left hover:bg-hover/50">
-        <ChevronRight className={cn("mt-0.5 size-4 shrink-0 text-faint transition-transform", open && "rotate-90 text-muted")} />
-        <div className="min-w-0 flex-1">
-          <div className="text-sm font-medium text-fg">Conversion settings</div>
-          {!open && (
-            <div className="truncate font-mono text-2xs text-faint tnum">
-              arc tol {config.gcode.arc_chord_tolerance_mm} mm · {config.krl.max_motions_per_module} motions/module
-            </div>
-          )}
-        </div>
-        <SlidersHorizontal className="mt-0.5 size-3.5 text-faint" />
-      </button>
-      {open && (
-        <div className="space-y-3.5 px-3 pb-4 pl-9">
-          <p className="text-xs text-muted">[gcode] and [krl] settings. These change how the file is read and split, not the cell.</p>
-          <div className="rounded-md border border-line bg-sunken px-2.5 py-2">
-            <Switch
-              checked={config.gcode.assume_mm_if_no_units}
-              onCheckedChange={(v) => void putSettings({ gcode: { assume_mm_if_no_units: v } })}
-              label={<span className="text-xs">Assume mm when the file has no G20/G21</span>}
-            />
-            <p className="mt-1 pl-10 text-2xs text-faint">Off (recommended): a file without units is an error.</p>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <Field label="Arc chord tolerance" unit="mm" htmlFor="set-tol" error={tolN === null ? "Not a number" : null}>
-              <Input
-                id="set-tol"
-                value={tol}
-                inputMode="decimal"
-                className="text-right font-mono tnum"
-                invalid={tolN === null}
-                onChange={(e) => {
-                  setTol(e.target.value);
-                  const v = parseNumber(e.target.value);
-                  if (typeof v === "number") debounced(() => putSettings({ gcode: { arc_chord_tolerance_mm: v } }));
-                }}
-              />
-            </Field>
-            <Field label="Dwell P units" htmlFor="set-dwell">
-              <Select
-                ariaLabel="Dwell P units"
-                value={config.gcode.dwell_p_units}
-                onChange={(v) => void putSettings({ gcode: { dwell_p_units: v } })}
-                options={[
-                  { value: "unknown", label: "unknown", hint: "G4 is an error" },
-                  { value: "s", label: "seconds" },
-                  { value: "ms", label: "milliseconds" },
-                ]}
-              />
-            </Field>
-          </div>
-          <Field label="Max motions per KRL module" htmlFor="set-max" error={maxN === null ? "Not a number" : null} hint="Larger programs are split into part modules">
-            <Input
-              id="set-max"
-              value={maxm}
-              inputMode="numeric"
-              className="text-right font-mono tnum"
-              invalid={maxN === null}
-              onChange={(e) => {
-                setMaxm(e.target.value);
-                const v = parseNumber(e.target.value);
-                if (typeof v === "number") debounced(() => putSettings({ krl: { max_motions_per_module: v } }));
-              }}
-            />
-          </Field>
-          {errors.length > 0 && (
-            <ul role="alert" className="space-y-1 rounded-md border border-bad/40 bg-bad/10 px-2.5 py-2">
-              {errors.map((d, i) => (
-                <li key={i} className="flex gap-2 text-xs text-fg">
-                  <SeverityIcon severity={d.severity} className="mt-px size-3" />
-                  {d.message}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
 
 type Group = "plate" | "robot" | "cell";
 const GROUPS_KEY = "arc3d.sidebarGroups";
@@ -275,7 +166,6 @@ export function ConfigSidebar() {
         {config.sections.map((s) => (
           <SectionCard key={s.name} section={s} open={open.has(s.name)} onToggle={() => toggle(s.name)} />
         ))}
-        <SettingsCard config={config} open={open.has("__settings")} onToggle={() => toggle("__settings")} />
         <p className="px-4 py-3 text-xs leading-relaxed text-faint">
           Never invent machine values. Unknown values stay unknown; mock values are examples for preview output only.
         </p>

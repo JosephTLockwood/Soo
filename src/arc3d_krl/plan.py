@@ -137,8 +137,15 @@ def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
     # that is known, else against TORCH_TILT_WARN_DEG; a little slack for rounding in the G-code.
     allowed = cfg.deposition().max_tilt_deg if cfg.section("deposition").usable else TORCH_TILT_WARN_DEG
     allowed_from = "[deposition] max_tilt_deg" if cfg.section("deposition").usable else "the default warning angle"
+    # Metal in = metal out: the wire fed per mm of travel is the bead's cross-section, and a bead
+    # bead_width x bead_height cannot hold more than that rectangle.
+    wire_mm3_min = cfg.weld_parameters().wire_mm3_per_min()
+    bead_box_mm2 = cfg.process().bead_width_mm * cfg.process().bead_height_mm if wire_mm3_min is not None else 0.0
+    overfilled: list[Move] = []
     planned: list[PlannedMove] = []
     for m in toolpath.moves:
+        if wire_mm3_min is not None and m.deposit and m.feed_mm_min and wire_mm3_min / m.feed_mm_min > bead_box_mm2:
+            overfilled.append(m)
         for i, axis in enumerate("XYZ"):
             if not (limits.min_xyz[i] <= m.end[i] <= limits.max_xyz[i]):
                 d.error(
@@ -199,6 +206,19 @@ def plan(toolpath: Toolpath, cfg: CellConfig) -> Plan:
             f"{len(steep)} move(s) tilt the torch more than {allowed:g} deg from vertical ({allowed_from}; up to "
             f"{worst.tool.tilt_deg:.1f} deg at L{worst.source.line}); check them against the weld procedure",  # type: ignore[union-attr]
             steep[0].source,
+        )
+
+    if overfilled:
+        slowest = min(overfilled, key=lambda m: m.feed_mm_min)  # type: ignore[arg-type,return-value]
+        wp, pr = cfg.weld_parameters(), cfg.process()
+        d.warning(
+            "PLAN_BEAD_OVERFILL",
+            f"{len(overfilled)} welding move(s) lay down more metal than the bead can hold: {wp.wire_diameter_mm:g} mm "
+            f"wire at {wp.wire_feed_m_min:g} m/min and F{slowest.feed_mm_min:g} mm/min is "
+            f"{wire_mm3_min / slowest.feed_mm_min:.1f} mm2 of metal, the [process] bead "  # type: ignore[operator]
+            f"{pr.bead_width_mm:g} x {pr.bead_height_mm:g} mm is at most {bead_box_mm2:.1f} mm2. "
+            "Check the wire feed, the weld speed and the bead size against each other",
+            overfilled[0].source,
         )
 
     parts = split_parts(toolpath.moves, cfg.max_motions_per_module, d)

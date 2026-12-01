@@ -48,6 +48,24 @@ export const SECTION_SCHEMAS: Record<string, FieldGroup[]> = {
       cols: 3,
       fields: [n("bead_width_mm", "Width", "mm"), n("bead_height_mm", "Height", "mm"), n("clearance_mm", "Clearance", "mm")],
     },
+    {
+      title: "Wire (optional)",
+      cols: 2,
+      fields: [n("wire_diameter_mm", "Diameter", "mm"), n("wire_feed_m_min", "Feed speed", "m/min")],
+    },
+    {
+      title: "Arc (optional)",
+      cols: 3,
+      fields: [n("current_a", "Current", "A"), n("voltage_v", "Voltage", "V"), n("job_number", "Job no.", "")],
+    },
+    {
+      title: "Shielding gas (optional)",
+      cols: 2,
+      fields: [
+        { path: "shielding_gas", label: "Gas", kind: "text", placeholder: "from the weld procedure" },
+        n("gas_flow_l_min", "Flow", "l/min"),
+      ],
+    },
   ],
   robot: [
     {

@@ -59,8 +59,19 @@ ARC_CHORD_TOLERANCE_RANGE_MM = (0.001, 5.0)
 DEFAULT_MAX_MOTIONS_PER_MODULE = 5000
 DWELL_P_UNITS = ("unknown", "s", "ms")  # G4 P units depend on the NX post
 _GCODE_KEYS = ("assume_mm_if_no_units", "arc_chord_tolerance_mm", "dwell_p_units")
-_KRL_KEYS = ("max_motions_per_module", "bead_motion")
+_KRL_KEYS = ("max_motions_per_module", "bead_motion", "part_halt")
 BEAD_MOTIONS = ("lin", "spline")
+# [process] weld parameters (all optional): key -> (lowest, highest, unit). Plausibility bounds, not
+# machine values: a number outside them is a typo or a unit mistake (wire feed typed in mm/min, ...).
+WELD_PARAMETER_RANGES: dict[str, tuple[float, float, str]] = {
+    "wire_diameter_mm": (0.1, 5.0, "mm"),
+    "wire_feed_m_min": (0.1, 40.0, "m/min"),
+    "current_a": (1.0, 1000.0, "A"),
+    "voltage_v": (1.0, 100.0, "V"),
+    "gas_flow_l_min": (0.1, 50.0, "l/min"),
+}
+WELD_JOB_RANGE = (1, 9999)
+WELD_GAS_TEXT_MAX = 60
 
 # [robot] defaults for check settings (not machine values).
 DEFAULT_WRIST_SINGULARITY_DEG = 1.0  # |A5| below this is an error
@@ -182,6 +193,45 @@ class ProcessGeometry:
     clearance_mm: float
 
 
+@dataclass(frozen=True)
+class WeldParameters:
+    """[process] weld parameters, each None when not given. Soo records them in the KRL header and
+    checks the wire fed against the bead size; none of them is sent to the power source."""
+
+    wire_diameter_mm: float | None = None
+    wire_feed_m_min: float | None = None
+    current_a: float | None = None
+    voltage_v: float | None = None
+    job_number: int | None = None
+    shielding_gas: str | None = None
+    gas_flow_l_min: float | None = None
+
+    def wire_mm3_per_min(self) -> float | None:
+        """Volume of wire fed per minute (mm^3), or None without the wire's diameter and feed."""
+        if self.wire_diameter_mm is None or self.wire_feed_m_min is None:
+            return None
+        return math.pi * self.wire_diameter_mm**2 / 4.0 * self.wire_feed_m_min * 1000.0
+
+    def summary(self) -> str:
+        """The given values in one line, '' when there are none."""
+        parts = []
+        if self.wire_diameter_mm is not None:
+            parts.append(f"wire {self.wire_diameter_mm:g} mm")
+        if self.wire_feed_m_min is not None:
+            parts.append(f"wire feed {self.wire_feed_m_min:g} m/min")
+        if self.current_a is not None:
+            parts.append(f"{self.current_a:g} A")
+        if self.voltage_v is not None:
+            parts.append(f"{self.voltage_v:g} V")
+        if self.job_number is not None:
+            parts.append(f"job {self.job_number}")
+        if self.shielding_gas is not None:
+            parts.append(f"gas {self.shielding_gas}")
+        if self.gas_flow_l_min is not None:
+            parts.append(f"gas flow {self.gas_flow_l_min:g} l/min")
+        return ", ".join(parts)
+
+
 WELD_POSITIONS = ("flat", "horizontal", "vertical_up", "overhead")
 
 
@@ -212,6 +262,8 @@ class CellConfig:
     # How the welding moves of a bead are written: "lin" (exact-stop LINs) or "spline" (one CP
     # spline block of SLIN segments per bead; KSS 8.x syntax NOT yet confirmed on the controller).
     bead_motion: str = "lin"
+    # A split program's part modules each stop at a HALT before they move (one Start press per part).
+    part_halt: bool = True
     data: dict[str, Any] = field(default_factory=dict)  # the parsed TOML, as read
     # config warnings that don't stop it loading, e.g. a robot / torch / cell pack it names that is
     # not imported here (the stored values are used, without that pack's 3D model)
@@ -302,6 +354,15 @@ class CellConfig:
             float(v.get("clearance_mm", DEFAULT_AS_BUILT_CLEARANCE_MM)),
         )
 
+    def weld_parameters(self) -> WeldParameters:
+        """The weld parameters given in [process]; all None while the section is unknown."""
+        s = self.section("process")
+        if not s.usable:
+            return WeldParameters()
+        v = s.values
+        num = {k: None if v.get(k) is None else float(v[k]) for k in WELD_PARAMETER_RANGES}
+        return WeldParameters(job_number=v.get("job_number"), shielding_gas=v.get("shielding_gas"), **num)
+
     def deposition(self) -> Deposition:
         s = self.section("deposition")
         v = s.values
@@ -390,7 +451,7 @@ _OPTIONAL_KEYS: dict[str, tuple[str, ...]] = {
         "forearm_capsules",
     ),
     "cell": ("pack_id",),
-    "process": ("clearance_mm",),
+    "process": ("clearance_mm", *WELD_PARAMETER_RANGES, "job_number", "shielding_gas"),
     "speeds": ("regrip_axis_percent",),
 }
 
@@ -536,6 +597,11 @@ def _settings(cfg: CellConfig, data: dict[str, Any], diags: Diagnostics) -> None
         cfg.bead_motion = v
     else:
         diags.error("CFG_VALUE", f"[krl] bead_motion must be one of {', '.join(BEAD_MOTIONS)}, got {v!r}")
+    v = krl.get("part_halt", True)
+    if isinstance(v, bool):
+        cfg.part_halt = v
+    else:
+        diags.error("CFG_VALUE", "[krl] part_halt must be true or false")
 
 
 def _validate_section(s: Section, diags: Diagnostics) -> None:
@@ -675,6 +741,16 @@ def _validate_section(s: Section, diags: Diagnostics) -> None:
             bad("bead_width_mm and bead_height_mm must be numbers with 0 < height <= width <= 100")
         if not (_is_num(clearance) and 0 <= clearance <= 50):
             bad("clearance_mm must be a number from 0 to 50")
+        for key, (lo, hi, unit) in WELD_PARAMETER_RANGES.items():
+            if key in v and not (_is_num(v[key]) and lo <= v[key] <= hi):
+                bad(f"{key} must be a number from {lo:g} to {hi:g} {unit}, got {v[key]!r}: a typo or wrong units?")
+        job = v.get("job_number")
+        if job is not None and not (isinstance(job, int) and not isinstance(job, bool)
+                                    and WELD_JOB_RANGE[0] <= job <= WELD_JOB_RANGE[1]):
+            bad(f"job_number must be a whole number from {WELD_JOB_RANGE[0]} to {WELD_JOB_RANGE[1]}, got {job!r}")
+        gas = v.get("shielding_gas")
+        if gas is not None and not (isinstance(gas, str) and 0 < len(gas.strip()) <= WELD_GAS_TEXT_MAX):
+            bad(f"shielding_gas must be text of 1 to {WELD_GAS_TEXT_MAX} characters, e.g. the gas's name")
     if s.name == "deposition":
         tilt, lead, lim = v["max_tilt_deg"], v["lead_lag_deg"], v["overhang_limit_deg"]
         if not (_is_num(tilt) and 0 <= tilt <= 90):
