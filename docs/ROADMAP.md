@@ -53,8 +53,22 @@ An independent review of every subsystem, then:
      output: an early-exit cell test, the as-built test per group of segments and behind a coarse
      first look (the beads as a few thousand spheres), the survey of all eight arm configurations
      only where it is needed. Chains cannot simply be searched in parallel: each starts from the
-     posture the one before ended in. ⬜ What is left is spread out (following moves, the search
-     loop itself, building the torch's shapes); Rust only if these times are still too long.
+     posture the one before ended in. ✅ The two loops that held the time are in Rust, as an
+     optional kernel with the numpy code kept as the reference (`rust/arc3d_kernel`,
+     ARCHITECTURE.md, "The Rust kernel"): a posture against the cell and the part as built (80 %
+     of the lying vase's time) and the search's dynamic programme. Measured 2026-11-30, one
+     program at a time, numpy and kernel back to back on a computer with other work running:
+     the vase lying on its side 413 s -> 70 s (5.9x; 8.7x in an earlier run), the upright vase
+     115 s -> 43 s, the 16 planned corpus programs 2.1 to 5.9 times faster (636 s -> 154 s in
+     all), all 25 with the same ProgramView and KRL to the byte. Soo runs without it (no Rust
+     needed to install or test). ⬜ What is left is a dozen pieces of 2 to 16 % each, measured
+     with the kernel on (ARCHITECTURE.md, "What is left"): in order of gain per work, the robot
+     check's as-built and cell tests through the kernel (9 to 15 % of the analysis),
+     `_candidates` in numpy (9 to 16 %), threads in the posture test (23 % on the lying vase);
+     then the search itself (following moves and inverse kinematics, 11 to 22 %, the same only
+     within rounding). Not worth porting: G-code reading, plan, KRL and view (a few per cent
+     each) and the slicer (much of it already in C++ libraries). With all of the planner in
+     Rust a part opened from STEP would still take half as long as now or more.
   7. ✅ The torch turns into an overhang without a step (the slicer ramped to half the tilt and then
      stepped to the full one: most ROBOT_WELD_TURN warnings came from that, not from the planner).
      ✅ Where the open side of a wall changes along a bead the torch passes through vertical (it

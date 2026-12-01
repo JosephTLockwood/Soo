@@ -21,3 +21,13 @@ tilt ramp). Analysis times come from a four-job run with a build alongside: time
 before comparing speed (the vase lying: 588 s, 1492 s before the speed work; the upright vase 155 s).
 
 `loops.py` lists tilted closed loops and whether errors fall on them.
+
+`time_gcode.py OUT GCODE_DIR` analyses G-code that `run_corpus.py` already sliced (no slicing), one
+program per process: analysis seconds, the planner's counts and sha256 fingerprints of the whole
+ProgramView and of the KRL preview; `--profile` adds a cProfile per part, `--no-kernel` runs the
+numpy reference. `compare_kernel.py OUT GCODE_DIR` runs each program without and with the Rust
+kernel, back to back and alone, and fails when an output differs (2026-11-30: all 25 the same;
+times in ARCHITECTURE.md, "The Rust kernel"). `profile_shares.py` and `profile_tree.py` turn the
+`--profile` files into a table of shares by piece of work and a call tree; `time_part.py` times a
+part from STEP / STL stage by stage (read, orientation, slice, analysis); `profile_slice.py`
+profiles the slicer. Their results of 2026-11-30 are in ARCHITECTURE.md, "What is left".

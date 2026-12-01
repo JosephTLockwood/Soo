@@ -440,6 +440,171 @@ the TCP (or where the TCP exclusion cuts it) stops one radius short and is check
 chords at the capsule radius (the rim). A rounded capsule end bulged 13 mm towards the work, which
 put the vertical torch right at the as-built clearance and every tilted torch inside it.
 
+## The Rust kernel (2026-11-30, `rust/arc3d_kernel`, `kernel.py`)
+
+Posture planning spends its time in a few numeric loops, and those run in Rust when the extension
+module `arc3d_kernel` is installed. Python keeps all the orchestration and stays the reference
+implementation: nothing else of Soo is in Rust, and Soo runs without the kernel.
+
+- **Why these loops** (cProfile of the numpy code, `tools/corpus/time_gcode.py --profile`,
+  2026-11-30). The vase lying on its side, 490 s: 393 s (80 %) in `RobotScene.collide`, the test of
+  a posture against the `[cell]` and the part as built, of which 312 s in the bead distance queries
+  (`BeadGrid.nearest_hits`); 16 s in the lines of `_solve` itself, mostly its dynamic programme. The
+  Benchy, 20 s: `collide` 9.6 s (the torch's capsules 3.3 s, the cell boxes 3.2 s, the beads 2.8 s),
+  `_solve`'s own lines 1.9 s. None of that time is in scipy or shapely: it is numpy arithmetic,
+  which Rust does without the temporary arrays and without a Python call per step.
+- **What is in Rust.** (1) `RobotScene.collide` and `built_hits`, posture by posture: forward
+  kinematics, the links and the torch as capsules (the nozzle's rim included), the box test
+  (`segment_box_within`), the points along each link and their nearest bead (`band_points`,
+  `BeadGrid.nearest_hits`, the coarse first look). The bead grids are still built by `BeadGrid`
+  in Python, once per reach, and handed over. (2) The dynamic programme of `_Planner._solve`
+  (`kernel.chain_dp`); the torch turn between candidates, which needs an arc cosine, is still
+  computed by numpy and passed in. The robot check after planning (`check_path`) is not in Rust.
+- **Optional.** `kernel.py` imports `arc3d_kernel`; without it (`pip install -e .` needs no Rust),
+  with another `API_VERSION`, or with `ARC3D_NO_KERNEL=1` in the environment, `kernel.ACTIVE` is
+  false and `robot.py` / `planner.py` run as they always did. The kernel takes every constant from
+  `robot.py` and `planner.py` (sample spacing, tip exclusions, the order of what is worse), so there
+  is one place to change them.
+- **The same results.** Three statements, each held by `tests/test_kernel.py`:
+  1. Given the same numbers, the box test, the bead queries and the dynamic programme return the
+     same bits as numpy: they use only + - * / and square roots, written in numpy's order (a sum of
+     three terms is ((x + y) + z)), and Rust does not fuse a multiply and an add or reorder a sum.
+     The tests feed the kernel the reference's own capsules and compare with `==`.
+  2. The forward kinematics and the capsule ends differ from numpy's by rounding: 7e-13 mm at most
+     over 1.06 million capsule ends up to 1.5 m from ROBROOT (three steps of a double there); the
+     test's bound is 1e-9 mm. They cannot be the same bits, and numpy's are not the same on every
+     computer either: numpy multiplies matrices in OpenBLAS, which picks its routine by the CPU it
+     runs on (measured here: numpy's 3x3 products differ from the plain left-to-right sum in a
+     quarter to a third of their entries, by rounding). The kernel has one order, no fused
+     multiply-add, no `target-cpu`, and its own sine and cosine (the `libm` crate, not the C
+     library's), so its result does not depend on the computer.
+  3. Such a difference could change a decision only where a link is within 1e-12 mm of its
+     clearance. On whole programs nothing changes: every example and three layers of the vase in
+     the tests, and all 25 corpus runs (`tools/corpus/compare_kernel.py`), give the same
+     ProgramView and the same KRL preview to the byte (the time in the KRL header aside); in the
+     tests every chain's solution also has the same cost and joints to the bit.
+- **Measured** (2026-11-30, this development computer, the sliced G-code of the 2026-11-10 baseline,
+  one program at a time, numpy and kernel back to back, analysis time of `analysis.analyze`):
+
+  | part | moves | chains | numpy s | kernel s | faster |
+  |---|---:|---:|---:|---:|---:|
+  | armadillo | 12150 | 387 | 13.4 | 5.2 | 2.6x |
+  | benchy | 6280 | 335 | 13.1 | 3.9 | 3.3x |
+  | cone_in_45 | 2838 | 118 | 3.2 | 1.4 | 2.3x |
+  | cone_out_30 | 3993 | 40 | 3.7 | 1.4 | 2.6x |
+  | cone_out_45 | 3208 | 163 | 4.6 | 2.0 | 2.3x |
+  | cone_out_60 | 4215 | 188 | 5.7 | 2.2 | 2.6x |
+  | leaning_tube_30 | 3371 | 50 | 2.9 | 1.4 | 2.1x |
+  | mushroom | 3420 | 110 | 3.0 | 1.1 | 2.7x |
+  | rocker-arm | 5575 | 229 | 9.8 | 2.9 | 3.4x |
+  | sphere_100 | 5729 | 145 | 6.7 | 2.9 | 2.3x |
+  | spot | 8262 | 356 | 10.9 | 4.2 | 2.6x |
+  | stanford-bunny | 14451 | 456 | 18.3 | 7.3 | 2.5x |
+  | teapot | 3935 | 149 | 5.0 | 2.2 | 2.3x |
+  | torus_flat | 5750 | 219 | 7.6 | 2.9 | 2.7x |
+  | vase | 79727 | 617 | 115.0 | 43.3 | 2.7x |
+  | vase_lying | 55688 | 3078 | 413.1 | 69.5 | 5.9x |
+  | the 16 planned programs | | | 636.0 | 153.8 | 4.1x |
+  | the 9 with every pose given | | | 6.2 | 5.8 | 1.1x |
+
+  Programs with every pose given (no chains) only run the robot check, which is not in Rust, and
+  take the same time. The computer was doing other work at the time (other sessions, about three
+  of its 16 logical cores busy), and the same program took up to 1.5 times longer in one run than
+  in another, so each pair above was run back to back and the ratio is what to read. Over three
+  runs of the corpus the vase lying on its side was 5.9 to 8.7 times faster, the upright vase 2.7
+  to 3.5, the other planned programs 2.1 to 3.6.
+- **Build.** `pip install ./rust/arc3d_kernel` (maturin builds an `abi3` wheel for Python 3.11
+  and later; needs Rust), or `maturin develop --release` in `rust/arc3d_kernel` while working on
+  it. `scripts/build_app.ps1` builds it when `cargo` is on the PATH and then requires it in
+  `Soo.exe` (`SOO_REQUIRE_KERNEL=1`, checked by `packaging/arc3d.spec`); without `cargo` it warns
+  and builds the app without. CI runs the tests without the kernel, builds it, runs them again.
+### What is left, measured with the kernel on (2026-11-30)
+
+So that the next port follows from a measurement. Tools, all in `tools/corpus/`:
+`time_gcode.py --profile` (cProfile of `analysis.analyze`), `profile_shares.py` (the table below),
+`profile_tree.py` (the same as a call tree), `time_part.py` (a part from STEP / STL, stage by
+stage), `profile_slice.py` (the slicer). The profiler slows Python calls, so pieces made of many
+small calls look somewhat larger than they are: read the shares as a ranking.
+
+**The analysis of a sliced program, by piece of work** (share of `analysis.analyze`; every piece is
+disjoint, time is counted where it is called from):
+
+  | piece | vase_lying | vase | stanford-bunny | benchy | cone_out_45 |
+  |---|---:|---:|---:|---:|---:|
+  | seconds under the profiler | 93.9 | 64.0 | 14.3 | 7.7 | 4.6 |
+  | **posture search** (`planner._solve`) | | | | | |
+  | posture test in Rust (`Scene.collide`) | 22.7 % | 6.4 % | 4.8 % | 9.2 % | 4.7 % |
+  | bead grids for it, built in Python (`BeadGrid`) | 4.6 % | 2.8 % | 1.3 % | 0.5 % | 0.5 % |
+  | following moves: IK + unwrapping (`robot.follow`) | 6.9 % | 2.9 % | 3.9 % | 9.0 % | 5.7 % |
+  | LIN sample points (`lin_points`, `lin_sample_count`) | 3.5 % | 1.7 % | 1.7 % | 5.0 % | 2.7 % |
+  | IK of the candidates (`robot.inverse`) | 2.5 % | 2.6 % | 3.3 % | 2.8 % | 2.9 % |
+  | torch turn between candidates (`turn_between`) | 2.4 % | 4.0 % | 3.7 % | 2.8 % | 2.8 % |
+  | dynamic programme in Rust (`chain_dp`) | 2.3 % | 3.8 % | 3.6 % | 2.9 % | 2.6 % |
+  | Python side of the kernel calls (`kernel.py`) | 1.2 % | 0.8 % | 1.1 % | 1.3 % | 1.3 % |
+  | the rest of `_solve` (states, costs, bookkeeping) | 8.0 % | 7.1 % | 8.9 % | 9.3 % | 8.8 % |
+  | **around the search** | | | | | |
+  | candidates: torch frames for 24 turns (`_candidates`) | 9.0 % | 15.7 % | 15.9 % | 10.5 % | 10.7 % |
+  | which configurations cover a chain (`_coverage`) | 4.2 % | 4.0 % | 5.3 % | 4.8 % | 4.9 % |
+  | chains, regrips, report (`run`, `_report`) | 2.2 % | 3.7 % | 3.2 % | 2.4 % | 2.5 % |
+  | **robot check after planning** (`check_path`) | | | | | |
+  | as-built test (numpy) | 8.4 % | 11.7 % | 7.7 % | 6.9 % | 7.5 % |
+  | cell test (numpy) | 2.3 % | 3.0 % | 2.2 % | 1.9 % | 2.3 % |
+  | IK and FK along the path | 3.8 % | 1.8 % | 3.4 % | 4.4 % | 4.1 % |
+  | sampling the path | 2.4 % | 2.6 % | 2.3 % | 1.9 % | 4.0 % |
+  | its view (samples, issues) | 0.8 % | 2.3 % | 7.7 % | 11.4 % | 13.0 % |
+  | joint limits, speeds, the rest | 0.2 % | 0.4 % | 0.3 % | 0.3 % | 0.4 % |
+  | **outside the planner** | | | | | |
+  | reading the G-code into a toolpath | 4.5 % | 10.0 % | 8.8 % | 5.0 % | 7.0 % |
+  | planning the moves (`plan.plan`) | 5.3 % | 5.9 % | 5.0 % | 3.1 % | 6.4 % |
+  | writing the KRL preview | 1.2 % | 3.2 % | 2.9 % | 2.2 % | 2.2 % |
+  | building the ProgramView | 1.6 % | 3.7 % | 3.0 % | 2.4 % | 2.9 % |
+
+- The two Rust pieces are now 7 to 25 % of the analysis; the Python side of calling them (array
+  conversion, the collision texts) is about 1 %: the calls are not what costs.
+- No single piece holds a quarter of an ordinary part any more. The time is in a dozen pieces of
+  2 to 16 % each, all numpy or plain Python.
+
+**A part opened from STEP / STL, end to end** (kernel on, one part at a time, wall-clock seconds):
+
+  | part | moves | read | orientation | slice | G-code to toolpath | plan | posture planning + check | KRL | view | total s |
+  |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+  | cone_out_45 | 3208 | 0.0 s (0 %) | 1.3 s (14 %) | 2.5 s (29 %) | 0.2 s (3 %) | 0.2 s (2 %) | 4.4 s (50 %) | 0.1 s (1 %) | 0.1 s (1 %) | 8.7 |
+  | benchy | 6280 | 5.7 s (35 %) | 1.2 s (8 %) | 2.4 s (15 %) | 0.2 s (1 %) | 0.1 s (1 %) | 6.5 s (40 %) | 0.1 s (1 %) | 0.1 s (1 %) | 16.5 |
+  | stanford-bunny | 14451 | 0.5 s (3 %) | 2.4 s (13 %) | 4.2 s (24 %) | 0.5 s (3 %) | 0.3 s (2 %) | 9.6 s (53 %) | 0.2 s (1 %) | 0.3 s (2 %) | 18.0 |
+  | vase (+Y up) | 79727 | 10.9 s (11 %) | 7.8 s (8 %) | 21.2 s (22 %) | 3.0 s (3 %) | 1.6 s (2 %) | 48.3 s (51 %) | 1.2 s (1 %) | 1.6 s (2 %) | 95.6 |
+  | vase (+Z up) | 55688 | 11.2 s (8 %) | 7.8 s (6 %) | 30.1 s (22 %) | 2.8 s (2 %) | 2.2 s (2 %) | 79.2 s (58 %) | 0.9 s (1 %) | 1.4 s (1 %) | 135.6 |
+
+- Posture planning with its check is 40 to 58 % of opening a part; reading, orientation and slicing
+  together 36 to 58 %; G-code to toolpath, plan, KRL and view together 4 to 8 %.
+- Reading a STEP file is OpenCASCADE (cascadio, C++) in a child process; Suggest orientation on a
+  large part runs in child processes (84 % of its time on the vase is waiting for them).
+- Slicing (`slicer.run`, own time by where the code lives, the vase lying / the bunny): Soo's own
+  functions 61 / 65 %, numpy 22 / 17 %, shapely (GEOS) 13 / 13 %. Of Soo's own, `_offset` and
+  `_bool` are calls into Clipper (C++; pyclipper is not seen by the profiler, so its time shows as
+  theirs): 15 / 23 % of slicing. What is Soo's own arithmetic is spread: `_simplify_keep` 12 %,
+  `_nearest_on` 7 % (the vase lying), `_resample` 5 %, `_most_tilted` 3 %, `_orient_layer` 3 %.
+
+**What a further port could give at most** (the piece's share today: with the piece costing
+nothing the analysis gets that much shorter; ranges over the five parts above):
+
+| piece | share of the analysis | at most | what it takes |
+|---|---:|---:|---|
+| The robot check's as-built and cell tests through the kernel | 9 to 15 % | 1.10 to 1.17x | The Rust code exists (`built_hit`, `cell_hit`). The check stops early after collisions on 10 moves and also tests the wire tip on travel moves: two more entries, bit-for-bit as now. Smallest work for its share. |
+| Candidates: torch frames for 24 turns of every move (`_candidates`) | 9 to 16 % | 1.10 to 1.19x | Mostly a Python loop over the moves with one `default_turn` per move. Vectorising it in numpy may be enough; try that before Rust. |
+| Following moves, LIN sample points, inverse kinematics (`follow`, `lin_points`, `inverse` in the search and in `_coverage`) | 11 to 22 % | 1.13 to 1.28x | Portable, but it needs atan2 and acos: the same within rounding, not to the bit, and joint values go into the output (the plan's joints, PTP targets of regrips). The output would have to be shown unchanged at its written precision on the corpus. |
+| The rest of `_solve` and the torch turns (`turn_between`) | 10 to 13 % | 1.12 to 1.14x | State tables, costs, bookkeeping of the search. With the row above this is the whole chain search as one Rust call: the largest piece of work, and it moves orchestration out of Python. |
+| Threads in the kernel's posture test | 23 % on the vase lying, 5 to 9 % elsewhere | 1.29x / 1.05 to 1.10x | Postures are independent, so the result does not change. Helps the heavy part most; needs the bead grids built before the loop. |
+| Bead grids built in Python for the kernel (`BeadGrid`) | 0.5 to 5 % | 1.05x | Small; only with the row above. |
+| The check's view (a dict per sample, rounded) | 1 to 13 %, most on small parts | 1.01 to 1.15x | Rust would not shorten it: the cost is making Python objects. Columns instead of dicts would (the binary view data work is where that belongs). |
+| G-code to toolpath, plan, KRL, ProgramView | 13 to 23 % together, none over 10 % | 1.01 to 1.11x each | Text and dataclass work: a port means writing the converter's core again in Rust, for a few per cent each. Not worth it. |
+| Slicer | 15 to 29 % of opening a part | about 1.15x of opening a part | 28 to 36 % of it is already in C++ (Clipper, GEOS) and about a fifth in numpy; Soo's own arithmetic, some 45 % of slicing, is spread over many functions of 3 to 12 %. Not worth it now. |
+
+The first six rows together are 54 % (the cone) to 75 % (the vase lying) of the analysis. So even
+a complete port of the planner and the check's tests leaves the analysis at a quarter to nearly
+half of what it is now, and a part opened from STEP at half or more: by then reading and slicing
+are the larger half. In order of gain per work: the check's tests through the kernel, `_candidates` in
+numpy, threads for the heavy parts; then decide on the search itself.
+
 ## Controller target (from the KUKA quotation, 2026-10-21)
 
 The quotation lists **KSS 8.7 UL** with **KUKA.ArcTech Basic 3.8** (to be confirmed on the smartPAD).

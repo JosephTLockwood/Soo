@@ -1,0 +1,92 @@
+[
+ {
+  "part": "cone_out_45",
+  "kernel": true,
+  "up": "+Y",
+  "moves": 3208,
+  "chains": 163,
+  "seconds": {
+   "read": 0.04,
+   "orient": 1.26,
+   "slice": 2.53,
+   "toolpath": 0.25,
+   "plan": 0.16,
+   "posture+check": 4.36,
+   "krl": 0.05,
+   "view": 0.06
+  },
+  "total_s": 8.7
+ },
+ {
+  "part": "benchy",
+  "kernel": true,
+  "up": "+Z",
+  "moves": 6280,
+  "chains": 335,
+  "seconds": {
+   "read": 5.74,
+   "orient": 1.25,
+   "slice": 2.4,
+   "toolpath": 0.22,
+   "plan": 0.12,
+   "posture+check": 6.55,
+   "krl": 0.09,
+   "view": 0.11
+  },
+  "total_s": 16.48
+ },
+ {
+  "part": "stanford-bunny",
+  "kernel": true,
+  "up": "-X",
+  "moves": 14451,
+  "chains": 456,
+  "seconds": {
+   "read": 0.53,
+   "orient": 2.41,
+   "slice": 4.24,
+   "toolpath": 0.47,
+   "plan": 0.28,
+   "posture+check": 9.61,
+   "krl": 0.21,
+   "view": 0.28
+  },
+  "total_s": 18.02
+ },
+ {
+  "part": "vase (+Y up)",
+  "kernel": true,
+  "up": "+Y",
+  "moves": 79727,
+  "chains": 617,
+  "seconds": {
+   "read": 10.93,
+   "orient": 7.81,
+   "slice": 21.18,
+   "toolpath": 2.97,
+   "plan": 1.62,
+   "posture+check": 48.34,
+   "krl": 1.16,
+   "view": 1.59
+  },
+  "total_s": 95.59
+ },
+ {
+  "part": "vase (+Z up)",
+  "kernel": true,
+  "up": "+Z",
+  "moves": 55688,
+  "chains": 3078,
+  "seconds": {
+   "read": 11.17,
+   "orient": 7.85,
+   "slice": 30.13,
+   "toolpath": 2.75,
+   "plan": 2.16,
+   "posture+check": 79.2,
+   "krl": 0.91,
+   "view": 1.39
+  },
+  "total_s": 135.56
+ }
+]
