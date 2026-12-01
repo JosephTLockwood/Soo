@@ -180,24 +180,29 @@ The built-in config ("Mock example") has CAD-based example values. For the real 
 are measured, and save it under a new name. With only `Soo.exe`, use **Save as…** on the built-in
 config instead and edit the copy. Soo reopens the last config you used.
 
-Two settings have no field in the app yet and are set by editing the `.toml` in a text editor
-(then **Open config…** again):
+One setting has no field in the app yet and is set by editing the `.toml` in a text editor
+(then **Open config…** again): `[speeds] regrip_axis_percent` (1-100), the speed of the joint
+moves Soo adds, as a % of the axis speeds. The built-in config has 10; the template does not have
+the key. Without it the KRL does not set the arm's posture at the first point, and a program that
+needs a regrip (see "Robot simulation") is an error.
 
-- `[speeds] regrip_axis_percent` (1-100): the speed of the joint moves Soo adds, as a % of the
-  axis speeds. The built-in config has 10; the template does not have the key. Without it the
-  KRL does not set the arm's posture at the first point, and a program that needs a regrip (see
-  "Robot simulation") is an error.
-- `[krl] bead_motion = "spline"`: write each bead as a spline block instead of LINs (the default
-  is `"lin"`). In the app: Conversion settings (the sliders button in the top bar), "Write each
-  bead as a spline block".
-- `[krl] part_halt = false`: the part modules of a split program run on without a HALT each (the
-  default is `true`, one Start press per part). In the app: Conversion settings, "Stop at the start
-  of each part module". With it off, a part selected on its own starts moving from wherever the arm is.
-- Weld parameters (config section "Bead size and weld parameters", `[process]`), all optional: wire
-  diameter and feed speed, current, voltage, job number, shielding gas and its flow. Soo writes
-  them into the KRL header and warns (`PLAN_BEAD_OVERFILL`) when the wire fed at a move's weld speed
-  is more metal than a bead of the given width x height can hold. It does not send them to the
-  power source: the weld interface is still the mock flag.
+**Conversion settings** (the sliders button in the top bar) hold how the G-code is read and the
+KRL is written. They are saved with the config:
+
+- **Assume mm**, **Arc chord tolerance**, **Dwell P units**: how the G-code is read.
+- **Write each bead as a spline block** (`[krl] bead_motion = "spline"`): one spline block of
+  straight SLIN segments per bead instead of exact-stop LINs. Off by default: the spline syntax
+  is not yet confirmed on the controller.
+- **Max motions per KRL module**: larger programs are split into part modules.
+- **Stop at the start of each part module** (`[krl] part_halt`): on by default, a split program
+  HALTs before every part, one Start press each. Off: the parts run on, and a part selected on
+  its own starts moving from wherever the arm is.
+
+**Weld parameters** are in the config section "Bead size and weld parameters" (`[process]`), all
+optional: wire diameter and feed speed, current, voltage, job number, shielding gas and its flow.
+Soo writes them into the KRL header and warns (`PLAN_BEAD_OVERFILL`) when the wire fed at a
+move's weld speed is more metal than a bead of the given width x height can hold. It does not
+send them to the power source: the weld interface is still the mock flag.
 
 ## Reading the report
 
