@@ -42,7 +42,7 @@ def simulate(modules: list[dict], part_halt: bool = True) -> dict:
         assert any("MOCK / PREVIEW" in ln for ln in src) and any("NOT ROBOT-READY" in ln for ln in src), m["name"]
         assert not any(re.search(r"\$OUT|\$IN\[|ARC_ON|ArcOn|\$LOAD\s*=", ln.split(";")[0]) for ln in src), m["name"]
 
-    out = {"lins": [], "dwells": [], "halt_before_motion": False, "calls": [], "regrips": [], "start_joints": None}
+    out = {"lins": [], "dwells": [], "halt_before_motion": False, "calls": [], "regrips": [], "start_joints": None, "home": {}}
     state = {"flag": False, "vel": None, "base": None, "tool": None, "seen_lin": False}
 
     def run(name: str, depth: int) -> None:
@@ -115,6 +115,25 @@ def simulate(modules: list[dict], part_halt: bool = True) -> dict:
                 if depth > 0:
                     assert own["base"] is not None and own["tool"] is not None, f"{name}:{i}: a part without its own $BASE/$TOOL"
                     assert own["ori"] == (state.get("ori_type") == "#VAR"), f"{name}:{i}: a part without the main module's $ORI_TYPE"
+            hm = re.match(r"\s*L(\d+) (from|to) HOME: (HOME itself|joint move|lower|lift)", comment)
+            if hm and code.startswith(("PTP {A1 ", "LIN ")):
+                # [krl] home_at_start / home_at_end: main module only, arc off, before the first LIN / after the last
+                side, what = hm.group(2), hm.group(3)
+                assert depth == 0 and out["halt_before_motion"], f"{name}:{i}: move {side} HOME out of place"
+                assert not state["flag"] and pending_on is None and pending_off is None, f"{name}:{i}: move {side} HOME with the arc on"
+                assert (not out["lins"]) if side == "from" else (not out["calls"] or len(out["calls"]) == len(modules) - 1), f"{name}:{i}"
+                seq = out["home"].setdefault(side, {"gcode_line": int(hm.group(1)), "steps": []})
+                if code.startswith("PTP"):
+                    assert state.get("ptp_percent") is not None, f"{name}:{i}: joint move without an axis speed set"
+                    value = tuple(float(x) for x in re.findall(r"A\d (-?\d+\.\d+)", code))
+                    assert len(value) == 6, f"{name}:{i}"
+                else:
+                    assert state["vel"] is not None and state["base"] is not None and state["tool"] is not None, f"{name}:{i}"
+                    value = tuple(map(float, _FRAME.search(code).groups()))
+                seq["steps"].append((what, value))
+                state["advance_stopped"] = False
+                state["seen_lin"] = True
+                continue
             if code.startswith("PTP {A1 ") and re.match(r"\s*L\d+ first point posture", comment):
                 # the posture at the first point: once, in the main module, before any LIN, after the HALT
                 assert depth == 0 and not out["lins"] and out["start_joints"] is None, f"{name}:{i}: first-point posture out of place"
@@ -241,6 +260,20 @@ def assert_matches_program(sim: dict, toolpath, planned, trace: list[dict] | Non
             for pose, f in ((got["lift"], g.lifted_from), (got["lower"], g.pose)):
                 assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(pose[:3], (f.x, f.y, f.z))), (after, pose, f)
                 assert all(abs(((a - b) + 180) % 360 - 180) <= 0.0005 + 1e-9 for a, b in zip(pose[3:], (f.a, f.b, f.c))), after
+    # the moves from and to HOME: exactly where the plan has them, with its joints and poses
+    for side, h in (("from", planned.home_start), ("to", planned.home_end)):
+        assert (side in sim["home"]) == (h is not None), side
+        if h is None:
+            continue
+        lift = [("lower", h.point)] if side == "from" else [("lift", h.lifted)]
+        ptp = [("HOME itself", h.home), ("joint move", h.joints_top)] if side == "from" else [("joint move", h.home)]
+        want_steps = (ptp + lift if side == "from" else lift + ptp) if h.lift_mm > 0 else ptp
+        got_steps = sim["home"][side]["steps"]
+        assert [w for w, _ in got_steps] == [w for w, _ in want_steps], (side, got_steps)
+        for (_, got), (_, wanted) in zip(got_steps, want_steps):
+            wanted = wanted if isinstance(wanted, tuple) else (wanted.x, wanted.y, wanted.z, wanted.a, wanted.b, wanted.c)
+            assert all(abs(a - b) <= 0.0005 + 1e-9 for a, b in zip(got, wanted)), (side, got, wanted)
+        assert sim["home"][side]["gcode_line"] == (moves[0] if side == "from" else moves[-1]).source.line
     dwells = [i for i in toolpath.items if type(i).__name__ == "DwellEvent"]
     assert [round(d.seconds, 3) for d in dwells] == [d["seconds"] for d in sim["dwells"]]
     if trace is not None:

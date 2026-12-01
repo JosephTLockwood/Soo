@@ -283,7 +283,7 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
         _init(w, cfg, ctx, with_flag=True, varying=toolpath.has_orientation)
         w.add(_section("PATH"))
         _path(w, toolpath.items, ctx)
-        _end(w, with_flag=True)
+        _end(w, with_flag=True, home=lambda: _to_home(w, cfg, ctx))
         modules = [KrlModule(name, w.text(), _dat(name, with_flag=True), "main")]
         return KrlOutput(name, modules, w.trace)
 
@@ -306,6 +306,7 @@ def emit_mock(toolpath: Toolpath, plan: Plan, cfg: CellConfig, name: str, info: 
     main.add(_section("PARTS"))
     for part, items in zip(names, groups):
         main.add(f"{part}( ) ; {_part_summary(items)}")
+    _to_home(main, cfg, ctx)
     main.add(_section("END"))
     main.add("END")
     modules = [
@@ -397,7 +398,10 @@ def _init(w: _Writer, cfg: CellConfig, ctx: _PathContext, with_flag: bool, varyi
     w.add("; BCO run at the current pose (no motion). The path from here to the first")
     w.add("; point is NOT planned: in production this must be a verified approach.")
     w.add("PTP $AXIS_ACT")
-    _first_posture(w, ctx)
+    if ctx.plan.home_start is not None:
+        _from_home(w, cfg, ctx)
+    else:
+        _first_posture(w, ctx)
 
 
 def _frames(w: _Writer, cfg: CellConfig, varying: bool) -> None:
@@ -435,6 +439,47 @@ def _first_posture(w: _Writer, ctx: _PathContext) -> None:
     w.add(";   simulator before running. The way from the current pose to this posture is NOT checked.")
     w.add(f"BAS(#VEL_PTP,{ctx.regrip_percent:.0f}) ; % of the axis speeds <- [speeds] regrip_axis_percent ({ctx.speeds_tag})")
     w.traced(f"PTP {{{joints}}} ; L{first} first point posture", first, "START_PTP")
+
+
+def _axes(q: tuple[float, ...]) -> str:
+    return "{" + ",".join(f"A{k + 1} {v:.3f}" for k, v in enumerate(q)) + "}"
+
+
+def _from_home(w: _Writer, cfg: CellConfig, ctx: _PathContext) -> None:
+    """[krl] home_at_start (plan.HomeMove): to HOME, a joint move to above the first point, straight
+    down onto it. It replaces the joint move to the first point's posture (_first_posture)."""
+    h = ctx.plan.home_start
+    assert h is not None and ctx.regrip_percent is not None, "a move from HOME needs [speeds] regrip_axis_percent"
+    home_tag = _value_tag(cfg, "home", "example HOME, NOT the cell's")
+    w.add(f"; L{h.line} from HOME ([krl] home_at_start): to HOME, a joint move to {h.lift_mm:g} mm above the first point,")
+    w.add(";   then straight down onto it. The way from the current pose to HOME is NOT checked; the way from HOME")
+    w.add(f";   to the first point passed the robot check with the {ctx.robot_tag} [robot] model: check A1..A6 against")
+    w.add(";   the simulator before running.")
+    w.add(f"BAS(#VEL_PTP,{ctx.regrip_percent:.0f}) ; % of the axis speeds <- [speeds] regrip_axis_percent ({ctx.speeds_tag})")
+    w.traced(f"PTP {_axes(h.home)} ; L{h.line} from HOME: HOME itself <- [home] ({home_tag})", h.line, "HOME_PTP")
+    w.traced(f"PTP {_axes(h.joints_top)} ; L{h.line} from HOME: joint move to above the first point", h.line, "START_PTP")
+    if h.lift_mm > 0:
+        w.add(f"$VEL.CP={cfg.speeds().travel_m_s:.6f} ; m/s <- travel (config)")
+        w.traced(f"LIN {frame_aggregate(h.point)} ; L{h.line} from HOME: lower to the first point", h.line, "HOME_LOWER")
+
+
+def _to_home(w: _Writer, cfg: CellConfig, ctx: _PathContext) -> None:
+    """[krl] home_at_end (plan.HomeMove): after the last point, straight up and a joint move to HOME.
+    Written once, in the main module, after the arc flag is off."""
+    h = ctx.plan.home_end
+    if h is None:
+        return
+    assert ctx.regrip_percent is not None, "a move to HOME needs [speeds] regrip_axis_percent"
+    home_tag = _value_tag(cfg, "home", "example HOME, NOT the cell's")
+    w.add(_section("TO HOME"))
+    w.add(f"; L{h.line} to HOME ([krl] home_at_end): {h.lift_mm:g} mm straight up from the last point, then a joint move")
+    w.add(f";   to HOME. Both passed the robot check with the {ctx.robot_tag} [robot] model (joint limits, the cell, the")
+    w.add(";   part as built): check A1..A6 against the simulator before running.")
+    if h.lift_mm > 0:
+        w.add(f"$VEL.CP={cfg.speeds().travel_m_s:.6f} ; m/s <- travel (config)")
+        w.traced(f"LIN {frame_aggregate(h.lifted)} ; L{h.line} to HOME: lift", h.line, "HOME_LIFT")
+    w.add(f"BAS(#VEL_PTP,{ctx.regrip_percent:.0f}) ; % of the axis speeds <- [speeds] regrip_axis_percent ({ctx.speeds_tag})")
+    w.traced(f"PTP {_axes(h.home)} ; L{h.line} to HOME: joint move <- [home] ({home_tag})", h.line, "HOME_PTP")
 
 
 def _xyz(f: Frame) -> tuple[str, str, str]:
@@ -552,10 +597,12 @@ def _regrip(w: _Writer, m: Move, p: PlannedMove, ctx: _PathContext) -> None:
         w.traced(f"LIN {frame_aggregate(g.pose)} ; L{line} regrip lower", line, "REGRIP_LOWER")
 
 
-def _end(w: _Writer, with_flag: bool) -> None:
+def _end(w: _Writer, with_flag: bool, home=None) -> None:
     w.add(_section("END"))
     if with_flag:
         _reset_flag(w)
+    if home is not None:
+        home()  # the move to HOME, after the arc flag is off
     w.add("END")
 
 

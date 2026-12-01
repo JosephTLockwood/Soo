@@ -43,6 +43,10 @@ export interface KrlSettings {
   max_motions_per_module: number;
   bead_motion: "lin" | "spline";
   part_halt: boolean;
+  /** the program goes to [home] first, then to above the first point and straight down (only where the robot check passes it) */
+  home_at_start: boolean;
+  /** after the last point: straight up, then a joint move to [home] (only where the robot check passes it) */
+  home_at_end: boolean;
 }
 
 export interface ConfigView {

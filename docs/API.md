@@ -49,7 +49,8 @@ interface ConfigView {
   sha256: string;
   sections: ConfigSection[];        // fixed order
   gcode: { assume_mm_if_no_units: boolean; arc_chord_tolerance_mm: number; dwell_p_units: "unknown" | "s" | "ms" };
-  krl: { max_motions_per_module: number; bead_motion: "lin" | "spline"; part_halt: boolean };
+  krl: { max_motions_per_module: number; bead_motion: "lin" | "spline"; part_halt: boolean;
+         home_at_start: boolean; home_at_end: boolean };   // move from / to [home], see RobotSample.home
   diagnostics: Diagnostic[];        // config validation problems (stage "config")
 }
 
@@ -348,6 +349,7 @@ interface RobotSample {
   flange_z: Vec3;          // unit vector, flange Z (work frame)
   ok: boolean;             // false if this sample has an issue
   regrip?: "lift" | "ptp" | "lower";   // samples of a regrip (the arm changing posture between beads)
+  home?: "start" | "end";  // with regrip: the way from HOME before the first move (move 0, s 0) / to HOME after the last
 }
 
 interface RobotIssue {
