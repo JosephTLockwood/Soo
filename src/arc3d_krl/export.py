@@ -310,6 +310,8 @@ def build_report(
             **{k: robot.view[k] for k in ("status", "reason", "model", "summary", "issues")},
             # the turn about the wire chosen per move (poses.py), when the G-code left it free
             **({"optimiser": robot.view["optimiser"]} if "optimiser" in robot.view else {}),
+            # which implementation planned the postures: the Rust kernel or the numpy reference (kernel.describe)
+            **({"implementation": robot.view["implementation"]} if "implementation" in robot.view else {}),
             "known_gaps": robot_check_gaps(cfg),
         },
         "production_blockers": production_blockers(cfg),
@@ -318,6 +320,18 @@ def build_report(
         "sequence": sequence,
         "trace": krl.trace,
     }
+
+
+def _implementation_md(i: dict | None) -> list[str]:
+    """One line: what planned the postures (kernel.describe), and why the Rust kernel was not used."""
+    if not i:
+        return []
+    line = f"- Posture search: {i['posture_search']}"
+    if i.get("kernel"):
+        line += f"; {i['kernel']}"
+    if i.get("kernel_not_used"):
+        line += f" (Rust kernel not used: {i['kernel_not_used']})"
+    return [line]
 
 
 def _optimiser_md(o: dict | None) -> list[str]:
@@ -432,6 +446,7 @@ def render_report_md(r: dict) -> str:
         f"- Configuration: {r['robot']['summary']['branch'] or '-'}; "
         f"as-built check: {r['robot']['summary']['as_built']}",
         *_optimiser_md(r["robot"].get("optimiser")),
+        *_implementation_md(r["robot"].get("implementation")),
         *[f"- {i['severity']} [{i['kind']}] L{i['line']}: {i['message']}" for i in r["robot"]["issues"]],
         "- Known gaps:",
         *[f"  - {g}" for g in r["robot"]["known_gaps"]],

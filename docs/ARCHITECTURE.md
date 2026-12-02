@@ -465,17 +465,40 @@ implementation: nothing else of Soo is in Rust, and Soo runs without the kernel.
   `BeadGrid.nearest_hits`, the coarse first look). The bead grids are still built by `BeadGrid`
   in Python, once per reach, and handed over. (2) The dynamic programme of `_Planner._solve`
   (`kernel.chain_dp`); the torch turn between candidates, which needs an arc cosine, is still
-  computed by numpy and passed in. The robot check after planning (`check_path`) is not in Rust.
-- **Optional.** `kernel.py` imports `arc3d_kernel`; without it (`pip install -e .` needs no Rust),
-  with another `API_VERSION`, or with `ARC3D_NO_KERNEL=1` in the environment, `kernel.ACTIVE` is
-  false and `robot.py` / `planner.py` run as they always did. The kernel takes every constant from
+  computed by numpy and passed in.
+- **The check never uses it.** The robot check after planning (`check_path`, the regrips it follows
+  again) and the moves to HOME (`home_moves`) build their scenes with `use_kernel=False`: whatever
+  the kernel decided in the search is tested again by the numpy reference (6 to 20 ms per program,
+  `tools/corpus/measure_kernel_review.py`). A test asks for the kernel from inside both and fails
+  if either does.
+- **Optional, and never a stale build.** `kernel.py` imports `arc3d_kernel`; without it
+  (`pip install -e .` needs no Rust), with another `API_VERSION`, built from other source than the
+  checkout's `rust/arc3d_kernel` holds, or with `ARC3D_NO_KERNEL=1` in the environment,
+  `kernel.ACTIVE` is false and `robot.py` / `planner.py` run as they always did; `kernel.REASON`
+  says why. For the source, `build.rs` compiles a SHA-256 of the kernel's source files into the
+  module (`SOURCE_HASH`, line ends normalised) and `kernel.source_hash` hashes the checkout the same
+  way. `Soo.exe` has no source tree, so `packaging/arc3d.spec` makes that comparison when it builds
+  the app and refuses a stale or wrong-version kernel. The kernel takes every constant from
   `robot.py` and `planner.py` (sample spacing, tip exclusions, the order of what is worse), so there
   is one place to change them.
+- **Failure.** Non-finite input (NaN, infinity) is refused with `ValueError`, never read as "no
+  collision". A panic in Rust arrives as pyo3's `PanicException`, a `BaseException` that the
+  analysis's `except Exception` would let through; `kernel.py` turns it into `KernelError` (an
+  ordinary error, reported as INTERNAL). The posture test goes in batches of 2048 postures with a
+  cancel check between them, so a cancelled planning stops within one batch (9 ms at the 99th
+  percentile on the vase lying on its side, 1.2 s for the batch that first builds a bead grid).
+- **Which one planned** a program is in its robot view (`implementation`) and in the report:
+  `- Posture search: rust kernel (numpy reference for the robot check); arc3d_kernel API 2, source
+  <hash>`, or `numpy (Rust kernel not used: <why>)`, or `not run` for a program with every pose
+  given.
 - **The same results.** Three statements, each held by `tests/test_kernel.py`:
   1. Given the same numbers, the box test, the bead queries and the dynamic programme return the
      same bits as numpy: they use only + - * / and square roots, written in numpy's order (a sum of
      three terms is ((x + y) + z)), and Rust does not fuse a multiply and an add or reorder a sum.
-     The tests feed the kernel the reference's own capsules and compare with `==`.
+     The tests feed the kernel the reference's own capsules and compare with `==`, and give the
+     dynamic programme 850 random chains besides the planner's own: one column, one state, many
+     equal costs (so the tie-breaking decides), followed-pair tables on any column, every state
+     or pair refused.
   2. The forward kinematics and the capsule ends differ from numpy's by rounding: 7e-13 mm at most
      over 1.06 million capsule ends up to 1.5 m from ROBROOT (three steps of a double there); the
      test's bound is 1e-9 mm. They cannot be the same bits, and numpy's are not the same on every
@@ -519,11 +542,18 @@ implementation: nothing else of Soo is in Rust, and Soo runs without the kernel.
   in another, so each pair above was run back to back and the ratio is what to read. Over three
   runs of the corpus the vase lying on its side was 5.9 to 8.7 times faster, the upright vase 2.7
   to 3.5, the other planned programs 2.1 to 3.6.
+
+  Rerun on 2026-12-01 after the review fixes (the check's regrips and HOME in numpy, the
+  batches, the source hash; `tools/corpus/kernel_2026-12-01/`): all 25 again the same ProgramView
+  and KRL to the byte, 0 robot errors, 0 moves where the check disagrees with the search. The vase
+  lying on its side 465 s -> 52 s (9.0x), the upright vase 94 s -> 34 s, all 25 684 s -> 138 s
+  (5.0x); the other planned programs 2.2 to 3.5 times faster.
 - **Build.** `pip install ./rust/arc3d_kernel` (maturin builds an `abi3` wheel for Python 3.11
   and later; needs Rust), or `maturin develop --release` in `rust/arc3d_kernel` while working on
   it. `scripts/build_app.ps1` builds it when `cargo` is on the PATH and then requires it in
-  `Soo.exe` (`SOO_REQUIRE_KERNEL=1`, checked by `packaging/arc3d.spec`); without `cargo` it warns
-  and builds the app without. CI runs the tests without the kernel, builds it, runs them again.
+  `Soo.exe` (`SOO_REQUIRE_KERNEL=1`, checked by `packaging/arc3d.spec`, which also checks its API
+  version and source hash); without `cargo` it warns and builds the app without. CI runs the tests
+  without the kernel, builds it, runs them again.
 ### What is left, measured with the kernel on (2026-11-30)
 
 So that the next port follows from a measurement. Tools, all in `tools/corpus/`:

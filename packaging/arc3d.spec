@@ -20,7 +20,25 @@ if not (dist / "index.html").is_file():
 has_kernel = importlib.util.find_spec("arc3d_kernel") is not None
 if not has_kernel and os.environ.get("SOO_REQUIRE_KERNEL") == "1":
     raise SystemExit("arc3d_kernel is not installed: pip install ./rust/arc3d_kernel (needs Rust)")
-print("Rust kernel:", "included" if has_kernel else "NOT included (pip install ./rust/arc3d_kernel)")
+if has_kernel:
+    # The exe has no rust/ tree, so kernel.py trusts the module as built (SOURCE_CHECKED False). Check
+    # here, once, that it was built from this checkout's source with this API version: a stale
+    # build would otherwise ship. This checkout's kernel.py, not whichever arc3d_krl is installed.
+    import sys
+
+    sys.path.insert(0, str(ROOT / "src"))
+    import arc3d_kernel
+    from arc3d_krl.kernel import check_module, source_hash
+
+    source = source_hash(ROOT / "rust" / "arc3d_kernel")
+    if source is None:
+        raise SystemExit("rust/arc3d_kernel is missing or incomplete: cannot check the installed arc3d_kernel against it")
+    why = check_module(arc3d_kernel, source)
+    if why:
+        raise SystemExit(why)
+    print(f"Rust kernel: included, API {arc3d_kernel.API_VERSION}, source {source[:12]} (matches rust/arc3d_kernel)")
+else:
+    print("Rust kernel: NOT included (pip install ./rust/arc3d_kernel)")
 
 
 a = Analysis(

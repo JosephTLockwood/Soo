@@ -15,7 +15,8 @@ code when it is not. Why these loops, what "the same results" means and the meas
 | `src/grid.rs` | points along a link below the top of the part, the nearest bead in the grid | `robot.band_points`, `robot.BeadGrid.distance` / `nearest_hits` |
 | `src/scene.rs` | one posture: forward kinematics, links and torch as capsules, cell and as-built test | `robot.forward`, `torch_segments`, `robot_segments`, `cell_hits`, `AsBuilt.link_segments` / `link_hits` |
 | `src/dp.rs` | the dynamic programme over a chain | the loop in `planner._Planner._solve` |
-| `src/lib.rs` | the Python interface: `Scene`, `chain_dp`, `segment_box_within`, `API_VERSION` | `kernel.py` |
+| `src/lib.rs` | the Python interface: `Scene`, `chain_dp`, `segment_box_within`, `API_VERSION`, `SOURCE_HASH` | `kernel.py` |
+| `build.rs` | compiles a SHA-256 of this folder's source into the module (`SOURCE_HASH`) | `kernel.source_hash` |
 
 Rules for changing it:
 
@@ -30,5 +31,8 @@ Rules for changing it:
 - No `target-cpu`, no fast-math, no `mul_add`, sine and cosine from the `libm` crate: the result
   must not depend on the computer.
 - A change to a function's arguments or meaning raises `API_VERSION` in `src/lib.rs` and in
-  `kernel.py` together; an installed kernel of another version is not used.
+  `kernel.py` together; an installed kernel of another version is not used. Neither is one built
+  from other source than this folder holds (`SOURCE_HASH` against `kernel.source_hash`): after
+  editing the Rust, rebuild before running Soo or the tests, or the numpy code runs instead.
+  `packaging/arc3d.spec` refuses to build `Soo.exe` with a stale kernel.
 - After a change: `tests/test_kernel.py`, then `tools/corpus/compare_kernel.py` on the corpus.

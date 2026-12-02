@@ -19,6 +19,9 @@ other test files cover."""
 
 import json
 import re
+import shutil
+import sys
+import types
 
 import numpy as np
 import pytest
@@ -26,10 +29,12 @@ import pytest
 from arc3d_krl import kernel, planner, robot
 from arc3d_krl.analysis import analyze
 from arc3d_krl.config import CellBox, load_config, parse_config
+from arc3d_krl.export import _implementation_md, convert
 from arc3d_krl.plan import plan
 from arc3d_krl.toolpath import build_toolpath_for
 
-from conftest import MOCK_CONFIG, ROOT, legacy_tool, without_torch
+from conftest import MOCK_CONFIG, ROOT, SQUARE, legacy_tool, without_torch
+from test_home import _config as home_config
 from test_planner import square, wound
 
 needs_kernel = pytest.mark.skipif(not kernel.AVAILABLE, reason=f"the Rust kernel is not used: {kernel.REASON}")
@@ -323,3 +328,277 @@ def test_whole_programs_give_the_same_view_and_krl(path, monkeypatch):
         mp.setattr(kernel, "ACTIVE", False)
         ref = view(text, cfg, path.name)
     assert view(text, cfg, path.name) == ref
+
+
+# --- the dynamic programme on random chains -----------------------------------------------------
+# The programs above reach the kernel's chain_dp with the planner's own numbers; these reach it with
+# shapes and ties the planner rarely makes: one column, one state, single candidates, many equal
+# costs, followed-pair tables on any column, joints across the limits.
+
+def dp_consts(rng):
+    """The planner's constants (as _Planner._solve passes them), the torch turn per sample drawn:
+    chain_dp_numpy asserts SAMPLE_MM is lin_sample_count's own."""
+    return (planner.HARD, planner.WARN, planner.MAX_LIN_TURN_DEG, planner.MAX_WELD_TURN_DEG, planner.ARRIVE_DEG,
+            robot.SAMPLE_MM, robot.JOINT_FLIP_DEG, float(rng.choice([2.0, 5.0, 18.0])), planner.W_MOTION)
+
+
+def random_chain(rng, coarse: bool):
+    """Arguments of chain_dp for a random chain. coarse: costs and joints on a coarse grid, so that
+    many paths cost the same and the tie-breaking (first minimum, then lexsort) decides."""
+    def val(lo, hi, size):
+        x = rng.uniform(lo, hi, size)
+        return np.round(x / 30.0) * 30.0 if coarse else x
+
+    n_cols = int(rng.choice([1, 2, 3, 7, 15]))
+    sizes = rng.integers(1, 5, n_cols)
+    states = [int(rng.integers(1, 7)) for _ in range(n_cols)]
+    s_bounds = np.r_[0, np.cumsum(states)].astype(np.int64)
+    total = int(s_bounds[-1])
+    s_q = val(-200.0, 200.0, (total, 6))
+    s_cl = np.concatenate([rng.integers(0, sizes[k], states[k]) for k in range(n_cols)]).astype(np.int64)
+    s_hard = rng.random(total) < 0.2
+    s_sec = rng.choice([0.0, 1.0], total) if coarse else val(0.0, 3.0, total)
+    prim0 = rng.choice([0.0, planner.WARN, planner.HARD], states[0])
+    sec0 = np.zeros(states[0]) if coarse else val(0.0, 3.0, states[0])
+    turns = [np.zeros(0)] + [val(0.0, 180.0, (sizes[k - 1], sizes[k])) for k in range(1, n_cols)]
+    length = rng.choice([0.0, 0.5, 4.0, 60.0], n_cols)
+    in_bead = rng.random(n_cols) < 0.5
+    vmax = rng.uniform(100.0, 400.0, 6)
+    lo, hi = -rng.uniform(150.0, 360.0, 6), rng.uniform(150.0, 360.0, 6)
+    tables = {}
+    for k in range(1, n_cols):
+        if rng.random() < 0.4:
+            sa, sb = sizes[k - 1], sizes[k]
+            tables[k] = (rng.random((sa, sb)) < 0.7, val(-60.0, 60.0, (sa, sb, 6)),
+                         -rng.uniform(0.0, 80.0, (sa, sb, 6)), rng.uniform(0.0, 80.0, (sa, sb, 6)))
+    return [s_bounds, s_q, s_cl, s_hard, s_sec, prim0, sec0, sizes.astype(np.int64), turns, length, in_bead, vmax, lo,
+            hi, tables, dp_consts(rng)]
+
+
+def same_dp(got, want):
+    path, edge_bad, weld_turn, prim, sec = got
+    assert np.array_equal(path, want[0]) and np.array_equal(edge_bad, want[1])
+    assert np.array_equal(weld_turn, want[2]) and prim == want[3] and sec == want[4]
+
+
+@needs_kernel
+@pytest.mark.parametrize("coarse", [False, True], ids=["fine", "ties"])
+def test_dynamic_programme_on_random_chains_is_the_reference_to_the_bit(coarse):
+    rng = np.random.default_rng(20261201 + coarse)
+    with_tables = 0
+    for _ in range(400):
+        args = random_chain(rng, coarse)
+        same_dp(kernel.chain_dp(*args), planner.chain_dp_numpy(*args))
+        with_tables += bool(args[14])
+    assert with_tables > 50  # the followed-pair tables were exercised
+
+
+@needs_kernel
+def test_dynamic_programme_edge_cases():
+    """One column of one state; every state hard; every pair refused by its table."""
+    rng = np.random.default_rng(3)
+    one = random_chain(rng, False)
+    one[0], one[1], one[2] = np.array([0, 1], dtype=np.int64), one[1][:1], np.array([0], dtype=np.int64)
+    one[3], one[4], one[5], one[6] = np.array([True]), np.array([0.5]), np.array([0.0]), np.array([0.25])
+    one[7], one[8], one[9], one[10], one[14] = np.array([1], dtype=np.int64), [np.zeros(0)], np.array([3.0]), np.array([False]), {}
+    same_dp(kernel.chain_dp(*one), planner.chain_dp_numpy(*one))
+    for _ in range(50):
+        args = random_chain(rng, False)
+        args[3] = np.ones_like(args[3])
+        args[14] = {k: (np.zeros_like(f), d, b, a) for k, (f, d, b, a) in args[14].items()}
+        same_dp(kernel.chain_dp(*args), planner.chain_dp_numpy(*args))
+
+
+@needs_kernel
+@pytest.mark.parametrize("where", ["s_q", "s_sec", "prim0", "turns", "length", "vmax", "delta"])
+@pytest.mark.parametrize("bad", [np.nan, np.inf], ids=["nan", "inf"])
+def test_dynamic_programme_refuses_non_finite_numbers(where, bad):
+    rng = np.random.default_rng(11)
+    while True:
+        args = random_chain(rng, False)
+        if len(args[7]) > 1 and args[14]:
+            break
+    slot = {"s_q": 1, "s_sec": 4, "prim0": 5, "length": 9, "vmax": 11}
+    if where == "turns":
+        args[8][1] = args[8][1].copy()
+        args[8][1].flat[0] = bad
+    elif where == "delta":
+        k = next(iter(args[14]))
+        f, d, b, a = args[14][k]
+        d = d.copy()
+        d.flat[0] = bad
+        args[14][k] = (f, d, b, a)
+    else:
+        a = np.array(args[slot[where]], dtype=float)
+        a.flat[0] = bad
+        args[slot[where]] = a
+    with pytest.raises(ValueError):
+        kernel.chain_dp(*args)
+
+
+@needs_kernel
+def test_posture_test_refuses_non_finite_postures_and_takes_none(case):
+    scene, q, move_of = case
+    empty_hit, empty_why = scene.collide(q[:0], move_of[:0])
+    assert empty_hit.shape == (0,) and empty_why.shape == (0,)
+    for bad in (np.nan, np.inf, -np.inf):
+        qq = q[:5].copy()
+        qq[2, 3] = bad
+        with pytest.raises(ValueError):
+            scene.kernel.collide(qq, move_of[:5])
+    with pytest.raises(ValueError):
+        scene.kernel.collide(q[:5], move_of[:4])
+
+
+@needs_kernel
+def test_posture_test_in_batches_is_one_call(case, monkeypatch):
+    """COLLIDE_BATCH splits the postures with a cancel check between batches: the same answers."""
+    scene, q, move_of = case
+    whole = scene.collide(q, move_of)
+    monkeypatch.setattr(kernel, "COLLIDE_BATCH", 7)
+    split = scene.collide(q, move_of)
+    assert np.array_equal(whole[0], split[0]) and whole[1].tolist() == split[1].tolist()
+
+
+# --- a panic in the kernel, the version gate, the source hash -------------------------------------
+
+def test_a_panic_in_the_kernel_is_a_kernel_error():
+    """pyo3's PanicException is a BaseException: `except Exception` would let it through the
+    analysis. _call turns it into KernelError and lets everything else through as it is."""
+    PanicException = type("PanicException", (BaseException,), {})
+
+    def panics():
+        raise PanicException("index out of bounds")
+
+    with pytest.raises(kernel.KernelError, match="index out of bounds") as exc:
+        kernel._call(panics)
+    assert isinstance(exc.value, Exception) and "ARC3D_NO_KERNEL=1" in str(exc.value)
+
+    def refuses():
+        raise ValueError("not finite")
+
+    with pytest.raises(ValueError):
+        kernel._call(refuses)
+    assert kernel._call(lambda a, b: a + b, 2, 3) == 5
+
+
+def test_version_gate():
+    source = "ab" * 32
+    good = types.SimpleNamespace(API_VERSION=kernel.API_VERSION, SOURCE_HASH=source)
+    assert kernel.check_module(good, source) == ""
+    assert kernel.check_module(good, None) == ""  # an installed app has no source tree to compare with
+    old = types.SimpleNamespace(API_VERSION=kernel.API_VERSION - 1, SOURCE_HASH=source)
+    assert "API version" in kernel.check_module(old, source) and "rebuild" in kernel.check_module(old, source)
+    assert "API version None" in kernel.check_module(types.SimpleNamespace(), None)
+    stale = types.SimpleNamespace(API_VERSION=kernel.API_VERSION, SOURCE_HASH="cd" * 32)
+    assert "other source" in kernel.check_module(stale, source)
+    assert "other source" in kernel.check_module(types.SimpleNamespace(API_VERSION=kernel.API_VERSION), source)
+
+
+def test_the_kernel_is_not_loaded_when_switched_off_or_missing(monkeypatch):
+    monkeypatch.setenv("ARC3D_NO_KERNEL", "1")
+    assert kernel._load() == (None, "ARC3D_NO_KERNEL is set", False)
+    monkeypatch.setenv("ARC3D_NO_KERNEL", "0")
+    monkeypatch.setitem(sys.modules, "arc3d_kernel", None)  # the import fails
+    mod, why, _ = kernel._load()
+    assert mod is None and why.startswith("arc3d_kernel is not installed")
+
+
+def test_source_hash_follows_the_source_and_not_line_ends(tmp_path):
+    """build.rs and kernel.source_hash hash the same files the same way: a change to any of them is a
+    stale build; a checkout with CRLF line ends is not."""
+    src = ROOT / "rust" / "arc3d_kernel"
+    root = tmp_path / "k"
+    root.mkdir()
+    for f in ("Cargo.toml", "Cargo.lock", "build.rs", "pyproject.toml"):
+        shutil.copy(src / f, root / f)
+    shutil.copytree(src / "src", root / "src")
+    first = kernel.source_hash(root)
+    assert first == kernel.source_hash(src) and re.fullmatch(r"[0-9a-f]{64}", first)
+    lib = root / "src" / "lib.rs"
+    original = lib.read_bytes()
+    lib.write_bytes(original.replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    assert kernel.source_hash(root) == first
+    lib.write_bytes(original + b"// a change\n")
+    assert kernel.source_hash(root) != first
+    lib.write_bytes(original)
+    (root / "src" / "extra.rs").write_text("// a new file\n")
+    assert kernel.source_hash(root) not in (None, first)
+    (root / "build.rs").unlink()
+    assert kernel.source_hash(root) is None
+
+
+@needs_kernel
+def test_the_installed_kernel_was_built_from_this_source():
+    """The gate the app relies on: the module in use carries this checkout's source hash."""
+    assert kernel.SOURCE_CHECKED and kernel._k.SOURCE_HASH == kernel.source_hash()
+    assert kernel._k.API_VERSION == kernel.API_VERSION
+
+
+# --- the robot check never uses the kernel --------------------------------------------------------
+
+def test_the_robot_check_and_the_moves_to_home_never_use_the_kernel(monkeypatch):
+    """The search may use the kernel; robot.check_path (its regrips included) and robot.home_moves
+    test the result with the numpy reference. A scene that asks for the kernel inside them fails.
+    Runs without the Rust module too: kernel.scene is only asked where the kernel would be used."""
+    asked = {"search": 0, "check": 0}
+    inside = []
+
+    def spy_scene(robot_scene):
+        asked["check" if inside else "search"] += 1
+        return None  # the reference answers: the test is about who asks, not about the answers
+
+    def within(fn):
+        def wrapped(*a, **kw):
+            inside.append(fn.__name__)
+            try:
+                return fn(*a, **kw)
+            finally:
+                inside.pop()
+        return wrapped
+
+    monkeypatch.setattr(kernel, "ACTIVE", True)
+    monkeypatch.setattr(kernel, "scene", spy_scene)
+    monkeypatch.setattr(kernel, "chain_dp", planner.chain_dp_numpy)  # no Rust needed for the search either
+    monkeypatch.setattr(robot, "check_path", within(robot.check_path))
+    monkeypatch.setattr(robot, "home_moves", within(robot.home_moves))
+    cfg = home_config()
+    tp = build_toolpath_for(wound(8), cfg)
+    new_plan, check = planner.plan_and_check(tp, plan(tp, cfg), cfg)
+    assert any(p.regrip is not None for p in new_plan.moves)  # the check followed regrips
+    assert new_plan.home_start is not None and new_plan.home_end is not None  # and the moves to HOME
+    assert asked["search"] > 0 and asked["check"] == 0
+
+
+# --- the report says which implementation planned -------------------------------------------------
+
+def report_line(gcode, out):
+    r = convert(gcode, MOCK_CONFIG, out, generated_at="2000-01-01T00:00:00+00:00")
+    impl = r.report["robot"]["implementation"]
+    md = r.files["report_md"].read_text(encoding="utf-8")
+    line = next(l for l in md.splitlines() if l.startswith("- Posture search: "))
+    assert line == _implementation_md(impl)[0]
+    return impl, line
+
+
+def test_the_report_says_which_implementation_planned(tmp_path):
+    impl, _ = report_line(SQUARE, tmp_path / "plain")  # no tool axes: nothing to search
+    assert impl["posture_search"] == "not run (the robot check alone)"
+    leaning = tmp_path / "leaning.gcode"
+    leaning.write_text(square(LEANING), encoding="utf-8")
+    impl, line = report_line(leaning, tmp_path / "leaning")
+    if kernel.AVAILABLE:
+        assert impl["posture_search"].startswith("rust kernel") and kernel._k.SOURCE_HASH[:12] in line
+    else:
+        assert impl["posture_search"] == "numpy" and f"(Rust kernel not used: {kernel.REASON})" in line
+
+
+def test_implementation_lines():
+    assert _implementation_md(None) == []
+    assert _implementation_md({"posture_search": "not run (the robot check alone)"}) == [
+        "- Posture search: not run (the robot check alone)"]
+    assert _implementation_md({"posture_search": "rust kernel (numpy reference for the robot check)",
+                               "kernel": "arc3d_kernel API 2, source 0123456789ab"}) == [
+        "- Posture search: rust kernel (numpy reference for the robot check); arc3d_kernel API 2, source 0123456789ab"]
+    assert _implementation_md({"posture_search": "numpy", "kernel_not_used": "ARC3D_NO_KERNEL is set"}) == [
+        "- Posture search: numpy (Rust kernel not used: ARC3D_NO_KERNEL is set)"]

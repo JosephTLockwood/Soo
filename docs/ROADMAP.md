@@ -61,7 +61,11 @@ An independent review of every subsystem, then:
      the vase lying on its side 413 s -> 70 s (5.9x; 8.7x in an earlier run), the upright vase
      115 s -> 43 s, the 16 planned corpus programs 2.1 to 5.9 times faster (636 s -> 154 s in
      all), all 25 with the same ProgramView and KRL to the byte. Soo runs without it (no Rust
-     needed to install or test). ⬜ What is left is a dozen pieces of 2 to 16 % each, measured
+     needed to install or test). ✅ Its review (2026-12-01): non-finite input refused, a Rust panic
+     an ordinary error, the robot check and the moves to HOME always in numpy, a stale build never
+     used (source hash, checked again when Soo.exe is built), the report names the implementation;
+     tests for each, 850 random chains for the dynamic programme. Corpus rerun: all 25 the same,
+     0 robot errors, 684 s -> 138 s in all (the vase lying 9.0x). ⬜ What is left is a dozen pieces of 2 to 16 % each, measured
      with the kernel on (ARCHITECTURE.md, "What is left"): in order of gain per work, the robot
      check's as-built and cell tests through the kernel (9 to 15 % of the analysis),
      `_candidates` in numpy (9 to 16 %), threads in the posture test (23 % on the lying vase);
